@@ -1843,6 +1843,18 @@ class Settings(BaseSettings):
             "socket. Sent as 'Authorization: Bearer <token>'. Never logged."
         ),
     )
+    access_log_path: str | None = Field(
+        default=None,
+        description=(
+            "Filesystem path for an nginx-combined HTTP access log emitted by "
+            "``pocketpaw serve``. When set, one access-log line per request is "
+            "appended here so shield's CrowdSec can detect probing/scanning. The "
+            "real client IP is resolved from CF-Connecting-IP / X-Forwarded-For "
+            "(the deploy sits behind Cloudflare + Traefik) so CrowdSec bans the "
+            "attacker, not the proxy. Unset/empty → no access log is written and "
+            "the middleware is not added (default deploys are unchanged)."
+        ),
+    )
 
     # paw-lens — the internal Go trace store. The cloud ``/api/v1/lens/*``
     # router proxies its read API, scoped to the caller's workspace. Empty URL
