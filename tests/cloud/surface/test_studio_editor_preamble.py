@@ -389,7 +389,9 @@ async def test_the_procedure_teaches_placement_on_the_render_call() -> None:
     assert "replace_range {from_ms: 10000, to_ms: 14000}" in flat
     assert "data-duration set to exactly that span" in flat
     assert "start_ms = the Playhead" in flat
-    assert "Use the Graphic style for new graphics unless the user names another" in flat
+    assert (
+        "Use the Graphic style for a plain house card (title, statement, logo, stat, chart)" in flat
+    )
     assert "focusX/focusY = the centre and atMs = that time" in flat
 
 
@@ -481,3 +483,15 @@ async def test_media_the_agent_makes_lands_on_the_timeline_unasked() -> None:
 
     assert "in the same call" in preamble
     assert "do not ask whether to put it on the timeline" in preamble
+
+
+async def test_a_new_graphic_starts_by_picking_a_world() -> None:
+    """Every graphic came out as the same centred card because nothing asked the
+    agent to choose a look; the procedure now routes anything beyond a plain
+    house card through the direction skill and names its worlds."""
+    preamble = await _render(_timeline())
+
+    assert "`studio-motion-direction` skill" in preamble
+    for world in ("calm-demo", "one-take", "beat-cut", "editorial-collage", "launch-beats"):
+        assert world in preamble, world
+    assert "data-world" in preamble
