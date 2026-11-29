@@ -133,6 +133,7 @@ class _CapturingPool:
         assert ctx is not None
         self.seen["user"] = ctx.run(svc.current_user_id)
         self.seen["pocket"] = ctx.run(svc.current_pocket_id)
+        self.seen["growth"] = ctx.run(svc.current_growth_profile_id)
         ctx.run(svc.record_delivered_artifact, {"file_id": "turn-2"})
 
         async def _empty():
@@ -175,3 +176,54 @@ async def test_run_core_binds_the_turn_for_a_client_connected_by_prewarm(monkeyp
     assert pool.seen["pocket"] == "p-now"
     assert pool.seen["user"] == "u-a"
     assert turn2 == [{"file_id": "turn-2"}] and turn1 == []
+
+
+async def test_run_core_binds_the_growth_brand_from_surface_meta(monkeypatch):
+    """/growth stamps ``surface_meta.growth_profile_id`` on every turn; the warm
+    client's growth tools must see THIS turn's brand, not the prewarm's (none)."""
+    from pocketpaw_ee.cloud.surface.domain import SurfaceContext, SurfaceKind, SurfaceMeta
+
+    pool = _CapturingPool()
+    monkeypatch.setattr(run_core, "get_agent_pool", lambda: pool)
+    monkeypatch.setattr(run_core, "build_behavior_instructions", lambda *a, **k: "INSTR")
+
+    async def _fake_knowledge(_ctx, **kwargs):
+        return "KB"
+
+    monkeypatch.setattr(run_core, "build_knowledge_context", _fake_knowledge)
+    await run_core._prewarm_session(_ctx("u-a"))
+
+    async def _is_cancelled():
+        return False
+
+    ctx = _ctx("u-a")
+    ctx.surface_context = SurfaceContext(
+        workspace_id="w1",
+        user_id="u-a",
+        kind=SurfaceKind.GENERIC,
+        meta=SurfaceMeta(growth_profile_id=" brand-a "),
+        preamble="",
+    )
+    assert run_core._growth_profile_from_ctx(ctx) == "brand-a"
+    async for _ in run_core._drive_agent_loop(
+        ctx,
+        user_content="hi",
+        attachments_in=None,
+        mentions_in=None,
+        history=[],
+        is_cancelled=_is_cancelled,
+        emit_stream_start=False,
+    ):
+        pass
+    assert pool.seen["growth"] == "brand-a"
+    assert svc.current_growth_profile_id() is None, "the brand must not outlive the turn"
+
+
+async def test_growth_profile_id_survives_surface_validation():
+    from pocketpaw_ee.cloud.surface.dto import SurfaceRequest
+    from pocketpaw_ee.cloud.surface.service import _meta_from_request
+
+    req = SurfaceRequest.model_validate(
+        {"surface": "growth", "meta": {"growth_profile_id": "brand-a"}}
+    )
+    assert _meta_from_request(req.meta).growth_profile_id == "brand-a"

@@ -7,8 +7,9 @@
 #     belt, ship, browser, other-hand, concierge, ...). The route contract is
 #     ``"/" + value`` (surface_registry._route_for).
 #   - ``SurfaceMeta``: client-supplied per-turn hints (pocket / site ids, the
-#     sites ``engine``, belt ``repo`` / ``base_branch``, other-hand
-#     ``snapshot_path`` / ``free_y``, and LIVE editor documents the page projects
+#     sites ``engine``, belt ``repo`` / ``base_branch``, the active Growth
+#     brand ``growth_profile_id``, other-hand ``snapshot_path`` / ``free_y``,
+#     and LIVE editor documents the page projects
 #     because the document lives in the browser: ``timeline``, ``vector``,
 #     ``photo``, ``design``).
 #   - ``SurfaceProfile``: the per-surface POLICY (``ripple_mode``, tool deny /
@@ -197,6 +198,11 @@ class SurfaceMeta:
     # and the agent emits pawbar-card fences with real ids. Only for the preamble;
     # the tools re-load the live widget, so this never feeds an effect.
     pawbar_catalog: list[dict[str, Any]] | None = None
+    # Growth hint: the brand (Growth › Social profile id) the /growth pages have
+    # open, stamped on every turn. ``run_core`` binds it so the growth MCP tools
+    # create and list under this brand; the tools validate it against the
+    # workspace and ignore a foreign id. Absent off /growth.
+    growth_profile_id: str | None = None
     # Studio editor hint — the open timeline, projected. The ONE meta field that
     # carries real state rather than an identifier, because the document lives in
     # the browser (IndexedDB + OPFS) and there is no server copy to fetch. Capped

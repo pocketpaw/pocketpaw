@@ -17,8 +17,8 @@ The router does HTTP + SSE; this module decides *what the agent sees*:
   turn: attachment-only turns, images shrunk (never dropped) to the provider's
   caps, HEIC/TIFF/BMP transcoded.
 * Per-stream resolvers (``current_user_id``, ``current_pocket_id``,
-  ``current_timeline``, ``current_craft``, ``push_sse_event``,
-  ``record_delivered_artifact``, ...) read the active TURN SLOT's binding first
+  ``current_timeline``, ``current_craft``, ``current_growth_profile_id``,
+  ``push_sse_event``, ``record_delivered_artifact``, ...) read the active TURN SLOT's binding first
   (``bind_turn``) and their ContextVar second, so a warm Claude SDK client's
   in-process MCP tools see the turn now running. ``attach_agent_identity``
   refuses an empty workspace or user. ``mark_cloud_chat_run`` marks a real cloud
@@ -241,6 +241,30 @@ def unbind_timeline(token: Token) -> None:
 def current_timeline() -> dict[str, Any] | None:
     binding = _current_turn_binding()
     return binding.timeline if binding is not None else _active_timeline.get()
+
+
+# Per-stream active Growth brand (a Growth › Social profile id). Set by
+# ``run_core`` from ``surface_meta.growth_profile_id``, which the /growth pages
+# stamp on every turn; read by the ``pocketpaw_growth`` MCP server so the chat
+# agent's creates and lists stay in the brand the user has open. Unvalidated
+# here: the growth tools check it belongs to the workspace before using it.
+_active_growth_profile_id: ContextVar[str | None] = ContextVar(
+    "agent_growth_profile_id", default=None
+)
+
+
+def bind_growth_profile(profile_id: str | None) -> Token:
+    """Bind (or clear) the active stream's Growth brand; reset in a finally."""
+    return _active_growth_profile_id.set(profile_id)
+
+
+def unbind_growth_profile(token: Token) -> None:
+    _active_growth_profile_id.reset(token)
+
+
+def current_growth_profile_id() -> str | None:
+    binding = _current_turn_binding()
+    return binding.growth_profile_id if binding is not None else _active_growth_profile_id.get()
 
 
 # Per-stream craft studio document projections ({app: projection}), the craft
@@ -625,6 +649,7 @@ class TurnBinding:
     pawbar_run: dict[str, Any] | None = None
     timeline: dict[str, Any] | None = None
     craft: dict[str, Any] | None = None
+    growth_profile_id: str | None = None
     sse_sink: asyncio.Queue[tuple[str, dict[str, Any]]] | None = None
     artifacts: list[dict[str, Any]] | None = None
 

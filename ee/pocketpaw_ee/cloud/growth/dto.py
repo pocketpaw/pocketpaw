@@ -77,11 +77,9 @@ class CreateProspectRequest(BaseModel):
     empty string here is a fact ("we haven't looked yet"), never a placeholder
     — nothing downstream may render it as the literal word "unknown".
 
-    The AGENT surface is stricter on purpose: ``growth_upsert_prospect``
-    refuses to CREATE a row without a name and a company, because an agent
-    that researched a company and still can't name it has failed at the job.
-    A human pasting a domain list is a different caller with a different
-    truth, and that guard lives in the MCP handler rather than here.
+    The agent surface (``growth_upsert_prospect``) follows the same rule: a
+    name is stored only when it is a verified person, never a role or a
+    placeholder made up to fill the field.
     """
 
     name: str = Field(default="", max_length=200)

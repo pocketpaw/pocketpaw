@@ -74,6 +74,8 @@ class SurfaceMetaRequest(BaseModel):
     # catalog store (the turn's retrieved items) so the preamble can name real
     # products.
     pawbar_catalog: list[dict[str, Any]] | None = None
+    # Growth hint — mirror SurfaceMeta. The brand the /growth pages have open.
+    growth_profile_id: str | None = Field(default=None, max_length=64)
     # Studio editor hint — mirror SurfaceMeta. The open timeline, projected to
     # ids + times. Carries state rather than an identifier because the document
     # lives in the browser and there is no server copy to fetch.
