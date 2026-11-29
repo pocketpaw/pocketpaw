@@ -258,11 +258,11 @@ async def test_bulk_ingest_is_idempotent(w1_client):
 
     first = await w1_client.post("/api/v1/growth/prospects/bulk", json={"rows": rows})
     assert first.status_code == 200, first.text
-    assert first.json() == {"created": 20, "updated": 0, "errors": []}
+    assert first.json() == {"created": 20, "updated": 0, "errors": [], "batch_id": None}
 
     second = await w1_client.post("/api/v1/growth/prospects/bulk", json={"rows": rows})
     assert second.status_code == 200, second.text
-    assert second.json() == {"created": 0, "updated": 20, "errors": []}
+    assert second.json() == {"created": 0, "updated": 20, "errors": [], "batch_id": None}
 
     listed = await w1_client.get("/api/v1/growth/prospects", params={"limit": 500})
     assert len(listed.json()["items"]) == 20
@@ -304,7 +304,7 @@ async def test_bulk_ingest_updates_existing_and_creates_new_in_one_call(w1_clien
     ]
     resp = await w1_client.post("/api/v1/growth/prospects/bulk", json={"rows": rows})
     assert resp.status_code == 200, resp.text
-    assert resp.json() == {"created": 1, "updated": 1, "errors": []}
+    assert resp.json() == {"created": 1, "updated": 1, "errors": [], "batch_id": None}
 
     listed = (await w1_client.get("/api/v1/growth/prospects")).json()["items"]
     by_domain = {p["domain"]: p for p in listed}
@@ -324,14 +324,14 @@ async def test_bulk_ingest_is_workspace_scoped(w1_client, w2_client):
     ingested rows, and the same domains ingested by w2 create fresh rows."""
     rows = _bulk_rows(3)
     resp = await w1_client.post("/api/v1/growth/prospects/bulk", json={"rows": rows})
-    assert resp.json() == {"created": 3, "updated": 0, "errors": []}
+    assert resp.json() == {"created": 3, "updated": 0, "errors": [], "batch_id": None}
 
     # w2 sees nothing from w1's ingest.
     assert (await w2_client.get("/api/v1/growth/prospects")).json()["items"] == []
 
     # The same domains in w2 are creates (fresh rows), not cross-tenant updates.
     resp = await w2_client.post("/api/v1/growth/prospects/bulk", json={"rows": rows})
-    assert resp.json() == {"created": 3, "updated": 0, "errors": []}
+    assert resp.json() == {"created": 3, "updated": 0, "errors": [], "batch_id": None}
 
     w1_listed = (await w1_client.get("/api/v1/growth/prospects")).json()["items"]
     w2_listed = (await w2_client.get("/api/v1/growth/prospects")).json()["items"]

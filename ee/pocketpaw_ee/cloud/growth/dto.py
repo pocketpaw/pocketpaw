@@ -5,8 +5,9 @@
 # Boundary rules enforced here: ``domain`` normalises to a bare lowercase
 # hostname (the dedupe key, so every caller dedupes on the same form); a
 # prospect may be just a domain (name / company default to ""); batch caps
-# (500 ingest / delete rows, 100 propose ids) 422 before anything is touched;
-# bulk rows are raw dicts so one bad row becomes an indexed error entry;
+# (500 ingest / delete rows, 100 propose ids, 25 research-batch rows) 422
+# before anything is touched; bulk rows are raw dicts so one bad row becomes
+# an indexed error entry;
 # ``subject`` is email-only; ``UpdateDraftRequest`` has no ``status`` — the
 # lifecycle moves only through the status route and the Instinct gate.
 # ``project_id`` is three-valued on updates (None leave, id set, "" clear).
@@ -152,6 +153,9 @@ class BulkIngestRequest(BaseModel):
     """
 
     rows: list[dict[str, Any]] = Field(max_length=500)
+    # Queue the rows this call CREATED into a research batch (updated rows are
+    # left alone); the response then carries its ``batch_id``.
+    research_after: bool = False
 
 
 class DeleteProspectsRequest(BaseModel):
@@ -183,6 +187,44 @@ class BulkIngestResponse(BaseModel):
     created: int
     updated: int
     errors: list[BulkRowError]
+    # Set only when ``research_after`` queued at least one new row.
+    batch_id: str | None = None
+
+
+# The service cap on one research batch; ``limit`` may lower it, never raise it.
+RESEARCH_BATCH_MAX = 25
+
+ResearchBatchSkipReason = Literal[
+    "already_running", "already_researched", "not_found", "other_brand", "over_limit"
+]
+
+
+class ResearchBatchRequest(BaseModel):
+    """Which prospects to research in the background: the given ids, or every
+    unresearched prospect (``researched_at`` unset) in scope. Exactly one."""
+
+    prospect_ids: list[str] | None = Field(default=None, min_length=1, max_length=500)
+    unresearched: bool = False
+    limit: int = Field(default=RESEARCH_BATCH_MAX, ge=1, le=RESEARCH_BATCH_MAX)
+
+    @model_validator(mode="after")
+    def _one_selector(self) -> ResearchBatchRequest:
+        if (self.prospect_ids is None) == (not self.unresearched):
+            raise ValueError("give either prospect_ids or unresearched=true")
+        return self
+
+
+class ResearchBatchSkip(BaseModel):
+    id: str
+    reason: ResearchBatchSkipReason
+
+
+class ResearchBatchResponse(BaseModel):
+    """Returned at once. ``batch_id`` is None when nothing was queued."""
+
+    batch_id: str | None
+    queued: list[str]
+    skipped: list[ResearchBatchSkip]
 
 
 # ---------------------------------------------------------------------------

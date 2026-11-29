@@ -47,6 +47,9 @@
 # every claimed agent run is cut off at ``RUN_TIMEOUT`` (below the TTL).
 # Research and drafting emit ``growth.prospect.updated`` (failures too); others carry
 # ``# no-event:`` markers (their views poll).
+# ``research_batch`` (and bulk ingest's ``research_after``) queues up to 25
+# prospects and runs them in-process, 3 at a time, each through
+# ``research_prospect``, emitting ``growth.research_batch.updated`` progress.
 
 from __future__ import annotations
 
@@ -54,6 +57,7 @@ import asyncio
 import inspect
 import logging
 import re
+import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
@@ -120,6 +124,9 @@ from pocketpaw_ee.cloud.growth.dto import (
     ProspectPageResponse,
     ProspectResearch,
     ProspectResponse,
+    ResearchBatchRequest,
+    ResearchBatchResponse,
+    ResearchBatchSkip,
     TransitionDraftRequest,
     UpdateDraftRequest,
     UpdateGrowthSettingsRequest,
@@ -960,6 +967,7 @@ async def bulk_ingest(ctx: RequestContext, body: BulkIngestRequest) -> BulkInges
 
     created = 0
     updated = 0
+    created_ids: list[str] = []
     errors: list[BulkRowError] = []
     for index, raw in enumerate(body.rows):
         try:
@@ -977,7 +985,7 @@ async def bulk_ingest(ctx: RequestContext, body: BulkIngestRequest) -> BulkInges
             continue
         existing = await _ProspectDoc.find_one({"workspace": workspace_id, "domain": row.domain})
         try:
-            await upsert_by_domain(workspace_id, row)
+            saved = await upsert_by_domain(workspace_id, row)
         except CloudError as exc:
             # A row can be well-FORMED and still be refused — naming a project
             # that isn't in this workspace is the case that brought this here.
@@ -987,9 +995,11 @@ async def bulk_ingest(ctx: RequestContext, body: BulkIngestRequest) -> BulkInges
             continue
         if existing is None:
             created += 1
+            created_ids.append(saved.id)
         else:
             updated += 1
 
+    batch_id = await _research_after_ingest(ctx, created_ids) if body.research_after else None
     logger.info(
         "growth.bulk_ingest workspace=%s rows=%d created=%d updated=%d errors=%d",
         workspace_id,
@@ -998,7 +1008,22 @@ async def bulk_ingest(ctx: RequestContext, body: BulkIngestRequest) -> BulkInges
         updated,
         len(errors),
     )
-    return BulkIngestResponse(created=created, updated=updated, errors=errors)
+    return BulkIngestResponse(created=created, updated=updated, errors=errors, batch_id=batch_id)
+
+
+async def _research_after_ingest(ctx: RequestContext, ids: list[str]) -> str | None:
+    """Queue freshly created rows for research. The ingest already landed, so a
+    batch that cannot start (no backend, billing limit) is logged, not raised:
+    the rows stay unresearched and ``batch_id`` comes back None. Past the batch
+    cap the extra new rows are not queued either."""
+    if not ids:
+        return None
+    try:
+        result = await research_batch(ctx, ResearchBatchRequest(prospect_ids=ids))
+    except CloudError as exc:
+        logger.info("growth.bulk_ingest research_after not started: %s", exc.code)
+        return None
+    return result.batch_id
 
 
 # ---------------------------------------------------------------------------
@@ -1727,6 +1752,180 @@ async def research_prospect(ctx: RequestContext, prospect_id: str) -> ProspectRe
         await _release_prospect(claimed, "research_started_at", stamp)
         await _emit_prospect(claimed, reason)
     return _to_response(_to_domain(doc))
+
+
+# ---------------------------------------------------------------------------
+# Batch research. Runs IN-PROCESS on the API loop: no growth worker runs on
+# this deployment, so an arq job would sit unread. Each batch is one asyncio
+# task held in ``_research_batch_tasks`` (a strong ref, so the loop cannot GC it
+# mid-run) that runs at most ``RESEARCH_BATCH_CONCURRENCY`` items at once. Every
+# item goes through ``research_prospect``, so the per-prospect claim,
+# ``RUN_TIMEOUT`` and ``growth.prospect.updated`` all apply; a failed item is
+# counted and the rest go on. A restart drops an in-flight batch; the rows it
+# had not reached stay unresearched, so a re-run picks them up.
+# ---------------------------------------------------------------------------
+
+RESEARCH_BATCH_CONCURRENCY = 3
+_research_batch_tasks: set[asyncio.Task[None]] = set()
+
+
+async def _select_batch_ids(
+    workspace_id: str, body: ResearchBatchRequest, profile_id: str | None
+) -> tuple[list[str], list[ResearchBatchSkip]]:
+    queued: list[str] = []
+    skipped: list[ResearchBatchSkip] = []
+    collection = _ProspectDoc.get_pymongo_collection()
+    fresh_after = _claim_stamp() - RUN_CLAIM_TTL
+    fields = {"_id": 1, "profile_id": 1, "researched_at": 1, "research_started_at": 1}
+
+    def running(row: dict[str, Any]) -> bool:
+        started = row.get("research_started_at")
+        return started is not None and started >= fresh_after
+
+    if body.prospect_ids is None:
+        # Unresearched rows in scope, oldest first. A row a claim holds now is
+        # reported as running; the scan stops once ``limit`` are queued.
+        filters = _with_profile({"workspace": workspace_id, "researched_at": None}, profile_id)
+        async for row in collection.find(filters, fields).sort("_id", 1):
+            if len(queued) >= body.limit:
+                break
+            if running(row):
+                skipped.append(ResearchBatchSkip(id=str(row["_id"]), reason="already_running"))
+            else:
+                queued.append(str(row["_id"]))
+        return queued, skipped
+
+    ids = list(dict.fromkeys(body.prospect_ids))
+    oids: list[PydanticObjectId] = []
+    for pid in ids:
+        try:
+            oids.append(PydanticObjectId(pid))
+        except Exception:  # noqa: BLE001 — malformed id == not found
+            continue
+    rows = {
+        str(row["_id"]): row
+        async for row in collection.find({"_id": {"$in": oids}, "workspace": workspace_id}, fields)
+    }
+    for pid in ids:
+        row = rows.get(pid)
+        if row is None:
+            reason = "not_found"  # malformed, missing and cross-tenant alike
+        elif profile_id and row.get("profile_id") != profile_id:
+            reason = "other_brand"
+        elif row.get("researched_at") is not None:
+            reason = "already_researched"
+        elif running(row):
+            reason = "already_running"
+        elif len(queued) >= body.limit:
+            reason = "over_limit"
+        else:
+            queued.append(pid)
+            continue
+        skipped.append(ResearchBatchSkip(id=pid, reason=reason))
+    return queued, skipped
+
+
+async def research_batch(
+    ctx: RequestContext, body: ResearchBatchRequest, *, profile_id: str | None = None
+) -> ResearchBatchResponse:
+    """Queue prospects for research and return at once.
+
+    ``profile_id`` scopes the batch to one brand (404 for one outside the
+    workspace); absent or blank, the whole workspace. A 503 with no research
+    backend, and the billing gate's refusal when the workspace may not start
+    agent runs, both come before anything is queued. ``batch_id`` is None when
+    nothing was queued."""
+    from pocketpaw_ee.cloud.credits import guards as credit_guards
+    from pocketpaw_ee.cloud.growth import researcher as growth_researcher
+
+    body = ResearchBatchRequest.model_validate(body)
+    workspace_id = _require_workspace(ctx)
+    profile_id = profile_id or None
+    if profile_id is not None:
+        await resolve_brand(workspace_id, profile_id)
+    if growth_researcher.resolve_prospect_research_fn() is None:
+        raise CloudError(
+            503,
+            "prospect.research_unavailable",
+            "Prospect research is not configured on this deployment",
+        )
+    if (denied := await credit_guards.over_billing_limit(workspace_id)) is not None:
+        raise denied
+
+    queued, skipped = await _select_batch_ids(workspace_id, body, profile_id)
+    if not queued:
+        return ResearchBatchResponse(batch_id=None, queued=[], skipped=skipped)
+    batch_id = uuid.uuid4().hex
+    task = asyncio.create_task(
+        _run_research_batch(ctx, workspace_id, profile_id, batch_id, queued),
+        name=f"growth-research-batch-{batch_id}",
+    )
+    _research_batch_tasks.add(task)
+    task.add_done_callback(_research_batch_tasks.discard)
+    logger.info(
+        "growth.research_batch workspace=%s batch=%s queued=%d skipped=%d",
+        workspace_id,
+        batch_id,
+        len(queued),
+        len(skipped),
+    )
+    return ResearchBatchResponse(batch_id=batch_id, queued=queued, skipped=skipped)
+
+
+async def _run_research_batch(
+    ctx: RequestContext,
+    workspace_id: str,
+    profile_id: str | None,
+    batch_id: str,
+    ids: list[str],
+) -> None:
+    slots = asyncio.Semaphore(RESEARCH_BATCH_CONCURRENCY)
+    progress = {"done": 0, "failed": 0}
+
+    async def emit_progress() -> None:
+        await _emit_batch(workspace_id, profile_id, batch_id, total=len(ids), **progress)
+
+    async def one(prospect_id: str) -> None:
+        async with slots:
+            try:
+                await research_prospect(ctx, prospect_id)
+            except Exception:  # noqa: BLE001 — one failed row never stops the batch
+                progress["failed"] += 1
+                logger.info(
+                    "growth.research_batch item failed batch=%s prospect=%s",
+                    batch_id,
+                    prospect_id,
+                    exc_info=True,
+                )
+            progress["done"] += 1
+            await emit_progress()
+
+    await emit_progress()
+    await asyncio.gather(*(one(pid) for pid in ids))
+
+
+async def _emit_batch(
+    workspace_id: str, profile_id: str | None, batch_id: str, *, done: int, total: int, failed: int
+) -> None:
+    """``growth.research_batch.updated`` to the workspace. Never raises."""
+    try:
+        from pocketpaw_ee.cloud._core.realtime.emit import emit
+        from pocketpaw_ee.cloud._core.realtime.events import GrowthResearchBatchUpdated
+
+        await emit(
+            GrowthResearchBatchUpdated(
+                data={
+                    "workspace_id": workspace_id,
+                    "profile_id": profile_id,
+                    "batch_id": batch_id,
+                    "done": done,
+                    "total": total,
+                    "failed": failed,
+                }
+            )
+        )
+    except Exception:  # noqa: BLE001 — bus publish must never break the batch
+        logger.debug("growth: research batch event emit failed (non-fatal)", exc_info=True)
 
 
 def _channel_ineligible_reason(doc: _ProspectDoc, channel: str) -> str | None:
@@ -3313,6 +3512,7 @@ __all__ = [
     "record_message_log",
     "record_whatsapp_attempt",
     "record_whatsapp_inbound_reply",
+    "research_batch",
     "research_prospect",
     "resolve_brand",
     "transition",

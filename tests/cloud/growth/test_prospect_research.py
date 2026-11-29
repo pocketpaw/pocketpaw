@@ -1,4 +1,4 @@
-# tests/cloud/growth/test_prospect_research.py — researching ONE prospect.
+# tests/cloud/growth/test_prospect_research.py — researching one prospect, or a batch.
 #
 # ``POST /growth/prospects/{id}/research`` runs the researcher on a single known
 # company and folds what comes back into the row. The write rules are the point:
@@ -9,6 +9,9 @@
 # else the brand's approved Blueprint audience, recorded as
 # ``research.target_source``. One run per prospect at a time: a second is a 409
 # while the claim is fresh, a stale claim is reclaimed, a failure releases it.
+# ``POST /growth/prospects/research-batch`` (and bulk ingest's ``research_after``)
+# queues many through that same path in the background: brand scoping, the cap,
+# skip reasons, at most 3 at once, failures counted, progress events.
 #
 # The agent is a fake installed on the ``ProspectResearchFn`` seam; one test
 # drives ``agent_prospect_research`` through a fake agent pool. No real run.
@@ -673,3 +676,207 @@ class TestRunTimeout:
         from pocketpaw_ee.cloud.growth import service as growth_service
 
         assert growth_service.RUN_TIMEOUT < growth_service.RUN_CLAIM_TTL
+
+
+# ---------------------------------------------------------------------------
+# Batch research: POST /growth/prospects/research-batch, and bulk ingest with
+# ``research_after``. The route answers at once; the batch runs in-process, so
+# each test awaits ``_drain`` before reading the rows.
+# ---------------------------------------------------------------------------
+
+BATCH = f"{PROSPECTS}/research-batch"
+
+
+async def _drain() -> None:
+    import asyncio
+
+    from pocketpaw_ee.cloud.growth import service as growth_service
+
+    while growth_service._research_batch_tasks:
+        await asyncio.gather(*list(growth_service._research_batch_tasks))
+
+
+class CountingResearch(FakeProspectResearch):
+    """Tracks how many runs are in flight at once; fails the domains in ``fail``."""
+
+    def __init__(self, fail: tuple[str, ...] = ()) -> None:
+        super().__init__(None)
+        self.fail = fail
+        self.running = 0
+        self.peak = 0
+
+    async def __call__(self, prospect, icp):
+        import asyncio
+
+        self.calls.append((prospect, icp))
+        self.running += 1
+        self.peak = max(self.peak, self.running)
+        try:
+            await asyncio.sleep(0.02)
+            if prospect.domain in self.fail:
+                raise RuntimeError("boom")
+            return ProspectResearchOutcome(company=_found(prospect.domain), notes="")
+        finally:
+            self.running -= 1
+
+
+async def _brand(name: str) -> str:
+    from pocketpaw_ee.cloud.models.social_profile import SocialProfile
+
+    brand = SocialProfile(workspace="w1", company_name=name)
+    await brand.insert()
+    return str(brand.id)
+
+
+class TestResearchBatch:
+    @pytest.mark.asyncio
+    async def test_unresearched_picks_only_unresearched_rows_of_the_bound_brand(self, w1, seam):
+        a, b = await _brand("A"), await _brand("B")
+        fresh = await _create(w1, domain="fresh.com", profile_id=a)
+        done = await _create(w1, domain="done.com", profile_id=a)
+        await _set(done["id"], researched_at=datetime.now(UTC))
+        other = await _create(w1, domain="other.com", profile_id=b)
+        fake = seam(CountingResearch())
+
+        resp = await w1.post(BATCH, params={"profile_id": a}, json={"unresearched": True})
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["batch_id"]
+        assert body["queued"] == [fresh["id"]]
+        await _drain()
+        assert [p.domain for p, _ in fake.calls] == ["fresh.com"]
+        assert (await ProspectDoc.get(PydanticObjectId(other["id"]))).researched_at is None
+
+    @pytest.mark.asyncio
+    async def test_ids_report_every_skip_reason(self, w1, w2, seam):
+        a, b = await _brand("A"), await _brand("B")
+        ok = await _create(w1, domain="ok.com", profile_id=a)
+        done = await _create(w1, domain="done.com", profile_id=a)
+        await _set(done["id"], researched_at=datetime.now(UTC))
+        running = await _create(w1, domain="running.com", profile_id=a)
+        await _claim_at(running["id"], datetime.now(UTC).replace(tzinfo=None))
+        other_brand = await _create(w1, domain="b.com", profile_id=b)
+        foreign = await _create(w2, domain="w2.com")
+        seam(CountingResearch())
+
+        ids = [ok["id"], done["id"], running["id"], other_brand["id"], foreign["id"], "nope"]
+        resp = await w1.post(BATCH, params={"profile_id": a}, json={"prospect_ids": ids})
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["queued"] == [ok["id"]]
+        assert {s["id"]: s["reason"] for s in body["skipped"]} == {
+            done["id"]: "already_researched",
+            running["id"]: "already_running",
+            other_brand["id"]: "other_brand",
+            foreign["id"]: "not_found",
+            "nope": "not_found",
+        }
+        await _drain()
+
+    @pytest.mark.asyncio
+    async def test_the_cap_holds(self, w1, seam):
+        from pocketpaw_ee.cloud.growth.dto import RESEARCH_BATCH_MAX
+
+        for i in range(RESEARCH_BATCH_MAX + 2):
+            await _create(w1, domain=f"c{i}.com")
+        seam(CountingResearch())
+        assert (await w1.post(BATCH, json={"unresearched": True, "limit": 500})).status_code == 422
+        resp = await w1.post(BATCH, json={"unresearched": True})
+        assert len(resp.json()["queued"]) == RESEARCH_BATCH_MAX
+        await _drain()
+
+    @pytest.mark.asyncio
+    async def test_ids_past_the_limit_are_skipped_over_limit(self, w1, seam):
+        rows = [await _create(w1, domain=f"l{i}.com") for i in range(3)]
+        seam(CountingResearch())
+        resp = await w1.post(BATCH, json={"prospect_ids": [r["id"] for r in rows], "limit": 2})
+        body = resp.json()
+        assert body["queued"] == [rows[0]["id"], rows[1]["id"]]
+        assert body["skipped"] == [{"id": rows[2]["id"], "reason": "over_limit"}]
+        await _drain()
+
+    @pytest.mark.asyncio
+    async def test_concurrency_stays_at_three_and_a_failure_does_not_stop_the_rest(
+        self, w1, seam, recording_bus
+    ):
+        for i in range(8):
+            await _create(w1, domain=f"r{i}.com")
+        fake = seam(CountingResearch(fail=("r2.com",)))
+        resp = await w1.post(BATCH, json={"unresearched": True})
+        batch_id = resp.json()["batch_id"]
+        await _drain()
+
+        assert len(fake.calls) == 8
+        assert fake.peak == 3
+        rows = await ProspectDoc.find({"workspace": "w1"}).to_list()
+        assert sum(1 for d in rows if d.researched_at is not None) == 7
+
+        progress = [
+            e.data for e in recording_bus.events if e.type == "growth.research_batch.updated"
+        ]
+        assert progress[0] == {
+            "workspace_id": "w1",
+            "profile_id": None,
+            "batch_id": batch_id,
+            "done": 0,
+            "total": 8,
+            "failed": 0,
+        }
+        assert [p["done"] for p in progress] == list(range(9))
+        assert progress[-1]["failed"] == 1
+        per_item = [e for e in recording_bus.events if e.type == "growth.prospect.updated"]
+        assert sum(1 for e in per_item if e.data["reason"] == "research_failed") == 1
+        assert sum(1 for e in per_item if e.data["reason"] == "researched") == 7
+
+    @pytest.mark.asyncio
+    async def test_needs_ids_or_unresearched(self, w1, seam):
+        seam(CountingResearch())
+        assert (await w1.post(BATCH, json={})).status_code == 422
+
+    @pytest.mark.asyncio
+    async def test_503_without_a_research_backend(self, w1):
+        await _create(w1)
+        assert (await w1.post(BATCH, json={"unresearched": True})).status_code == 503
+
+    @pytest.mark.asyncio
+    async def test_a_foreign_brand_is_a_404(self, w1, seam):
+        seam(CountingResearch())
+        resp = await w1.post(
+            BATCH, params={"profile_id": str(PydanticObjectId())}, json={"unresearched": True}
+        )
+        assert resp.status_code == 404
+
+
+class TestBulkIngestResearchAfter:
+    @pytest.mark.asyncio
+    async def test_research_after_queues_only_the_new_rows(self, w1, seam):
+        existing = await _create(w1, domain="old.com")
+        fake = seam(CountingResearch())
+        resp = await w1.post(
+            f"{PROSPECTS}/bulk",
+            json={
+                "research_after": True,
+                "rows": [
+                    {"domain": "old.com", "source": "manual"},
+                    {"domain": "new1.com", "source": "manual"},
+                    {"domain": "new2.com", "source": "manual"},
+                ],
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["created"] == 2
+        assert body["batch_id"]
+        await _drain()
+        assert sorted(p.domain for p, _ in fake.calls) == ["new1.com", "new2.com"]
+        assert (await ProspectDoc.get(PydanticObjectId(existing["id"]))).researched_at is None
+
+    @pytest.mark.asyncio
+    async def test_without_research_after_nothing_is_queued(self, w1, seam):
+        fake = seam(CountingResearch())
+        resp = await w1.post(
+            f"{PROSPECTS}/bulk", json={"rows": [{"domain": "x.com", "source": "manual"}]}
+        )
+        assert resp.json()["batch_id"] is None
+        await _drain()
+        assert fake.calls == []
