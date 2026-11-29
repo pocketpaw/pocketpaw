@@ -141,9 +141,10 @@ async def test_seed_maps_every_section_and_is_idempotent(w1):
         "product": "Invoicing app",
         "problem": "Chasing late payments",
     }
+    # The target comes from the analyst's audience only: a hunt's free-text
+    # criteria are search filters, not the brand's one target.
     assert draft["audience"] == {
-        "target": "Segments: freelance designers, small agencies; "
-        "In their words: This brand, Studios with 2 to 10 people",
+        "target": "Segments: freelance designers, small agencies",
         "not_for": [],
     }
     assert draft["voice"] == {"tone": "plain and warm", "avoid": ["hype"]}
