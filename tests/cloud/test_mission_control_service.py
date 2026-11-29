@@ -502,7 +502,13 @@ class TestWorkspaceScopedNudges:
             "gated call",
             "approve to call 'send_invoice' on connector 'stripe'",
             _trigger(),
-            parameters={"_external_action": {"connector": "stripe", "action": "send_invoice"}},
+            parameters={
+                "_external_action": {
+                    "connector": "stripe",
+                    "action": "send_invoice",
+                    "workspace_id": "w1",
+                }
+            },
             workspace_id="w1",
         )
         items = await mc_service.agent_list_work_items(_ctx(workspace_id="w1"), {})
@@ -528,7 +534,9 @@ class TestWorkspaceScopedNudges:
             "",
             "",
             _trigger(),
-            parameters={"_external_action": {"connector": "gmail", "action": "send"}},
+            parameters={
+                "_external_action": {"connector": "gmail", "action": "send", "workspace_id": "w1"}
+            },
             workspace_id="w1",
         )
         items = await mc_service.agent_list_work_items(_ctx(workspace_id="w1"), {})
@@ -628,7 +636,13 @@ class TestWorkspaceScopedNudgeApproveResolves:
             "gated call",
             "approve to call 'send_invoice'",
             _trigger(),
-            parameters={"_external_action": {"connector": "stripe", "action": "send_invoice"}},
+            parameters={
+                "_external_action": {
+                    "connector": "stripe",
+                    "action": "send_invoice",
+                    "workspace_id": "w1",
+                }
+            },
             workspace_id="w1",
         )
         items = await mc_service.agent_list_work_items(_ctx(workspace_id="w1"), {})
@@ -719,6 +733,17 @@ class TestBulkApproveService:
                 )
             assert exc.value.code == "mission_control.reason_required"
         assert (await store.get_action(a.id)).status.value == "pending"
+
+    @pytest.mark.asyncio
+    async def test_single_task_reject_without_reason_is_still_422(self) -> None:
+        """The default reason is for the tray's nudge cards only; a Task block
+        still needs a reason."""
+        for reason in (None, ""):
+            with pytest.raises(ValidationError) as exc:
+                await mc_service.agent_bulk_reject(
+                    _ctx(), BulkActionRequest(ids=["task:abc123"], reason=reason)
+                )
+            assert exc.value.code == "mission_control.reason_required"
 
     @pytest.mark.asyncio
     async def test_single_reject_without_reason_succeeds(self, store: InstinctStore) -> None:
@@ -991,7 +1016,9 @@ class TestBulkApproveExecutesGatedKinds:
             "",
             "",
             _trigger(),
-            parameters={"_external_action": {"connector": "gmail", "action": "send"}},
+            parameters={
+                "_external_action": {"connector": "gmail", "action": "send", "workspace_id": "w1"}
+            },
             workspace_id="w1",
         )
         bad = await store.propose(
@@ -1250,7 +1277,13 @@ class TestOutcomesSummary:
             "gated call",
             "approve to call 'send_invoice'",
             _trigger(),
-            parameters={"_external_action": {"connector": "stripe", "action": "send_invoice"}},
+            parameters={
+                "_external_action": {
+                    "connector": "stripe",
+                    "action": "send_invoice",
+                    "workspace_id": "w1",
+                }
+            },
             workspace_id="w1",
         )
         await store.approve(a.id)
@@ -1426,7 +1459,13 @@ class TestActorNameResolution:
             "",
             "",
             ActionTrigger(type="agent", source=email_id, reason="ext"),
-            parameters={"_external_action": {"connector": "stripe", "action": "send_invoice"}},
+            parameters={
+                "_external_action": {
+                    "connector": "stripe",
+                    "action": "send_invoice",
+                    "workspace_id": "w1",
+                }
+            },
             workspace_id="w1",
         )
         items = await mc_service.agent_list_work_items(_ctx(workspace_id="w1"), {})
@@ -1440,7 +1479,9 @@ class TestActorNameResolution:
             "",
             "",
             ActionTrigger(type="agent", source="not-an-object-id", reason="ext"),
-            parameters={"_external_action": {"connector": "gmail", "action": "send"}},
+            parameters={
+                "_external_action": {"connector": "gmail", "action": "send", "workspace_id": "w1"}
+            },
             workspace_id="w1",
         )
         items2 = await mc_service.agent_list_work_items(_ctx(workspace_id="w1"), {})
@@ -1585,3 +1626,80 @@ class TestStatusFilter:
             _ctx(), ListWorkItemsRequest(status="pending", pocket="p1")
         )
         assert [it.source_id for it in out] == [p1a.id]
+
+
+class TestGatedTenancyOnTheTray:
+    """The façade runs the router's per-item tenancy checks before deciding. An
+    Action filed in w1 whose gated blob claims another workspace (or none) is
+    refused for that item: it stays pending, nothing dispatches, and the rest of
+    the batch still goes through."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("blob_ws", ["w2", ""])
+    async def test_bulk_approve_refuses_a_foreign_or_empty_blob(
+        self, monkeypatch, store: InstinctStore, blob_ws: str
+    ) -> None:
+        fired: list[str] = []
+
+        async def _spy(action, *, human_event_id=None):
+            fired.append(str(action.id))
+
+        monkeypatch.setattr("pocketpaw_ee.cloud.growth.executor.execute_approved_growth_send", _spy)
+        foreign = await store.propose(
+            "w1",
+            "Outreach",
+            "",
+            "",
+            _trigger(),
+            parameters=_growth_send_params(workspace_id=blob_ws),
+            workspace_id="w1",
+        )
+        good = await store.propose(
+            "w1",
+            "Outreach",
+            "",
+            "",
+            _trigger(),
+            parameters=_growth_send_params(),
+            workspace_id="w1",
+        )
+
+        result = await mc_service.agent_bulk_approve(
+            _ctx(workspace_id="w1"), BulkActionRequest(ids=[foreign.id, good.id])
+        )
+
+        assert fired == [good.id]
+        assert [row["id"] for row in result["approved"]] == [good.id]
+        assert foreign.id in result["missing"]
+        refused = {row["id"]: row for row in result["refused"]}
+        assert refused[foreign.id]["code"].startswith("instinct.")
+        assert (await store.get_action(foreign.id)).status.value == "pending"
+
+    @pytest.mark.asyncio
+    async def test_bulk_reject_refuses_a_foreign_blob(
+        self, monkeypatch, store: InstinctStore
+    ) -> None:
+        marked: list[str] = []
+
+        async def _spy(action, reason):
+            marked.append(str(action.id))
+
+        monkeypatch.setattr("pocketpaw_ee.cloud.growth.executor.mark_growth_send_rejected", _spy)
+        foreign = await store.propose(
+            "w1",
+            "Outreach",
+            "",
+            "",
+            _trigger(),
+            parameters=_growth_send_params(workspace_id="w2"),
+            workspace_id="w1",
+        )
+
+        result = await mc_service.agent_bulk_reject(
+            _ctx(workspace_id="w1"), BulkActionRequest(ids=[foreign.id], reason="nope")
+        )
+
+        assert result["rejected"] == []
+        assert marked == []
+        assert [row["id"] for row in result["refused"]] == [foreign.id]
+        assert (await store.get_action(foreign.id)).status.value == "pending"

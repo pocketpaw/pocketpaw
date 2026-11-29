@@ -1330,3 +1330,42 @@ class TestMissionControlTray:
             "subject": "Quick idea for Acme Dental",
             "body": "Saw your booking flow — here's a live demo.",
         }
+
+
+class TestRecipientDrift:
+    """The human approves the address shown in the tray. If the prospect's
+    address changed after the proposal was filed, the approval must not send to
+    the new address: the executor refuses and nothing is queued."""
+
+    @pytest.mark.asyncio
+    async def test_changed_email_after_propose_is_refused(
+        self, w1, tray_w1, gate_store, pool, authorized
+    ):
+        prospect, draft = await _drafted_prospect(w1, emails=["sam@acme-dental.com"])
+        prop = await _propose(w1, draft["id"])
+
+        resp = await w1.patch(
+            f"/api/v1/growth/prospects/{prospect['id']}",
+            json={"emails": ["someone-else@acme-dental.com"]},
+        )
+        assert resp.status_code == 200, resp.text
+
+        resp = await tray_w1.post(f"/instinct/actions/{prop['proposal_id']}/approve")
+        assert resp.status_code == 200, resp.text
+
+        assert pool.calls == []
+        action = await gate_store.get_action(prop["proposal_id"])
+        assert str(getattr(action.status, "value", action.status)) == "failed"
+        assert "address changed since this was proposed" in (action.error or "")
+        assert await _draft_status(w1, draft["id"]) == "proposed"
+
+    @pytest.mark.asyncio
+    async def test_unchanged_email_still_sends(self, w1, tray_w1, gate_store, pool, authorized):
+        _, draft = await _drafted_prospect(w1, emails=["Sam@Acme-Dental.com"])
+        prop = await _propose(w1, draft["id"])
+
+        resp = await tray_w1.post(f"/instinct/actions/{prop['proposal_id']}/approve")
+        assert resp.status_code == 200, resp.text
+
+        assert [args[0] for _name, args, _kw in pool.calls] == [draft["id"]]
+        assert await _draft_status(w1, draft["id"]) == "approved"

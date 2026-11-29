@@ -6,9 +6,13 @@
 # façade (``mission_control.service.agent_bulk_approve`` / ``agent_bulk_reject``),
 # which is what the Approvals tray calls. Both run THESE functions per item, so
 # a gated kind wired here behaves the same whichever surface the human used.
-# Before this module the façade carried its own partial copy and silently
-# skipped growth sends, ship actions and fabric conflicts.
 #
+#   * ``check_decision_allowed`` — the per-item gate run BEFORE anything flips:
+#     every gated kind's tenancy guard (a blob claiming another workspace, or
+#     none, is refused) and, on approve, the early-access check for Belt work.
+#     Raises the guard's ``Forbidden``. The façade calls it per item and refuses
+#     just that item; the router keeps its explicit per-kind assert calls (a
+#     structural test reads them off the handlers) and fails the whole batch.
 #   * ``execute_approved_gated`` — emits ``human.corrected(accepted)`` with the
 #     ``agent.proposed`` id as causation, then runs that kind's executor, which
 #     owns the chain close. Executor errors propagate: the router logs them as
@@ -109,6 +113,19 @@ def _approve_dispatch(r: Any) -> list[tuple[Any, Any, str, str]]:
             "execute_approved_admin_action",
         ),
     ]
+
+
+async def check_decision_allowed(action: Any, workspace_id: str, *, approving: bool) -> None:
+    """Raise unless the caller's workspace may decide on ``action``.
+
+    Runs ``_assert_gated_workspaces`` (every gated kind's tenancy guard) and,
+    when ``approving``, ``_assert_early_access_for_belt``. Call it before the
+    store flips the Action, so a refused item stays pending.
+    """
+    r = _router()
+    r._assert_gated_workspaces(action, workspace_id)
+    if approving:
+        await r._assert_early_access_for_belt(action, workspace_id)
 
 
 async def execute_approved_gated(
@@ -247,4 +264,4 @@ async def _after_reject(
         await r._mark_growth_send_rejected_safe(action, reason)
 
 
-__all__ = ["close_rejected_action", "execute_approved_gated"]
+__all__ = ["check_decision_allowed", "close_rejected_action", "execute_approved_gated"]

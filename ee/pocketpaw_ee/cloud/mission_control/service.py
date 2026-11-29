@@ -23,8 +23,12 @@
 #     runs ``instinct.closers.close_rejected_action``. The gated dispatch and the
 #     reject close are the SAME functions the Instinct router runs, so the tray
 #     and the Instinct API can't drift apart.
-#   * Bulk reject needs a reason, except a single-id reject, which falls back to
-#     ``DEFAULT_REJECT_REASON``.
+#   * Before anything flips, each Nudge runs ``closers.check_decision_allowed``
+#     (the router's tenancy guards, plus Belt early access on approve). A
+#     refused item stays pending and is reported in ``refused`` (and
+#     ``missing``); the rest of the batch still goes through.
+#   * Bulk reject needs a reason, except a single nudge-id reject, which falls
+#     back to ``DEFAULT_REJECT_REASON``. A ``task:`` id always needs one.
 #   * A growth-send item carries ``preview`` (channel, recipient, subject, body)
 #     so the tray can show the email being approved; ``None`` on other kinds.
 #   * A queued Belt run (``instinct.router._is_queued_station_run``) is never
@@ -82,7 +86,7 @@ from typing import Any
 from pocketpaw.instinct.models import Action, ActionStatus
 from pocketpaw_ee.api import get_instinct_store
 from pocketpaw_ee.cloud._core.context import RequestContext
-from pocketpaw_ee.cloud._core.errors import ValidationError
+from pocketpaw_ee.cloud._core.errors import CloudError, ValidationError
 from pocketpaw_ee.cloud.activity.buffer import ActivityEvent, get_buffer
 from pocketpaw_ee.cloud.auth import service as auth_service
 from pocketpaw_ee.cloud.mission_control.domain import (
@@ -807,6 +811,7 @@ async def agent_bulk_approve(
     approved: list[dict] = []
     missing: list[str] = []
     executed: list[dict] = []
+    refused: list[dict[str, str]] = []
 
     # Split IDs by prefix. ``task:`` → Tasks; ``nudge:`` or bare → Instinct
     # Nudge. ``nudge_id_map`` recovers the original wire id (with prefix)
@@ -861,6 +866,9 @@ async def agent_bulk_approve(
             if action is not None and _is_queued_station_run(action):
                 eligible.remove(action_id)
                 blocked.append(action_id)
+        for row in await _refuse_undecidable(store, eligible, workspace_id, approving=True):
+            refused.append({**row, "id": nudge_id_map.get(row["id"], row["id"])})
+            blocked.append(row["id"])
         nudge_approved, nudge_missing, _ = await store.bulk_approve(
             eligible, approver=ctx.user_id, note=body.note
         )
@@ -884,6 +892,7 @@ async def agent_bulk_approve(
             "approved": approved,
             "missing": missing,
             "executed": executed,
+            "refused": refused,
         },
     )
     return {
@@ -891,6 +900,7 @@ async def agent_bulk_approve(
         "approved": approved,
         "missing": missing,
         "executed": executed,
+        "refused": refused,
     }
 
 
@@ -899,9 +909,10 @@ async def agent_bulk_reject(
 ) -> dict[str, Any]:
     """Reject N pending items in one call.
 
-    ``reason`` is required when more than one id is given. A single-id reject
-    (the tray's per-card reject, where the reason is optional) with no reason
-    records ``DEFAULT_REJECT_REASON`` instead of failing.
+    ``reason`` is required, except for a single Nudge id (the tray's per-card
+    reject, where the reason is optional), which records
+    ``DEFAULT_REJECT_REASON`` instead of failing. A ``task:`` id always needs
+    one. Nudges the caller may not decide on are reported in ``refused``.
 
     Handles both Tasks (``task:`` prefix) and Instinct Nudges (bare or
     ``nudge:`` prefix) — mirrors the same split that ``agent_bulk_approve``
@@ -922,7 +933,7 @@ async def agent_bulk_reject(
     body = BulkActionRequest.model_validate(body)
     reason = body.reason or ""
     if not reason.strip():
-        if len(body.ids) != 1:
+        if len(body.ids) != 1 or body.ids[0].startswith("task:"):
             raise ValidationError(
                 "mission_control.reason_required",
                 "bulk-reject requires a reason — pass a non-empty string in ``reason``.",
@@ -935,6 +946,7 @@ async def agent_bulk_reject(
     bulk_id = uuid4().hex
     rejected: list[dict] = []
     missing: list[str] = []
+    refused: list[dict[str, str]] = []
 
     # Split IDs by prefix — same pattern as agent_bulk_approve
     task_ids: list[str] = []
@@ -977,6 +989,9 @@ async def agent_bulk_reject(
         eligible, blocked = await _split_ids_by_tenancy(
             store, nudge_store_ids, visible, workspace_id
         )
+        for row in await _refuse_undecidable(store, eligible, workspace_id, approving=False):
+            refused.append({**row, "id": nudge_id_map.get(row["id"], row["id"])})
+            blocked.append(row["id"])
         nudge_rejected, nudge_missing, _ = await store.bulk_reject(
             eligible, reason=reason, rejector=ctx.user_id
         )
@@ -1002,13 +1017,50 @@ async def agent_bulk_reject(
         actor_id=ctx.user_id or "system",
         action="deep_work.item.rejected",
         target_type="bulk",
-        metadata={"bulk_id": bulk_id, "rejected": rejected, "missing": missing},
+        metadata={
+            "bulk_id": bulk_id,
+            "rejected": rejected,
+            "missing": missing,
+            "refused": refused,
+        },
     )
     return {
         "bulk_id": bulk_id,
         "rejected": rejected,
         "missing": missing,
+        "refused": refused,
     }
+
+
+async def _refuse_undecidable(
+    store: Any,
+    eligible: list[str],
+    workspace_id: str,
+    *,
+    approving: bool,
+) -> list[dict[str, str]]:
+    """Drop every id the caller may not decide on from ``eligible`` (in place).
+
+    Runs ``instinct.closers.check_decision_allowed`` per Action: the router's
+    gated tenancy guards (a blob claiming another workspace, or none) and, on
+    approve, the Belt early-access check. Each refusal is returned as
+    ``{"id", "code", "message"}`` so one bad item never fails the batch, and it
+    is checked before the store flips anything, so the refused Action stays
+    pending.
+    """
+    from pocketpaw_ee.instinct import closers
+
+    refused: list[dict[str, str]] = []
+    for action_id in list(eligible):
+        action = await store.get_action(action_id)
+        if action is None:
+            continue
+        try:
+            await closers.check_decision_allowed(action, workspace_id, approving=approving)
+        except CloudError as exc:
+            eligible.remove(action_id)
+            refused.append({"id": action_id, "code": exc.code, "message": exc.message})
+    return refused
 
 
 async def _split_ids_by_tenancy(

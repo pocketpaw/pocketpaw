@@ -311,6 +311,15 @@ def dispatch_recipient(channel: str, prospect: Any) -> str:
     return ""
 
 
+def same_recipient(channel: str, a: str | None, b: str | None) -> bool:
+    """Whether two recipient values name the same destination on ``channel``.
+    Email compares case-insensitively; everything else after stripping."""
+    left, right = (a or "").strip(), (b or "").strip()
+    if channel == "email":
+        return left.lower() == right.lower()
+    return left == right
+
+
 # Outreach channel a draft targets. ``subject`` only applies to email.
 DraftChannel = Literal["email", "linkedin", "whatsapp"]
 
@@ -494,5 +503,6 @@ __all__ = [
     "ProspectTier",
     "dispatch_recipient",
     "recordable_emails",
+    "same_recipient",
     "whatsapp_reply_intent",
 ]

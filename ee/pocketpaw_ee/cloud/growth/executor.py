@@ -21,6 +21,9 @@
 #      the blob's ``requested_by`` — see ``_resolve_proposer`` (security
 #      review F2): a blob-supplied id would let whoever wrote the blob choose
 #      whose role gets checked.
+#   3a. Refuse when the blob's ``recipient`` (the address the human saw in
+#      the tray) no longer matches ``domain.dispatch_recipient`` for the live
+#      prospect: nobody approved the new address. The draft stays ``proposed``.
 #   3b. Refuse when no growth worker consumes the ``growth`` queue. The
 #      deployed worker container runs only the chat and site-build lanes
 #      (``cloud/worker_supervisor.py``), so an enqueued dispatch would wait in
@@ -64,6 +67,8 @@ from pocketpaw_ee.cloud.growth.domain import (
     GROWTH_DISPATCH_JOB_NAME,
     GROWTH_QUEUE_NAME,
     MOCK_DELIVERY_CHANNELS,
+    dispatch_recipient,
+    same_recipient,
 )
 from pocketpaw_ee.cloud.growth.propose import GROWTH_SEND_PARAM_KEY, GROWTH_SEND_SCHEMA
 
@@ -80,6 +85,28 @@ GROWTH_WORKER_ENV = "POCKETPAW_GROWTH_WORKER_ENABLED"
 NO_GROWTH_WORKER_REASON = (
     "no growth worker is running on this deployment, so the send cannot be dispatched"
 )
+RECIPIENT_CHANGED_REASON = (
+    "the address changed since this was proposed; nothing was sent. Propose again"
+)
+
+
+async def _recipient_changed(workspace_id: str, blob: dict[str, Any], channel: str) -> bool:
+    """True when the blob names a ``recipient`` the live prospect no longer has.
+
+    The human approved the address shown in the tray (the blob's
+    ``recipient``). If the prospect was edited since, sending would reach an
+    address nobody approved. A blob without ``recipient`` (filed before it
+    existed) is not checked.
+    """
+    approved = str(blob.get("recipient") or "")
+    if not approved:
+        return False
+    from pocketpaw_ee.cloud.growth import service as growth_service
+
+    prospect = await growth_service.get_prospect_for_dispatch(
+        workspace_id, str(blob.get("prospect_id") or "")
+    )
+    return not same_recipient(channel, approved, dispatch_recipient(channel, prospect))
 
 
 def _growth_worker_enabled() -> bool:
@@ -345,6 +372,13 @@ async def execute_approved_growth_send(
             return
         if not await _proposer_still_authorized(workspace_id, proposer_id):
             await _fail("proposer is no longer authorized in this workspace")
+            return
+
+        # (4b) The address the human approved must still be the one the send
+        # would use. Checked before the draft flips, so a refused send leaves
+        # it proposed and nothing is queued.
+        if await _recipient_changed(workspace_id, blob, channel):
+            await _fail(RECIPIENT_CHANGED_REASON)
             return
 
         # A mock-delivered send runs in this process and needs no worker.
