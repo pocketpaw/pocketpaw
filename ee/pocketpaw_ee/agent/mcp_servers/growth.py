@@ -41,10 +41,10 @@
 # workspace_admin.py).
 #
 # Brand: every create and list runs under the ACTIVE brand, which run_core binds
-# per turn from ``surface_meta.growth_profile_id`` (``_active_brand``; a foreign
-# id is ignored). Unbound in a workspace with several brands, writes refuse
-# rather than guess; with one brand there is nothing to guess. A prospect needs
-# only its domain: a name is stored only when verified, never a placeholder.
+# per turn from ``surface_meta.growth_profile_id`` (``_brand_scope``; a foreign
+# or archived id is ignored). Unbound, a write takes the row's own brand; a new
+# row in a workspace with several brands refuses rather than guess. A prospect
+# needs only its domain: a name is stored only when verified, never a placeholder.
 #
 # Output shaping: the list tools return COMPACT rows plus the filter-scoped
 # ``total``; full bodies appear only where the agent needs them to act.
@@ -214,46 +214,47 @@ _ALL_BRANDS_NOTE = (
 )
 
 
-async def _active_brand(workspace_id: str) -> str | None:
-    """The brand bound for this turn, if it is one of this workspace's brands.
+async def _brand_scope(ctx: Any) -> tuple[str | None, int]:
+    """``(active brand, how many brands the workspace has)``.
 
-    A bound id from another workspace (or a deleted brand) is ignored, so it
-    reads as no brand at all rather than an error the agent can't fix."""
+    The active brand is the one bound for this turn when it is a live brand of
+    this workspace. A bound id from another workspace, an archived brand or a
+    malformed id is ignored, so it reads as no brand rather than an error the
+    agent can't fix. ``list_profiles`` is workspace-scoped and skips archived
+    brands, so one read answers both questions."""
     from pocketpaw_ee.cloud.chat.agent_service import current_growth_profile_id
-    from pocketpaw_ee.cloud.growth import service
-
-    profile_id = current_growth_profile_id()
-    if not profile_id:
-        return None
-    try:
-        return await service.resolve_brand(workspace_id, profile_id)
-    except Exception:  # noqa: BLE001 — NotFound or a malformed id
-        logger.info("growth: ignoring a bound brand outside workspace %s", workspace_id)
-        return None
-
-
-async def _write_brand(workspace_id: str, ctx: Any) -> str | None | dict[str, Any]:
-    """The brand a create goes under, or an error envelope.
-
-    The bound brand when there is one. Otherwise ``None`` (the service default)
-    only when that can't be the wrong brand: a workspace with one brand, or none
-    yet. With two or more, a write refuses instead of falling back to the
-    oldest, which filed one brand's prospects and pitches under another. This
-    keeps group/DM agents (no surface meta) working in single-brand workspaces."""
-    brand = await _active_brand(workspace_id)
-    if brand is not None:
-        return brand
     from pocketpaw_ee.cloud.growth.social import service as social_service
 
-    profiles = await social_service.list_profiles(ctx)
-    if len(profiles.items) > 1:
+    ids = [p.id for p in (await social_service.list_profiles(ctx)).items]
+    bound = current_growth_profile_id()
+    if bound and bound not in ids:
+        logger.info("growth: ignoring a bound brand that is not live in this workspace")
+        bound = None
+    return bound or None, len(ids)
+
+
+async def _write_brand(ctx: Any, row_brand: str | None = None) -> str | None | dict[str, Any]:
+    """The brand a write goes under, or an error envelope.
+
+    The bound brand first, then the brand the row already carries (a prospect's
+    brand is set once, and a draft follows its prospect). With neither, ``None``
+    (the service default) only when that can't be the wrong brand: a workspace
+    with one brand, or none yet. With two or more it refuses rather than fall
+    back to the oldest, which filed one brand's prospects and pitches under
+    another. This keeps group/DM agents (no surface meta) working."""
+    brand, count = await _brand_scope(ctx)
+    if brand is not None:
+        return brand
+    if row_brand:
+        return row_brand
+    if count > 1:
         return _error_response(NO_BRAND_MESSAGE)
     return None
 
 
-def _brand_note(body: dict[str, Any], brand: str | None) -> dict[str, Any]:
-    """Say so when a read ran workspace-wide because no brand is bound."""
-    if brand is None:
+def _brand_note(body: dict[str, Any], brand: str | None, count: int) -> dict[str, Any]:
+    """Say so when a read ran across several brands because none is bound."""
+    if brand is None and count > 1:
         body["brand_note"] = _ALL_BRANDS_NOTE
     return body
 
@@ -353,7 +354,7 @@ async def _list_prospects_handler(args: dict) -> dict:
 
     from pocketpaw_ee.cloud.growth import service
 
-    brand = await _active_brand(ws)
+    brand, brand_count = await _brand_scope(ctx)
     limit = _clamp_limit(args.get("limit"))
     try:
         page = await service.list_prospects(
@@ -384,6 +385,7 @@ async def _list_prospects_handler(args: dict) -> dict:
                 ),
             },
             brand,
+            brand_count,
         )
     )
 
@@ -422,7 +424,7 @@ async def _list_drafts_handler(args: dict) -> dict:
 
     from pocketpaw_ee.cloud.growth import service
 
-    brand = await _active_brand(ws)
+    brand, brand_count = await _brand_scope(ctx)
     try:
         drafts = await service.list_drafts(
             ctx,
@@ -448,6 +450,7 @@ async def _list_drafts_handler(args: dict) -> dict:
                 ),
             },
             brand,
+            brand_count,
         )
     )
 
@@ -491,7 +494,7 @@ async def _list_icps_handler(args: dict) -> dict:
 
     from pocketpaw_ee.cloud.growth import service
 
-    brand = await _active_brand(ws)
+    brand, brand_count = await _brand_scope(ctx)
     try:
         icps = await service.list_icps(
             ctx, project_id=_opt_str(args, "project_id"), profile_id=brand
@@ -500,7 +503,7 @@ async def _list_icps_handler(args: dict) -> dict:
         return _service_error(exc, "list the hunts")
 
     return _success_response(
-        _brand_note({"icps": [_icp_row(i) for i in icps], "showing": len(icps)}, brand)
+        _brand_note({"icps": [_icp_row(i) for i in icps], "showing": len(icps)}, brand, brand_count)
     )
 
 
@@ -542,7 +545,7 @@ async def _create_icp_handler(args: dict) -> dict:
     from pocketpaw_ee.cloud.growth.dto import CreateIcpRequest
 
     try:
-        brand = await _write_brand(ws, ctx)
+        brand = await _write_brand(ctx)
     except Exception as exc:  # noqa: BLE001
         return _service_error(exc, "check the active brand")
     if isinstance(brand, dict):
@@ -629,7 +632,7 @@ async def _linkedin_queue_handler(args: dict) -> dict:
 
     from pocketpaw_ee.cloud.growth import service
 
-    brand = await _active_brand(ws)
+    brand, brand_count = await _brand_scope(ctx)
     try:
         items = await service.linkedin_queue(
             ctx, profile_id=brand, limit=_clamp_limit(args.get("limit"))
@@ -659,6 +662,7 @@ async def _linkedin_queue_handler(args: dict) -> dict:
                 ),
             },
             brand,
+            brand_count,
         )
     )
 
@@ -729,7 +733,7 @@ async def _upsert_prospect_handler(args: dict) -> dict:
         return _service_error(exc, "look up the prospect")
 
     try:
-        brand = await _write_brand(workspace_id, ctx)
+        brand = await _write_brand(ctx, getattr(existing, "profile_id", None))
     except Exception as exc:  # noqa: BLE001
         return _service_error(exc, "check the active brand")
     if isinstance(brand, dict):
@@ -804,10 +808,13 @@ async def _create_draft_handler(args: dict) -> dict:
     from pocketpaw_ee.cloud.growth.dto import CreateDraftRequest
 
     try:
-        brand = await _write_brand(ws, ctx)
         prospect = await service.get(ctx, prospect_id)
     except Exception as exc:  # noqa: BLE001
-        return _service_error(exc, "check the prospect's brand")
+        return _service_error(exc, "create the draft")
+    try:
+        brand = await _write_brand(ctx, prospect.profile_id)
+    except Exception as exc:  # noqa: BLE001
+        return _service_error(exc, "check the active brand")
     if isinstance(brand, dict):
         return brand
     if brand and prospect.profile_id and prospect.profile_id != brand:
