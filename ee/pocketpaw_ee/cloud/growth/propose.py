@@ -16,8 +16,11 @@
 # Decision-Graph chain fields (``correlation_id`` / ``proposed_event_id``).
 #
 # The blob carries the RENDERED PREVIEW (subject + body) so the human approves
-# the exact copy that was staged — plus the prospect's name/company so the
-# Tray card is reviewable without a lookup. No credential ever rides the blob.
+# the exact copy that was staged — plus the prospect's name/company and the
+# ``recipient`` (the address the dispatch will use, ``domain.dispatch_recipient``)
+# so the Tray card is reviewable without a lookup. ``recipient`` is optional and
+# additive: Actions filed before it existed still approve. No credential ever
+# rides the blob.
 #
 # ``withdraw_growth_proposals`` is the reverse seam: when prospects are deleted
 # it rejects their drafts' still-pending proposals so the Tray stops offering
@@ -60,6 +63,7 @@ async def propose_growth_send(
     idempotency_key: str | None = None,
     correlation_id: str | None = None,
     assignee: str | None = None,
+    recipient: str | None = None,
 ) -> str:
     """Build + store an Instinct ``Action`` for a gated outbound send.
 
@@ -80,6 +84,8 @@ async def propose_growth_send(
             a deterministic value keyed on workspace + draft.
         correlation_id: an optional pre-minted chain id (fresh one when omitted).
         assignee: who should approve. Defaults to the proposer.
+        recipient: the address the dispatch will send to, shown in the Tray.
+            ``None`` when the prospect has none for this channel.
     """
     from pocketpaw.instinct.models import ActionCategory, ActionPriority, ActionTrigger
     from pocketpaw.stores import get_instinct_store
@@ -105,6 +111,7 @@ async def propose_growth_send(
         "channel": channel,
         "prospect_name": prospect_name,
         "prospect_company": prospect_company,
+        "recipient": recipient or None,
         "preview": {"subject": preview_subject, "body": preview_body},
         "idempotency_key": idem,
         "requested_by": requested_by,

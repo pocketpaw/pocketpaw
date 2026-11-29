@@ -154,7 +154,8 @@ async def bulk_reject(
     ctx: RequestContext = Depends(request_context),
     user: Any = Depends(current_user),
 ) -> dict:
-    """Reject N pending Nudges / block N Tasks. Requires non-empty ``reason``.
+    """Reject N pending Nudges / block N Tasks. ``reason`` is required for
+    more than one id; a single-id reject without one uses a default reason.
 
     Returns ``{bulk_id, rejected, missing}``. The reason text lands on
     every Action's ``rejected_reason`` AND on every audit row's

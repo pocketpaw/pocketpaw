@@ -71,6 +71,7 @@ from pocketpaw_ee.cloud.growth.domain import (
     Icp,
     MessageLog,
     Prospect,
+    dispatch_recipient,
     recordable_emails,
     whatsapp_reply_intent,
 )
@@ -1807,6 +1808,7 @@ async def propose_send(ctx: RequestContext, draft_id: str) -> ProposeSendRespons
         preview_subject=doc.subject,
         preview_body=doc.body,
         requested_by=str(ctx.user_id or ""),
+        recipient=dispatch_recipient(doc.channel, prospect) or None,
     )
 
     # The existing transition seam does the flip (draft→proposed is legal and

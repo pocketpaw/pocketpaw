@@ -1231,3 +1231,141 @@ class TestProposeBatch:
         assert resp.status_code == 200, resp.text
         assert resp.json() == {"proposed": 0, "failed": []}
         assert await gate_store.list_actions(limit=100) == []
+
+
+# ---------------------------------------------------------------------------
+# The Approvals tray — Mission Control façade bulk approve / reject
+# ---------------------------------------------------------------------------
+#
+# The tray calls ``/mission-control/items/bulk-*``, not the Instinct router. The
+# façade must run the same growth hooks the router does: approve dispatches the
+# send (draft leaves ``proposed``), reject flips the draft to ``rejected``. A
+# single reject with no reason is accepted with a default reason.
+
+
+@pytest.fixture
+def mc_tray(monkeypatch, gate_store):
+    """The Mission Control façade wired to the shared gate store."""
+    from pocketpaw_ee.cloud.mission_control import service as mc_service
+
+    monkeypatch.setattr(mc_service, "get_instinct_store", lambda *a, **k: gate_store)
+    monkeypatch.setattr(
+        mc_service.pockets_service, "visible_pocket_refs", AsyncMock(return_value=[])
+    )
+    return mc_service
+
+
+class TestMissionControlTray:
+    @pytest.mark.asyncio
+    async def test_mc_bulk_approve_dispatches_send_and_draft_leaves_proposed(
+        self, w1, mc_tray, gate_store, pool, authorized
+    ):
+        _, draft = await _drafted_prospect(w1)
+        prop = await _propose(w1, draft["id"])
+
+        result = await mc_tray.agent_bulk_approve(
+            _make_ctx("w1", "approver-1"), {"ids": [f"nudge:{prop['proposal_id']}"]}
+        )
+
+        assert [row["id"] for row in result["approved"]] == [prop["proposal_id"]]
+        assert result["executed"][0]["executed"] is True
+        assert await _draft_status(w1, draft["id"]) == "approved"
+        assert [(name, args[0]) for name, args, _kw in pool.calls] == [
+            ("growth.dispatch", draft["id"])
+        ]
+
+    @pytest.mark.asyncio
+    async def test_mc_bulk_reject_flips_draft_rejected(
+        self, w1, mc_tray, gate_store, pool, authorized
+    ):
+        _, draft_a = await _drafted_prospect(w1)
+        _, draft_b = await _drafted_prospect(w1, domain="beta.io", company="Beta")
+        prop_a = await _propose(w1, draft_a["id"])
+        prop_b = await _propose(w1, draft_b["id"])
+
+        result = await mc_tray.agent_bulk_reject(
+            _make_ctx("w1", "approver-1"),
+            {"ids": [prop_a["proposal_id"], prop_b["proposal_id"]], "reason": "tone is off"},
+        )
+
+        assert len(result["rejected"]) == 2
+        assert await _draft_status(w1, draft_a["id"]) == "rejected"
+        assert await _draft_status(w1, draft_b["id"]) == "rejected"
+        assert pool.calls == []
+
+    @pytest.mark.asyncio
+    async def test_mc_single_reject_without_reason_flips_draft(
+        self, w1, mc_tray, gate_store, pool, authorized
+    ):
+        _, draft = await _drafted_prospect(w1)
+        prop = await _propose(w1, draft["id"])
+
+        result = await mc_tray.agent_bulk_reject(
+            _make_ctx("w1", "approver-1"), {"ids": [prop["proposal_id"]], "reason": ""}
+        )
+
+        assert result["rejected"][0]["rejected_reason"] == "Rejected without a reason"
+        assert await _draft_status(w1, draft["id"]) == "rejected"
+        assert pool.calls == []
+
+    @pytest.mark.asyncio
+    async def test_blob_and_work_item_carry_the_recipient_and_copy(self, w1, mc_tray, gate_store):
+        from pocketpaw_ee.cloud.mission_control.dto import ListWorkItemsRequest
+
+        _, draft = await _drafted_prospect(w1, emails=["not-an-address", "sam@acme-dental.com"])
+        prop = await _propose(w1, draft["id"])
+
+        blob = (await gate_store.get_action(prop["proposal_id"])).parameters["_growth_send"]
+        # The address the email dispatch will actually use (first one with an @).
+        assert blob["recipient"] == "sam@acme-dental.com"
+
+        items = await mc_tray.agent_list_work_items(
+            _make_ctx("w1", "approver-1"), ListWorkItemsRequest()
+        )
+        item = next(it for it in items if it.source_id == prop["proposal_id"])
+        assert item.preview.model_dump() == {
+            "kind": "growth_send",
+            "channel": "email",
+            "recipient": "sam@acme-dental.com",
+            "subject": "Quick idea for Acme Dental",
+            "body": "Saw your booking flow — here's a live demo.",
+        }
+
+
+class TestRecipientDrift:
+    """The human approves the address shown in the tray. If the prospect's
+    address changed after the proposal was filed, the approval must not send to
+    the new address: the executor refuses and nothing is queued."""
+
+    @pytest.mark.asyncio
+    async def test_changed_email_after_propose_is_refused(
+        self, w1, tray_w1, gate_store, pool, authorized
+    ):
+        prospect, draft = await _drafted_prospect(w1, emails=["sam@acme-dental.com"])
+        prop = await _propose(w1, draft["id"])
+
+        resp = await w1.patch(
+            f"/api/v1/growth/prospects/{prospect['id']}",
+            json={"emails": ["someone-else@acme-dental.com"]},
+        )
+        assert resp.status_code == 200, resp.text
+
+        resp = await tray_w1.post(f"/instinct/actions/{prop['proposal_id']}/approve")
+        assert resp.status_code == 200, resp.text
+
+        assert pool.calls == []
+        action = await gate_store.get_action(prop["proposal_id"])
+        assert str(getattr(action.status, "value", action.status)) == "failed"
+        assert "address changed since this was proposed" in (action.error or "")
+        assert await _draft_status(w1, draft["id"]) == "proposed"
+
+    @pytest.mark.asyncio
+    async def test_unchanged_email_still_sends(self, w1, tray_w1, gate_store, pool, authorized):
+        _, draft = await _drafted_prospect(w1, emails=["Sam@Acme-Dental.com"])
+        prop = await _propose(w1, draft["id"])
+
+        resp = await tray_w1.post(f"/instinct/actions/{prop['proposal_id']}/approve")
+        assert resp.status_code == 200, resp.text
+
+        assert [args[0] for _name, args, _kw in pool.calls] == [draft["id"]]
+        assert await _draft_status(w1, draft["id"]) == "approved"

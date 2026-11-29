@@ -43,6 +43,7 @@ import os
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from pocketpaw_ee.cloud.growth.domain import dispatch_recipient
 from pocketpaw_ee.cloud.growth.msg91 import (
     Msg91Credentials,
     Msg91Error,
@@ -198,7 +199,7 @@ async def dispatch_whatsapp(draft_id: str) -> None:
             f"prospect {draft.prospect_id} has none"
         )
 
-    to_number = (prospect.whatsapp_number or "").strip()
+    to_number = dispatch_recipient("whatsapp", prospect)
     # (4) An opted-in prospect with no number is a data problem, not a policy one.
     if not to_number:
         await _blocked("no_number", opted_in=True)

@@ -22,7 +22,12 @@ import os
 from uuid import uuid4
 
 from pocketpaw_ee.cloud.growth import service as growth_service
-from pocketpaw_ee.cloud.growth.domain import MOCK_DELIVERY_PROVIDER, Draft, Prospect
+from pocketpaw_ee.cloud.growth.domain import (
+    MOCK_DELIVERY_PROVIDER,
+    Draft,
+    Prospect,
+    dispatch_recipient,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +79,7 @@ def _eligibility(draft: Draft, prospect: Prospect | None, channel: str) -> tuple
     if prospect is None:
         return "", "prospect_missing", "The prospect no longer exists"
     if channel == "email":
-        to = next((e for e in prospect.emails if e and "@" in e), "")
+        to = dispatch_recipient(channel, prospect)
         if not to:
             return "", "no_address", "The prospect has no email address"
         if not (draft.subject or "").strip():
@@ -82,7 +87,7 @@ def _eligibility(draft: Draft, prospect: Prospect | None, channel: str) -> tuple
         if not draft.body.strip():
             return to, "no_body", "The draft has no body"
         return to, "", ""
-    to = (prospect.whatsapp_number or "").strip()
+    to = dispatch_recipient("whatsapp", prospect)
     if not prospect.opted_in:
         return to, "not_opted_in", "The prospect has not opted in to WhatsApp"
     if not to:

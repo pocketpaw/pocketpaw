@@ -16,6 +16,8 @@
 #     the mock-delivery provider name + the channels it covers.
 #   * ``EmailEvidence`` / ``recordable_emails`` — a guessed address is never
 #     stored; only observed ones are.
+#   * ``dispatch_recipient`` — the address a send on a channel goes to, shared
+#     by the dispatch paths and the propose preview.
 #   * ``whatsapp_reply_intent`` — reads an inbound WhatsApp reply as an opt-out
 #     (STOP words), an opt-in (START words) or a plain reply.
 #   * Queue and job names for the dedicated ``growth`` arq queue.
@@ -25,7 +27,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal, get_args
+from typing import Any, Literal, get_args
 
 # Dedicated arq queue for growth jobs. Unlike workspace jobs (which ride arq's
 # default queue on the shared chat-runs worker — see ``jobs/domain.py``), growth
@@ -289,6 +291,35 @@ def recordable_emails(evidence: Iterable[EmailEvidence]) -> tuple[str, ...]:
     return tuple(seen)
 
 
+def dispatch_recipient(channel: str, prospect: Any) -> str:
+    """The address a send on ``channel`` will actually go to, or ``""``.
+
+    The one rule the dispatch paths and the propose preview share, so the
+    address the human approves in the Tray is the address the send uses:
+    email takes the prospect's first value containing an ``@``, WhatsApp its
+    stripped number, LinkedIn its profile url (sent by hand). ``prospect`` is
+    duck-typed so both the domain ``Prospect`` and the stored document work.
+    """
+    if prospect is None:
+        return ""
+    if channel == "email":
+        return next((e for e in (getattr(prospect, "emails", None) or ()) if e and "@" in e), "")
+    if channel == "whatsapp":
+        return (getattr(prospect, "whatsapp_number", None) or "").strip()
+    if channel == "linkedin":
+        return (getattr(prospect, "linkedin_url", None) or "").strip()
+    return ""
+
+
+def same_recipient(channel: str, a: str | None, b: str | None) -> bool:
+    """Whether two recipient values name the same destination on ``channel``.
+    Email compares case-insensitively; everything else after stripping."""
+    left, right = (a or "").strip(), (b or "").strip()
+    if channel == "email":
+        return left.lower() == right.lower()
+    return left == right
+
+
 # Outreach channel a draft targets. ``subject`` only applies to email.
 DraftChannel = Literal["email", "linkedin", "whatsapp"]
 
@@ -470,6 +501,8 @@ __all__ = [
     "ProspectSource",
     "ProspectStatus",
     "ProspectTier",
+    "dispatch_recipient",
     "recordable_emails",
+    "same_recipient",
     "whatsapp_reply_intent",
 ]

@@ -38,6 +38,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
+from typing import Any
 
 
 class WorkItemSection(StrEnum):
@@ -97,6 +98,10 @@ class WorkItem:
     # A Belt run's diff is there to approve (not a queued station run);
     # ``None`` on anything that is not a Belt run.
     belt_change_ready: bool | None = None
+    # What approving will send, for a growth send:
+    # ``{kind: "growth_send", channel, recipient, subject, body}``. ``None`` on
+    # every other kind. See ``dto.GrowthSendPreview`` for the wire contract.
+    preview: dict[str, Any] | None = None
 
 
 __all__ = [
