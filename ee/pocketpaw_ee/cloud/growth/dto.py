@@ -779,6 +779,9 @@ class DeliverApprovedResponse(BaseModel):
 
 class GrowthSettingsResponse(BaseModel):
     mock_delivery: bool
+    # Deployment capability, not a workspace setting: the social data provider key
+    # is configured, so signals and Listen can run. Read-only.
+    social_provider: bool = False
 
 
 class UpdateGrowthSettingsRequest(BaseModel):

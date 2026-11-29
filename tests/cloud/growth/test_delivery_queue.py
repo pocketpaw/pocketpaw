@@ -132,16 +132,26 @@ async def _attempt(ws_id: str, draft: dict, status: str, provider: str = "mock")
 
 
 @pytest.mark.asyncio
-async def test_settings_default_off_and_patch_persists(admin, ws_id):
-    assert (await admin.get("/api/v1/growth/settings")).json() == {"mock_delivery": False}
+async def test_settings_default_off_and_patch_persists(admin, ws_id, monkeypatch):
+    monkeypatch.delenv("SCRAPECREATORS_API_KEY", raising=False)
+    off = {"mock_delivery": False, "social_provider": False}
+    on = {"mock_delivery": True, "social_provider": False}
+    assert (await admin.get("/api/v1/growth/settings")).json() == off
 
     resp = await admin.patch("/api/v1/growth/settings", json={"mock_delivery": True})
     assert resp.status_code == 200, resp.text
-    assert resp.json() == {"mock_delivery": True}
-    assert (await admin.get("/api/v1/growth/settings")).json() == {"mock_delivery": True}
+    assert resp.json() == on
+    assert (await admin.get("/api/v1/growth/settings")).json() == on
     doc = await Workspace.get(ws_id)
     assert doc.settings.growth_mock_delivery is True
     assert doc.settings.allow_invites is True  # siblings untouched
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("key", "expected"), [("sc-key", True), ("  ", False)])
+async def test_settings_report_the_social_data_provider(admin, monkeypatch, key, expected):
+    monkeypatch.setenv("SCRAPECREATORS_API_KEY", key)
+    assert (await admin.get("/api/v1/growth/settings")).json()["social_provider"] is expected
 
 
 @pytest.mark.asyncio

@@ -29,7 +29,8 @@
 # ``propose_send`` / ``propose_send_batch`` file one gated Instinct proposal
 # per draft. Queues: the LinkedIn manual queue + markdown export, and
 # ``delivery_queue`` (per channel, latest MessageLog row attached).
-# ``deliver_approved`` and the growth settings drive mock delivery.
+# ``deliver_approved`` and the growth settings drive mock delivery; the settings
+# read also reports ``social_provider`` (the social data key is configured).
 #
 # MessageLog is the delivery audit and WhatsApp compliance record, one row per
 # ATTEMPT (``record_message_log``, ``record_delivery_attempt`` /
@@ -2212,7 +2213,7 @@ async def get_growth_settings(ctx: RequestContext) -> GrowthSettingsResponse:
     from pocketpaw_ee.cloud.workspace import service as workspace_service
 
     settings = await workspace_service.get_settings(_require_workspace(ctx))
-    return GrowthSettingsResponse(mock_delivery=settings.growth_mock_delivery)
+    return _settings_response(settings.growth_mock_delivery)
 
 
 async def update_growth_settings(
@@ -2226,7 +2227,15 @@ async def update_growth_settings(
     settings = await workspace_service.patch_settings(
         ctx, _require_workspace(ctx), {"growth_mock_delivery": body.mock_delivery}
     )
-    return GrowthSettingsResponse(mock_delivery=settings.growth_mock_delivery)
+    return _settings_response(settings.growth_mock_delivery)
+
+
+def _settings_response(mock_delivery: bool) -> GrowthSettingsResponse:
+    from pocketpaw_ee.cloud.growth.social import pulse
+
+    return GrowthSettingsResponse(
+        mock_delivery=mock_delivery, social_provider=pulse.provider_configured()
+    )
 
 
 async def mock_delivery_enabled(workspace_id: str) -> bool:

@@ -17,7 +17,9 @@
 # and a suggested first touch. Everything external reaches the agent fenced, as data.
 #
 # ``PulseFn`` / ``SignalsFn`` are the seams the services call (503 until production installs
-# them; tests install fakes).
+# them; tests install fakes). The production fns need the provider key, so ``resolve_*_fn``
+# return None while it is unset and callers fail fast with their existing 503 codes;
+# ``provider_configured`` is what ``GET /growth/settings`` reports as ``social_provider``.
 
 from __future__ import annotations
 
@@ -474,6 +476,11 @@ class PulseUnavailable(RuntimeError):
     """The provider key is missing, or nothing could be read."""
 
 
+def provider_configured() -> bool:
+    """True when the social data provider key is set (blank counts as unset)."""
+    return bool(os.environ.get(PROVIDER_KEY_ENV, "").strip())
+
+
 def _provider() -> ScrapeCreators:
     key = os.environ.get(PROVIDER_KEY_ENV, "").strip()
     if not key:
@@ -654,6 +661,9 @@ def set_production_pulse_fn(fn: PulseFn | None) -> None:
 
 
 def resolve_pulse_fn() -> PulseFn | None:
+    """The installed fn, or None when it is the production one and the provider key is unset."""
+    if _PULSE_FN is agent_build_pulse and not provider_configured():
+        return None
     return _PULSE_FN
 
 
@@ -663,6 +673,9 @@ def set_production_signals_fn(fn: SignalsFn | None) -> None:
 
 
 def resolve_signals_fn() -> SignalsFn | None:
+    """The installed fn, or None when it is the production one and the provider key is unset."""
+    if _SIGNALS_FN is agent_prospect_signals and not provider_configured():
+        return None
     return _SIGNALS_FN
 
 
@@ -684,6 +697,7 @@ __all__ = [
     "parse_signals",
     "parse_sources",
     "parse_themes",
+    "provider_configured",
     "resolve_pulse_fn",
     "resolve_signals_fn",
     "set_production_pulse_fn",
