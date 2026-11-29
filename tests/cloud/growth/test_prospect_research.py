@@ -7,7 +7,8 @@
 # tier only to an unqualified row, move to ``qualified`` only once there is a
 # tier, and never move status backwards. The target is the prospect's hunt,
 # else the brand's approved Blueprint audience, recorded as
-# ``research.target_source``.
+# ``research.target_source``. One run per prospect at a time: a second is a 409
+# while the claim is fresh, a stale claim is reclaimed, a failure releases it.
 #
 # The agent is a fake installed on the ``ProspectResearchFn`` seam; one test
 # drives ``agent_prospect_research`` through a fake agent pool. No real run.
@@ -15,6 +16,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -544,3 +546,103 @@ async def test_agent_prospect_research_seeds_and_runs(mongo_db):
     assert call["agent_id"] == str(seeded.id)
     assert call["session_key"].startswith(f"growth-prospect-research:{workspace_id}:p1:")
     assert "acme.com" in call["message"]
+
+
+# ---------------------------------------------------------------------------
+# The research claim: one run per prospect at a time, chat and UI alike
+# ---------------------------------------------------------------------------
+
+
+async def _claim_at(prospect_id: str, when: datetime | None) -> None:
+    await ProspectDoc.get_pymongo_collection().update_one(
+        {"_id": PydanticObjectId(prospect_id)}, {"$set": {"research_started_at": when}}
+    )
+
+
+async def _claim_of(prospect_id: str) -> Any:
+    raw = await ProspectDoc.get_pymongo_collection().find_one(
+        {"_id": PydanticObjectId(prospect_id)}
+    )
+    return raw.get("research_started_at")
+
+
+class TestResearchClaim:
+    @pytest.mark.asyncio
+    async def test_a_second_run_while_one_is_running_is_a_409(self, w1, seam):
+        p = await _create(w1)
+        seen: dict[str, Any] = {}
+
+        class SecondRunMidway(FakeProspectResearch):
+            async def __call__(self, prospect, icp):
+                second = await _research(w1, p["id"])
+                seen["status"] = second.status_code
+                seen["code"] = second.text
+                seen["running"] = (await w1.get(f"{PROSPECTS}/{p['id']}")).json()[
+                    "research_running"
+                ]
+                return await super().__call__(prospect, icp)
+
+        fake = seam(SecondRunMidway(_found()))
+        resp = await _research(w1, p["id"])
+        assert resp.status_code == 200, resp.text
+        assert seen["status"] == 409
+        assert "prospect.research_in_progress" in str(seen["code"])
+        assert seen["running"] is True
+        assert len(fake.calls) == 1
+        assert resp.json()["research_running"] is False
+        assert await _claim_of(p["id"]) is None
+
+    @pytest.mark.asyncio
+    async def test_a_fresh_claim_shows_as_running_in_the_list(self, w1, seam):
+        p = await _create(w1)
+        await _claim_at(p["id"], datetime.now(UTC).replace(tzinfo=None))
+        items = (await w1.get(PROSPECTS)).json()["items"]
+        assert [i["research_running"] for i in items] == [True]
+        seam(FakeProspectResearch(_found()))
+        assert (await _research(w1, p["id"])).status_code == 409
+
+    @pytest.mark.asyncio
+    async def test_a_stale_claim_is_reclaimed(self, w1, seam):
+        p = await _create(w1)
+        await _claim_at(p["id"], datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=30))
+        assert (await w1.get(f"{PROSPECTS}/{p['id']}")).json()["research_running"] is False
+        seam(FakeProspectResearch(_found()))
+        assert (await _research(w1, p["id"])).status_code == 200
+        assert await _claim_of(p["id"]) is None
+
+    @pytest.mark.asyncio
+    async def test_the_claim_is_cleared_after_a_failed_run(self, w1, seam):
+        p = await _create(w1)
+        seam(FakeProspectResearch(exc=ResearchUnavailable("boom")))
+        assert (await _research(w1, p["id"])).status_code == 502
+        assert await _claim_of(p["id"]) is None
+        seam(FakeProspectResearch(_found()))
+        assert (await _research(w1, p["id"])).status_code == 200
+
+    @pytest.mark.asyncio
+    async def test_a_save_during_the_run_does_not_drop_the_claim(self, w1, seam):
+        p = await _create(w1)
+        seen: dict[str, Any] = {}
+
+        class EditsMidRun(FakeProspectResearch):
+            async def __call__(self, prospect, icp):
+                await _set(p["id"], whatsapp_number="+15550001111")
+                seen["claim"] = await _claim_of(p["id"])
+                return await super().__call__(prospect, icp)
+
+        seam(EditsMidRun(_found()))
+        assert (await _research(w1, p["id"])).status_code == 200
+        assert seen["claim"] is not None
+
+    @pytest.mark.asyncio
+    async def test_start_and_finish_are_announced_to_the_workspace(self, w1, seam, recording_bus):
+        p = await _create(w1)
+        seam(FakeProspectResearch(_found()))
+        assert (await _research(w1, p["id"])).status_code == 200
+        events = [e for e in recording_bus.events if e.type == "growth.prospect.updated"]
+        assert [(e.data["reason"], e.data["research_running"]) for e in events] == [
+            ("research_started", True),
+            ("researched", False),
+        ]
+        assert all(e.data["workspace_id"] == "w1" for e in events)
+        assert all(e.data["prospect_id"] == p["id"] for e in events)

@@ -18,6 +18,8 @@
 #   * ``run_discovery`` — research once, drop what cannot be filed, upsert the
 #     rest. Never raises: a research failure is a zero-result run, not a dead
 #     cron tick.
+#   * ``discovery_sweep`` takes each due ICP's run claim
+#     (``service.claim_icp_run``) and skips one a preview is already running.
 #   * ``preview_discovery`` — the same research, none of the writes. The
 #     caller (``service.preview_icp``) records the result on the ICP as its
 #     last preview; no prospect is ever filed.
@@ -555,6 +557,43 @@ def _is_due(cadence: str, now: datetime) -> bool:
     return False
 
 
+async def _sweep_one(
+    icp: Any, research_fn: ResearchFn, now: datetime, counters: dict[str, int]
+) -> None:
+    """Run one due, claimed ICP for ``discovery_sweep`` and count the outcome."""
+    from pocketpaw_ee.cloud.growth import service as growth_service
+
+    try:
+        outcome = await run_discovery(icp.workspace_id, icp.id, research_fn, now=now)
+    except CloudError as exc:
+        # The monthly ceiling, or an ICP deleted between the scan and the
+        # run. Both are ordinary — log the code and move to the next one.
+        counters["skipped"] += 1
+        logger.info(
+            "growth discovery: skipped icp=%s workspace=%s — %s",
+            icp.id,
+            icp.workspace_id,
+            exc.code,
+        )
+        return
+    except Exception:  # noqa: BLE001 — one bad ICP must not end the pass
+        counters["skipped"] += 1
+        logger.exception("growth discovery: icp=%s workspace=%s failed", icp.id, icp.workspace_id)
+        return
+
+    if outcome.error:
+        counters["skipped"] += 1
+        return
+    counters["ran"] += 1
+    counters["filed"] += outcome.filed
+    try:
+        await growth_service.mark_icp_run(icp.workspace_id, icp.id, now)
+    except Exception:  # noqa: BLE001 — a missing timestamp is not a failed run
+        logger.warning(
+            "growth discovery: could not stamp last_run_at for icp=%s", icp.id, exc_info=True
+        )
+
+
 async def discovery_sweep(ctx: dict[str, Any], *, now: datetime | None = None) -> dict[str, int]:
     """Run every due ICP across every tenant. NEVER raises.
 
@@ -599,37 +638,21 @@ async def discovery_sweep(ctx: dict[str, Any], *, now: datetime | None = None) -
         if not _is_due(icp.cadence, now):
             continue
         counters["due"] += 1
+        # A preview (or an overlapping sweep) already researching this ICP holds
+        # its run claim: skip it rather than run the same hunt twice at once.
         try:
-            outcome = await run_discovery(icp.workspace_id, icp.id, research_fn, now=now)
-        except CloudError as exc:
-            # The monthly ceiling, or an ICP deleted between the scan and the
-            # run. Both are ordinary — log the code and move to the next one.
+            stamp = await growth_service.claim_icp_run(icp.workspace_id, icp.id)
+        except Exception:  # noqa: BLE001 — an unclaimable ICP is a skip, not a dead pass
+            logger.warning("growth discovery: could not claim icp=%s", icp.id, exc_info=True)
+            stamp = None
+        if stamp is None:
             counters["skipped"] += 1
-            logger.info(
-                "growth discovery: skipped icp=%s workspace=%s — %s",
-                icp.id,
-                icp.workspace_id,
-                exc.code,
-            )
+            logger.info("growth discovery: icp=%s is already running, skipped", icp.id)
             continue
-        except Exception:  # noqa: BLE001 — one bad ICP must not end the pass
-            counters["skipped"] += 1
-            logger.exception(
-                "growth discovery: icp=%s workspace=%s failed", icp.id, icp.workspace_id
-            )
-            continue
-
-        if outcome.error:
-            counters["skipped"] += 1
-            continue
-        counters["ran"] += 1
-        counters["filed"] += outcome.filed
         try:
-            await growth_service.mark_icp_run(icp.workspace_id, icp.id, now)
-        except Exception:  # noqa: BLE001 — a missing timestamp is not a failed run
-            logger.warning(
-                "growth discovery: could not stamp last_run_at for icp=%s", icp.id, exc_info=True
-            )
+            await _sweep_one(icp, research_fn, now, counters)
+        finally:
+            await growth_service.release_icp_run(icp.workspace_id, icp.id, stamp)
 
     logger.info(
         "growth discovery sweep: due=%d ran=%d filed=%d skipped=%d",

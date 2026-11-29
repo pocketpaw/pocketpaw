@@ -396,6 +396,14 @@ class AudienceResolver:
                 return await self._workspace(wid)
             return []
 
+        # --- Growth (prospect runs, Brand Blueprint) ----------------------------
+        # Workspace-scoped: a research, drafting or Blueprint run started from
+        # chat must refresh the Growth pages any member has open, and back.
+        if t in {"growth.prospect.updated", "growth.blueprint.updated"}:
+            if wid := d.get("workspace_id"):
+                return await self._workspace(wid)
+            return []
+
         # --- Belt mandates (plan proposed / resolved, shift state) --------------
         # Workspace-scoped, same rationale as belt_run_updated: a plan lands at
         # the gate, is resolved (by a human or the auto plan gate) and a shift

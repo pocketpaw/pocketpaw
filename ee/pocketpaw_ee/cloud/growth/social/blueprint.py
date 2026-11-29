@@ -42,6 +42,9 @@
 # ``decide_by`` only ever come from the owner (seed opens new plays without them,
 # a channel edit carries them). ``seed`` and ``regenerate`` text must pass
 # ``ideas.check_texts`` (no em or en dash, no number the owner did not type).
+# ``regenerate`` remembers the revs of brand / strategy / plan it read before the
+# analyst run and 409s (``social.blueprint_stale``) when any changed meanwhile.
+# ``seed`` (when it writes) and ``regenerate`` emit ``growth.blueprint.updated``.
 # Writes to an existing row are conditional on its status and rev; approve marks a
 # draft approved before superseding the rest, so a crash leaves two approved (the
 # highest version wins), never zero. Tenancy: every query filters on ``workspace``
@@ -1459,21 +1462,43 @@ def _tag(doc: _UnitDoc | None) -> tuple[Any, int] | None:
 
 async def _check_unchanged(
     workspace_id: str, profile_id: str, seen: dict[str, dict[str, _UnitDoc]], units: Any
-) -> None:
+) -> dict[str, dict[str, _UnitDoc]]:
     """409 before the first write when any unit about to be written changed since
     ``seen`` was read, so a stale multi-unit edit never lands half applied. The
-    conditional writes after it still guard the narrow window that remains."""
+    conditional writes after it still guard the narrow window that remains.
+    Returns the rows it read (equal to ``seen`` on those units)."""
     now = await _rows(workspace_id, profile_id)
     for unit in units:
         a, b = seen.get(unit, {}), now.get(unit, {})
         if any(_tag(a.get(s)) != _tag(b.get(s)) for s in ("approved", "draft")):
             raise _stale()
+    return now
 
 
 def _current(rows: dict[str, dict[str, _UnitDoc]]) -> dict[str, _UnitDoc]:
     """Per unit the row an edit builds on: the draft, else the approved."""
     out = {unit: r.get("draft") or r.get("approved") for unit, r in rows.items()}
     return {unit: doc for unit, doc in out.items() if doc is not None}
+
+
+# The units ``regenerate`` rewrites; a change to any of them during its run is a 409.
+_REGENERATED_UNITS = ("brand", "strategy", "plan")
+
+
+async def _emit_blueprint(workspace_id: str, profile_id: str, reason: str) -> None:
+    """``growth.blueprint.updated`` to the workspace after seed / regenerate, so the
+    other surface (chat or the Blueprint page) re-fetches. Never raises."""
+    try:
+        from pocketpaw_ee.cloud._core.realtime.emit import emit
+        from pocketpaw_ee.cloud._core.realtime.events import GrowthBlueprintUpdated
+
+        await emit(
+            GrowthBlueprintUpdated(
+                data={"workspace_id": workspace_id, "profile_id": profile_id, "reason": reason}
+            )
+        )
+    except Exception:  # noqa: BLE001 — bus publish must never break a Blueprint write
+        logger.debug("growth social: blueprint event emit failed (non-fatal)", exc_info=True)
 
 
 async def seed(ctx: RequestContext, profile_id: str | None = None) -> BlueprintStateResponse:
@@ -1498,7 +1523,7 @@ async def seed(ctx: RequestContext, profile_id: str | None = None) -> BlueprintS
                 await doc.insert()
             except DuplicateKeyError:
                 pass  # a concurrent seed wrote version 1 first; seeding is idempotent
-        # no-event: Growth › Social has no realtime subscriber; the Blueprint page re-fetches.
+        await _emit_blueprint(workspace_id, profile.id, "seeded")
     return await _state(workspace_id, profile.id)
 
 
@@ -1579,7 +1604,8 @@ async def regenerate(ctx: RequestContext, profile_id: str | None = None) -> Blue
         )
     workspace_id, profile = await _profile(ctx, profile_id)
     await migrate_profile(workspace_id, profile.id)
-    if not _current(await _rows(workspace_id, profile.id)):
+    seen = await _rows(workspace_id, profile.id)
+    if not _current(seen):
         raise NotFound("social_blueprint")
     if not profile.website and not profile.has_description():
         raise ValidationError(
@@ -1605,8 +1631,10 @@ async def regenerate(ctx: RequestContext, profile_id: str | None = None) -> Blue
         )
 
     analysis = social_analyst.apply_typed_fields(outcome.analysis, dict(profile.description))
-    # Re-read the base: an owner edit may have landed during the 20-60 s run.
-    rows = await _rows(workspace_id, profile.id)
+    # The run takes 20-60 s. An owner (or chat) edit, save, approve or discard
+    # on a unit this writes that landed meanwhile is a 409, never folded under
+    # the analyst's text: the revs read before the run must still be current.
+    rows = await _check_unchanged(workspace_id, profile.id, seen, _REGENERATED_UNITS)
     current = _current(rows)
     if not current:
         raise NotFound("social_blueprint")
@@ -1646,7 +1674,7 @@ async def regenerate(ctx: RequestContext, profile_id: str | None = None) -> Blue
     # A draft opened from the approved meanwhile is superseded too (never the approved).
     for doc in written:
         await _supersede_others(workspace_id, profile.id, doc.unit, "draft", doc.id)
-    # no-event: Growth › Social has no realtime subscriber; the Blueprint page re-fetches.
+    await _emit_blueprint(workspace_id, profile.id, "regenerated")
     return await _state(workspace_id, profile.id)
 
 

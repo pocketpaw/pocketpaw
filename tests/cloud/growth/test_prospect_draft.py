@@ -8,7 +8,8 @@
 # anything the writer returns for a channel it was not given. Drafts land as
 # ``draft`` and move the prospect to ``drafted`` without ever regressing it.
 # The prompt greets the team when every address is a role inbox, and the writer
-# is told to sign off as the sender and the brand.
+# is told to sign off as the sender and the brand. A second run while one holds
+# the drafting claim is a 409; a stale claim is reclaimable; a failure releases it.
 #
 # The writer is a fake installed on the ``WriterFn`` seam; the seeding and
 # production-fn tests drive a fake agent pool. No real run.
@@ -16,6 +17,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -606,3 +608,62 @@ class TestWriterAgent:
         assert out == (WrittenDraft("email", "S", "B"),)
         assert pool.calls[0]["agent_id"] == str(seeded.id)
         assert pool.calls[0]["session_key"].startswith(f"growth-writer:{workspace_id}:p1:")
+
+
+# ---------------------------------------------------------------------------
+# The drafting claim: two runs on one prospect never both write first touches
+# ---------------------------------------------------------------------------
+
+
+async def _drafting_claim(prospect_id: str) -> Any:
+    raw = await ProspectDoc.get_pymongo_collection().find_one(
+        {"_id": PydanticObjectId(prospect_id)}
+    )
+    return raw.get("drafting_started_at")
+
+
+class TestDraftingClaim:
+    @pytest.mark.asyncio
+    async def test_a_second_run_while_one_is_drafting_is_a_409(self, w1, seam):
+        p = await _create(w1, emails=["dana@acme.com"])
+        seen: dict[str, Any] = {}
+
+        class SecondRunMidway(FakeWriter):
+            async def __call__(self, *args, **kw):
+                second = await _draft(w1, p["id"])
+                seen["status"], seen["text"] = second.status_code, second.text
+                return await super().__call__(*args, **kw)
+
+        seam(SecondRunMidway(EMAIL))
+        resp = await _draft(w1, p["id"])
+        assert resp.status_code in (200, 201), resp.text
+        assert seen["status"] == 409
+        assert "prospect.drafting_in_progress" in seen["text"]
+        assert [d.channel for d in await _stored_drafts(p["id"])] == ["email"]
+        assert await _drafting_claim(p["id"]) is None
+
+    @pytest.mark.asyncio
+    async def test_a_stale_claim_is_reclaimed(self, w1, seam):
+        p = await _create(w1, emails=["dana@acme.com"])
+        stale = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=30)
+        await ProspectDoc.get_pymongo_collection().update_one(
+            {"_id": PydanticObjectId(p["id"])}, {"$set": {"drafting_started_at": stale}}
+        )
+        seam(FakeWriter(EMAIL))
+        assert (await _draft(w1, p["id"])).status_code in (200, 201)
+
+    @pytest.mark.asyncio
+    async def test_the_claim_is_cleared_after_a_failed_run(self, w1, seam):
+        p = await _create(w1, emails=["dana@acme.com"])
+        seam(FakeWriter(exc=RuntimeError("boom")))
+        assert (await _draft(w1, p["id"])).status_code == 502
+        assert await _drafting_claim(p["id"]) is None
+
+    @pytest.mark.asyncio
+    async def test_finished_drafts_are_announced(self, w1, seam, recording_bus):
+        p = await _create(w1, emails=["dana@acme.com"])
+        seam(FakeWriter(EMAIL))
+        assert (await _draft(w1, p["id"])).status_code in (200, 201)
+        events = [e for e in recording_bus.events if e.type == "growth.prospect.updated"]
+        assert [e.data["reason"] for e in events] == ["drafted"]
+        assert events[0].data["prospect_id"] == p["id"]
