@@ -297,8 +297,12 @@ async def test_attach_does_not_add_an_op_to_the_closed_vocabulary() -> None:
     naming an import op here would advertise a tool the validator rejects."""
     preamble = await _render(_timeline(attached=[ASSET_BEACH]))
 
-    for invented in ("import_media", "attach_media", "import_asset", "add_media"):
+    from pocketpaw_ee.agent.mcp_servers.timeline import ADD_MEDIA_TOOL_ID
+
+    for invented in ("import_media", "attach_media", "import_asset"):
         assert invented not in preamble
+    # add_media is a separate timeline TOOL for files the agent made, never an op.
+    assert preamble.count("add_media") == preamble.count(ADD_MEDIA_TOOL_ID)
     assert "this list is closed" in preamble
     assert "place_clip" in preamble
 
@@ -385,7 +389,9 @@ async def test_the_procedure_teaches_placement_on_the_render_call() -> None:
     assert "replace_range {from_ms: 10000, to_ms: 14000}" in flat
     assert "data-duration set to exactly that span" in flat
     assert "start_ms = the Playhead" in flat
-    assert "Use the Graphic style for new graphics unless the user names another" in flat
+    assert (
+        "Use the Graphic style for a plain house card (title, statement, logo, stat, chart)" in flat
+    )
     assert "focusX/focusY = the centre and atMs = that time" in flat
 
 
@@ -456,3 +462,36 @@ async def test_the_procedure_says_scene_lines_are_heuristics_and_names_the_sheet
     assert "not from watching it" in flat
     assert "SOURCE time inside that asset" in flat
     assert "<asset>-scenes.jpg" in flat
+
+
+async def test_media_the_agent_makes_has_a_way_onto_the_rail() -> None:
+    """An agent that synthesised a voiceover had no way to put it on the timeline.
+
+    The preamble must name the tool that does it, by the exact id the surface
+    allows, and must not send the user off to download and re-upload."""
+    from pocketpaw_ee.agent.mcp_servers.timeline import ADD_MEDIA_TOOL_ID
+
+    preamble = await _render(_timeline())
+
+    assert f"`{ADD_MEDIA_TOOL_ID}`" in preamble
+    assert "never tell the user to download and re-upload" in preamble.lower()
+
+
+async def test_media_the_agent_makes_lands_on_the_timeline_unasked() -> None:
+    """A user had to say "show it on the timeline" after the agent made a score."""
+    preamble = " ".join((await _render(_timeline())).split()).lower()
+
+    assert "in the same call" in preamble
+    assert "do not ask whether to put it on the timeline" in preamble
+
+
+async def test_a_new_graphic_starts_by_picking_a_world() -> None:
+    """Every graphic came out as the same centred card because nothing asked the
+    agent to choose a look; the procedure now routes anything beyond a plain
+    house card through the direction skill and names its worlds."""
+    preamble = await _render(_timeline())
+
+    assert "`studio-motion-direction` skill" in preamble
+    for world in ("calm-demo", "one-take", "beat-cut", "editorial-collage", "launch-beats"):
+        assert world in preamble, world
+    assert "data-world" in preamble
