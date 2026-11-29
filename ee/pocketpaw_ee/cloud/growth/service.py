@@ -1320,16 +1320,22 @@ def _research_brief_from(profile: ProspectResearch) -> str:
     return "\n\n".join(p for p in parts if p)
 
 
-def _apply_research(doc: _ProspectDoc, company: Any, now: datetime) -> None:
+def _apply_research(
+    doc: _ProspectDoc, company: Any, now: datetime, target_source: str | None = None
+) -> None:
     """Fold one research result into the prospect.
 
     Fills gaps and never overwrites what a person typed: name and company only
     when blank, emails and sources merged, LinkedIn only when blank. Emails
     come from the evidence through ``recordable_emails`` and nowhere else.
-    Tier is suggested only to an unqualified prospect, and status moves
-    new → qualified and never backwards.
+    Tier is suggested only to an unqualified prospect. Status moves
+    new → qualified only once the row has a tier, and never backwards; a run
+    that could not tier leaves it ``new`` (``researched_at`` says it ran).
+    ``target_source`` is what the fit was judged against, stored on ``research``.
     """
-    profile = ProspectResearch.model_validate(company.profile or {})
+    profile = ProspectResearch.model_validate(
+        {**(company.profile or {}), "target_source": target_source}
+    )
 
     if not doc.name.strip() and company.name:
         doc.name = company.name[:200]
@@ -1363,7 +1369,7 @@ def _apply_research(doc: _ProspectDoc, company: Any, now: datetime) -> None:
 
     if doc.tier == "unqualified" and profile.suggested_tier:
         doc.tier = profile.suggested_tier
-    if doc.status == "new":
+    if doc.status == "new" and doc.tier != "unqualified":
         doc.status = "qualified"
 
     kept = {k: v for k, v in (doc.research or {}).items() if k in ("signals", "first_touch") and v}
@@ -1406,8 +1412,37 @@ async def refresh_signals(ctx: RequestContext, prospect_id: str) -> ProspectResp
     return _to_response(_to_domain(doc))
 
 
+async def _research_target(workspace_id: str, doc: _ProspectDoc) -> tuple[Icp | None, str | None]:
+    """Who a single-prospect run judges fit against, and where that came from.
+
+    The prospect's hunt first. With none (a hand-added or imported row), the
+    brand's approved Blueprint audience, the same plan a branded hunt runs
+    under in discovery, shaped as an unsaved ICP so the researcher reads it the
+    same way. Neither is ``(None, None)``: the run can describe the company but
+    not tier it against anything."""
+    icp = await _icp_for(workspace_id, doc)
+    if icp is not None:
+        return icp, "icp"
+    profile_id = getattr(doc, "profile_id", None)
+    bp = await approved_blueprint(workspace_id, profile_id)
+    if bp is None or not bp.audience.target.strip():
+        return None, None
+    target = Icp(
+        id="",
+        workspace_id=workspace_id,
+        name="Approved plan audience",
+        criteria=bp.audience.target.strip(),
+        profile_id=profile_id,
+        exclusions="; ".join(s for s in bp.audience.not_for if s.strip()),
+    )
+    return target, "blueprint"
+
+
 async def research_prospect(ctx: RequestContext, prospect_id: str) -> ProspectResponse:
     """Research one prospect with the researcher agent and fold the result in.
+
+    The target is the prospect's hunt, else the brand's approved Blueprint
+    audience (``_research_target``); ``research.target_source`` records which.
 
     503 when no backend is wired (nothing went looking is not the same answer
     as found nothing); 502 when the run fails or returns no entry for this
@@ -1426,7 +1461,7 @@ async def research_prospect(ctx: RequestContext, prospect_id: str) -> ProspectRe
         )
 
     doc = await _fetch_in_workspace(workspace_id, prospect_id)
-    icp = await _icp_for(workspace_id, doc)
+    icp, target_source = await _research_target(workspace_id, doc)
     try:
         outcome = await research_fn(_to_domain(doc), icp)
     except CloudError:
@@ -1445,7 +1480,7 @@ async def research_prospect(ctx: RequestContext, prospect_id: str) -> ProspectRe
         )
 
     doc = await _fetch_in_workspace(workspace_id, prospect_id)
-    _apply_research(doc, outcome.company, datetime.now(UTC))
+    _apply_research(doc, outcome.company, datetime.now(UTC), target_source)
     await doc.save()  # bumps updatedAt
     # no-event: growth has no realtime subscriber in v1; the prospect view polls.
     return _to_response(_to_domain(doc))

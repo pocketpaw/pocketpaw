@@ -541,6 +541,8 @@ def build_prospect_research_prompt(prospect: Prospect, icp: Icp | None = None) -
         lines.append(icp.criteria.strip())
         if icp.geography.strip():
             lines.append(f"Where: {icp.geography.strip()}")
+        if icp.exclusions.strip():
+            lines.append(f"Not a fit: {icp.exclusions.strip()}")
     lines += [
         "",
         "Start with the company's own site, then whatever else helps you understand "
