@@ -867,12 +867,12 @@
     ]
   },
   {
-    "label": "blueprint: seed takes another brand's ICPs",
-    "file": "ee/pocketpaw_ee/cloud/growth/social/blueprint.py",
-    "find": "    icps = await growth_service.list_icps(ctx, profile_id=profile_id, status=\"active\")\n",
-    "replace": "    icps = await growth_service.list_icps(ctx, status=\"active\")\n",
+    "label": "setup: daily drafts read done on the switch alone",
+    "file": "ee/pocketpaw_ee/cloud/growth/social/service.py",
+    "find": "    done[\"daily_drafts\"] = profile.active and done[\"blueprint\"] and done[\"accounts\"]\n",
+    "replace": "    done[\"daily_drafts\"] = profile.active\n",
     "tests": [
-      "tests/cloud/growth/social/test_blueprint.py"
+      "tests/cloud/growth/social/test_setup_status.py"
     ]
   },
   {
