@@ -10274,17 +10274,20 @@ files what it finds: every row that is not `already_known` and whose domain is
 not in the pipeline now becomes a prospect with `source: discovery`, the hunt's
 `icp_id`, brand (`profile_id`) and project, the row's `research_brief`, its
 `source_urls`, and only its `emails` (already through the observed-only filter
-when the preview ran). No research runs, so the monthly discovery ceiling does
-not apply. `growth.write`.
+when the preview ran). Filed rows count against the monthly discovery ceiling
+the same as a run's: at most the room left is filed. `growth.write`.
 
-Returns `{filed, skipped}`. `skipped` counts rows that were already known, are
-in the pipeline now, have no domain, or were refused by the upsert. It is
-idempotent: a repeat files nothing and skips every row. A hunt with no stored
-preview returns `{filed: 0, skipped: 0}`.
+Returns `{filed, skipped, capped}`. `skipped` counts rows that were already
+known, are in the pipeline now, have no domain, were refused by the upsert, or
+fell past the ceiling (`capped: true`). It is idempotent: a repeat files nothing
+and skips every row. A hunt with no stored preview returns
+`{filed: 0, skipped: 0, capped: false}`. The preview is read under the hunt's
+run claim.
 
 | Status | Code | When |
 |---|---|---|
 | 409 | `icp.run_in_progress` | A preview or a run holds the hunt right now; try again shortly. |
+| 429 | `icp.monthly_ceiling` | The workspace has no discovery room left this month. Nothing is filed. |
 | 404 | `icp.not_found` | Unknown id, or another workspace's hunt. |
 
 ## Growth — Social
@@ -11470,7 +11473,10 @@ claimed run (`prospect.research_in_progress`, `prospect.drafting_in_progress`,
 `icp.run_in_progress`) comes back as a message telling the agent the work is
 already running in the app and to wait, and a stale Blueprint save tells it to
 re-read. Nothing approves a Blueprint unit; the user does that on the Blueprint
-page.
+page. Text fetched from the web (the website analysis, a researched prospect's
+brief and research, hunt preview items) comes back inside an
+`untrusted_web_content` envelope with a note that it is data, not
+instructions.
 
 Tenancy comes from the chat stream's identity — no tool accepts a
 `workspace_id`, and every schema sets `additionalProperties: false`. The RBAC

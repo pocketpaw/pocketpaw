@@ -67,6 +67,7 @@ from pocketpaw_ee.cloud._core.errors import (
     ConflictError,
     Forbidden,
     NotFound,
+    RateLimited,
     ValidationError,
 )
 from pocketpaw_ee.cloud._core.time import iso_utc
@@ -1268,20 +1269,38 @@ async def file_icp_preview(ctx: RequestContext, icp_id: str) -> FileIcpPreviewRe
     """File the hunt's last preview as prospects: every row not ``already_known``
     and not in the pipeline now, exactly as a discovery run files it (``source``
     discovery, the hunt's brand, project and id, its ``source_urls``, and only the
-    observed emails the preview already filtered). Spends no research, so the
-    monthly discovery ceiling does not apply. Takes the hunt's run claim (409
-    ``icp.run_in_progress`` while a preview or run holds it) so two surfaces can't
-    file the same preview at once. Idempotent: a repeat skips every row."""
+    observed emails the preview already filtered).
+
+    Filed rows count against the monthly discovery ceiling like a run's: at most
+    the room left is filed (``capped`` says the rest waited), and with no room
+    it is 429 ``icp.monthly_ceiling``. Takes the hunt's run claim (409
+    ``icp.run_in_progress`` while a preview or run holds it) and reads the
+    preview under it, so two surfaces can't file one preview at once.
+    Idempotent: a repeat skips every row."""
+    from pocketpaw_ee.cloud.growth import discovery as growth_discovery
+
     workspace_id = _require_workspace(ctx)
-    doc = await _fetch_icp_in_workspace(workspace_id, icp_id)
-    items = list((doc.last_preview or {}).get("items") or [])
+    await _fetch_icp_in_workspace(workspace_id, icp_id)  # 404 before claiming
     stamp = await claim_icp_run(workspace_id, icp_id)
     if stamp is None:
         raise ConflictError(
             "icp.run_in_progress", "This hunt is already running, try again shortly"
         )
     filed = skipped = 0
+    capped = False
     try:
+        doc = await _fetch_icp_in_workspace(workspace_id, icp_id)
+        items = list((doc.last_preview or {}).get("items") or [])
+        ceiling = growth_discovery.discovery_monthly_max()
+        now = datetime.now(UTC)
+        spent = await count_discovered_since(workspace_id, growth_discovery._period_start(now))
+        room = max(ceiling - spent, 0)
+        if room <= 0:
+            raise RateLimited(
+                "icp.monthly_ceiling",
+                f"This workspace has discovered {spent} prospects this month, "
+                f"which is its ceiling of {ceiling}. Filing resumes next month.",
+            )
         for raw in items:
             try:
                 item = PreviewedProspectResponse.model_validate(raw)
@@ -1293,6 +1312,10 @@ async def file_icp_preview(ctx: RequestContext, icp_id: str) -> FileIcpPreviewRe
                 or not item.domain
                 or await prospect_exists_by_domain(workspace_id, item.domain)
             ):
+                skipped += 1
+                continue
+            if filed >= room:
+                capped = True
                 skipped += 1
                 continue
             try:
@@ -1327,7 +1350,7 @@ async def file_icp_preview(ctx: RequestContext, icp_id: str) -> FileIcpPreviewRe
         skipped,
     )
     # no-event: upsert_by_domain owns the prospect writes; the People list re-fetches.
-    return FileIcpPreviewResponse(filed=filed, skipped=skipped)
+    return FileIcpPreviewResponse(filed=filed, skipped=skipped, capped=capped)
 
 
 async def delete_icp(ctx: RequestContext, icp_id: str) -> None:

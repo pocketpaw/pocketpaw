@@ -697,8 +697,8 @@ async def test_file_preview_files_new_rows_once(w1_client, w2_client):
     other = await w2_client.post(f"/api/v1/growth/icps/{icp_id}/preview/file")
 
     assert first.status_code == 200, first.text
-    assert first.json() == {"filed": 1, "skipped": 1}
-    assert again.json() == {"filed": 0, "skipped": 2}
+    assert first.json() == {"filed": 1, "skipped": 1, "capped": False}
+    assert again.json() == {"filed": 0, "skipped": 2, "capped": False}
     assert other.status_code == 404
     filed = await Prospect.find_one({"domain": "new.dev"})
     assert filed is not None and filed.icp_id == icp_id

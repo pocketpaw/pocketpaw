@@ -296,5 +296,12 @@
     "find": "            domain=probe.domain,\n            profile_id=brand,\n",
     "replace": "            domain=probe.domain,\n",
     "tests": "tests/cloud/growth/test_mcp_server.py::TestActiveBrand::test_a_prospect_lands_in_the_bound_brand_not_the_oldest"
+  },
+  {
+    "label": "growth_update_icp passes status and cadence through: the agent can switch a hunt on",
+    "file": "ee/pocketpaw_ee/agent/mcp_servers/growth.py",
+    "find": "_ICP_EDITABLE = (\"name\", \"criteria\", \"geography\", \"exclusions\")",
+    "replace": "_ICP_EDITABLE = (\"name\", \"criteria\", \"geography\", \"exclusions\", \"status\", \"cadence\")",
+    "tests": "tests/cloud/growth/test_mcp_server.py::TestAfterReview::test_update_icp_ignores_status_and_cadence"
   }
 ]

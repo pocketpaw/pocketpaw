@@ -799,7 +799,8 @@ class TestIcpRowCarriesTheLastPreview:
 
     def test_a_single_hunt_read_carries_the_full_preview(self):
         row = growth_mcp._icp_row(self._icp(self._stored()), full_preview=True)
-        assert row["last_preview"] == self._stored()
+        # Web-sourced text rides inside the untrusted envelope.
+        assert row["last_preview"]["untrusted_web_content"] == self._stored()
         assert row["last_preview_at"] == "2026-09-29T10:00:00Z"
 
     def test_a_list_row_carries_only_a_summary(self):
@@ -1368,3 +1369,124 @@ class TestAnalyzeAndAudit:
         assert audit["drafts"]["waiting_in_tray"] == 0
         assert audit["blueprint"]["approved"] is False
         assert set(audit["setup"]) >= {"scan", "blueprint"}
+
+
+class TestAfterReview:
+    """Review follow-ups on the analyze/audit tools: the discovery ceiling on
+    filing, the untrusted-content envelope, the real cadence guard, and roles."""
+
+    @pytest_asyncio.fixture
+    async def brand(self, mongo_db: Any) -> str:
+        return await _new_brand("w1", "Growth Co")
+
+    @pytest.mark.asyncio
+    async def test_filing_stops_at_the_monthly_ceiling(
+        self, mongo_db, admin_w1, brand, monkeypatch
+    ):
+        from pocketpaw_ee.cloud.models.prospect import Prospect
+
+        monkeypatch.setenv("GROWTH_DISCOVERY_MONTHLY_MAX", "1")
+        icp_id = await _icp_with_preview(
+            admin_w1, brand, [_item("one.dev"), _item("two.dev"), _item("three.dev")]
+        )
+        with _identity("w1", admin_w1), _brand_bound(brand):
+            first = _payload(await growth_mcp._file_icp_preview_handler({"icp_id": icp_id}))
+            # No room left this month: a 429, and nothing more is filed.
+            full = _error_text(await growth_mcp._file_icp_preview_handler({"icp_id": icp_id}))
+        assert (first["filed"], first["skipped"], first["capped"]) == (1, 2, True)
+        assert "icp.monthly_ceiling" in full
+        assert await Prospect.find({"source": "discovery"}).count() == 1
+
+    @pytest.mark.asyncio
+    async def test_zero_room_is_a_429_before_anything_files(
+        self, mongo_db, admin_w1, brand, monkeypatch
+    ):
+        from pocketpaw_ee.cloud._core.errors import RateLimited
+        from pocketpaw_ee.cloud.growth import service as growth_service
+
+        monkeypatch.setenv("GROWTH_DISCOVERY_MONTHLY_MAX", "0")
+        icp_id = await _icp_with_preview(admin_w1, brand, [_item("one.dev")])
+        from pocketpaw_ee.agent.mcp_servers.growth import _build_ctx
+
+        with pytest.raises(RateLimited) as exc:
+            await growth_service.file_icp_preview(_build_ctx("w1", admin_w1), icp_id)
+        assert exc.value.code == "icp.monthly_ceiling"
+        assert exc.value.status_code == 429
+
+    @pytest.mark.asyncio
+    async def test_update_icp_ignores_status_and_cadence(self, mongo_db, admin_w1, brand):
+        from beanie import PydanticObjectId
+        from pocketpaw_ee.cloud.models.icp import Icp
+
+        icp_id = await _icp_with_preview(admin_w1, brand, [])
+        doc = await Icp.get(PydanticObjectId(icp_id))
+        doc.status = "paused"
+        await doc.save()
+        with _identity("w1", admin_w1), _brand_bound(brand):
+            body = _payload(
+                await growth_mcp._update_icp_handler(
+                    {
+                        "icp_id": icp_id,
+                        "criteria": "agencies",
+                        "status": "active",
+                        "cadence": "daily",
+                    }
+                )
+            )
+        stored = await Icp.get(PydanticObjectId(icp_id))
+        assert body["icp"]["criteria"] == "agencies"
+        assert (stored.cadence, stored.status) == ("off", "paused")
+
+    @pytest.mark.asyncio
+    async def test_web_text_comes_back_marked_untrusted(
+        self, mongo_db, admin_w1, brand, monkeypatch
+    ):
+        from pocketpaw_ee.cloud.growth import service as growth_service
+        from pocketpaw_ee.cloud.growth.social import service as social_service
+
+        async def _analyze(ctx, profile_id=None):
+            return await social_service.get_profile(ctx, profile_id)
+
+        monkeypatch.setattr(social_service, "analyze_profile", _analyze)
+        prospect_id = await _prospect_in(admin_w1, brand, "web.dev")
+
+        async def _research(ctx, pid):
+            return await growth_service.get(ctx, pid)
+
+        monkeypatch.setattr(growth_service, "research_prospect", _research)
+        icp_id = await _icp_with_preview(admin_w1, brand, [_item("x.dev")])
+        with _identity("w1", admin_w1), _brand_bound(brand):
+            analyzed = _payload(await growth_mcp._analyze_website_handler({}))
+            researched = _payload(
+                await growth_mcp._research_prospect_handler({"prospect_id": prospect_id})
+            )
+            icp = _payload(await growth_mcp._get_icp_handler({"icp_id": icp_id}))
+
+        assert "untrusted_web_content" in analyzed["analysis"]
+        assert "research_brief" in researched["prospect"]["untrusted_web_content"]
+        assert "research_brief" not in researched["prospect"]
+        items = icp["icp"]["last_preview"]["untrusted_web_content"]["items"]
+        assert items[0]["domain"] == "x.dev"
+
+    @pytest.mark.asyncio
+    async def test_a_member_cannot_seed_or_save_the_blueprint(self, mongo_db, member_w1, brand):
+        from pocketpaw_ee.cloud.models.growth_blueprint_unit import GrowthBlueprintUnit
+
+        save_args = {"unit": "brand", "fields": {"x": 1}, "base_version": 0, "base_rev": 0}
+        with _identity("w1", member_w1), _brand_bound(brand):
+            seed = _payload(await growth_mcp._seed_blueprint_handler({}))
+            save = _payload(await growth_mcp._save_blueprint_unit_handler(save_args))
+        for denial in (seed, save):
+            assert denial["denied"] is True and denial["ok"] is False
+        assert await GrowthBlueprintUnit.find_all().count() == 0
+
+    @pytest.mark.asyncio
+    async def test_a_non_member_cannot_create_a_brand(self, mongo_db, admin_w2):
+        """There is no role below MEMBER, which already holds growth.write, so the
+        principal without write is someone outside the workspace."""
+        from pocketpaw_ee.cloud.models.social_profile import SocialProfile
+
+        with _identity("w1", admin_w2):
+            denied = _payload(await growth_mcp._create_brand_handler({"company_name": "Nope"}))
+        assert denied["denied"] is True
+        assert await SocialProfile.find({"workspace": "w1"}).count() == 0
