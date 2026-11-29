@@ -8,7 +8,8 @@
 # LinkedIn mark-sent, the growth settings PATCH and deliver-approved.
 #
 # Surfaces: prospects (CRUD, bulk ingest / delete, scale list with q / sort /
-# cursor, facets, research, writer-agent drafting, optional ``project_id``
+# cursor, facets, research and background batch research, writer-agent
+# drafting, optional ``project_id``
 # scoping); ICPs (CRUD, preview, and filing the last preview as prospects);
 # drafts (create, list, copy edit while still ``draft``, lifecycle status
 # moves, propose / propose-batch); the LinkedIn
@@ -69,6 +70,8 @@ from pocketpaw_ee.cloud.growth.dto import (
     ProspectFacetsResponse,
     ProspectPageResponse,
     ProspectResponse,
+    ResearchBatchRequest,
+    ResearchBatchResponse,
     TransitionDraftRequest,
     UpdateDraftRequest,
     UpdateGrowthSettingsRequest,
@@ -111,6 +114,23 @@ async def bulk_ingest_prospects(
     error entries; the rest land. Idempotent — re-posting the same payload
     updates the existing rows instead of duplicating them."""
     return await growth_service.bulk_ingest(ctx, body)
+
+
+@router.post(
+    "/prospects/research-batch",
+    response_model=ResearchBatchResponse,
+    dependencies=[Depends(require_action_any_workspace("growth.write"))],
+)
+async def research_prospects_batch(
+    body: ResearchBatchRequest,
+    profile_id: str | None = Query(default=None, max_length=64),
+    ctx: RequestContext = Depends(request_context),
+) -> ResearchBatchResponse:
+    """Queue up to 25 prospects for research (the given ids, or every
+    unresearched one in scope) and return at once. The batch runs in the
+    background, 3 at a time; progress arrives as ``growth.research_batch.updated``
+    and each row as ``growth.prospect.updated``."""
+    return await growth_service.research_batch(ctx, body, profile_id=profile_id)
 
 
 @router.post(

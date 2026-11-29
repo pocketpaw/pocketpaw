@@ -399,7 +399,11 @@ class AudienceResolver:
         # --- Growth (prospect runs, Brand Blueprint) ----------------------------
         # Workspace-scoped: a research, drafting or Blueprint run started from
         # chat must refresh the Growth pages any member has open, and back.
-        if t in {"growth.prospect.updated", "growth.blueprint.updated"}:
+        if t in {
+            "growth.prospect.updated",
+            "growth.blueprint.updated",
+            "growth.research_batch.updated",
+        }:
             if wid := d.get("workspace_id"):
                 return await self._workspace(wid)
             return []

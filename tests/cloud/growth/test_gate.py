@@ -968,6 +968,7 @@ class TestGrowthRouteRbac:
             ("POST", "/growth/prospects/{prospect_id}/drafts"): "growth.write",
             ("PATCH", "/growth/prospects/{prospect_id}"): "growth.write",
             ("POST", "/growth/prospects/bulk-delete"): "growth.write",
+            ("POST", "/growth/prospects/research-batch"): "growth.write",
             ("DELETE", "/growth/prospects/{prospect_id}"): "growth.write",
             ("POST", "/growth/prospects/{prospect_id}/research"): "growth.write",
             ("POST", "/growth/prospects/{prospect_id}/draft"): "growth.write",

@@ -9306,6 +9306,77 @@ the upsert-by-domain seam:
   recorded — the rest of the batch proceeds. No all-or-nothing abort;
   upserts are idempotent, so re-posting the same payload is safe and reports
   every row as updated.
+
+`research_after` (default `false`) queues the rows this call **created** into
+a research batch (see `research-batch` below; updated rows are left alone) and
+the response carries its `batch_id`. Response:
+`{"created", "updated", "errors", "batch_id"}`. `batch_id` is `null` when
+`research_after` is off, nothing was created, research is not configured, or
+the billing gate refuses the run, or another batch is already running in the
+workspace; the ingest itself still lands. Only the first 25 new rows are
+queued, and `batch_capped: true` says more were created than that (the rest
+stay unresearched for a later `unresearched` batch).
+
+### `POST /api/v1/growth/prospects/research-batch`
+
+Research several prospects in the background. Requires `growth.write`. Takes
+the same optional `profile_id` query param as the prospect list: given, the
+batch only touches that brand's rows (404 for a brand outside the workspace);
+omitted, the whole workspace. Body, exactly one selector:
+
+```json
+{"prospect_ids": ["…"], "unresearched": false, "limit": 25}
+```
+
+- `prospect_ids`: research these (1 to 500 ids, deduplicated, order kept).
+- `unresearched: true`: research every prospect in scope whose `researched_at`
+  is unset, oldest first.
+- `limit`: 1 to 25, default 25. The server cap is 25 per batch.
+
+Both or neither selector is a 422. A 503 `prospect.research_unavailable` when
+no research backend is wired, and the billing gate's 402 / 503 when the
+workspace may not start agent runs, both before anything is queued. One
+batch runs per workspace at a time: a second request while one runs is a 409
+`prospect.research_batch_running` with the running batch in
+`error.details.batch_id`.
+
+Returns at once:
+
+```json
+{
+  "batch_id": "5f0c…",
+  "queued": ["665f…", "6660…"],
+  "skipped": [{"id": "6661…", "reason": "already_researched"}]
+}
+```
+
+`reason` is `already_running` (a fresh research claim holds the row),
+`already_researched`, `not_found` (malformed, missing or another workspace's
+id), `other_brand` (in the workspace but not the `profile_id` brand) or
+`over_limit` (an id past `limit`). In `unresearched` mode only running rows
+show up as skipped; rows past the limit are left for the next call.
+`batch_id` is `null` when nothing was queued.
+
+The batch runs inside the API process (no growth worker is deployed), three
+prospects at a time. Each prospect goes through the single-prospect research
+path above, so its claim, its run timeout and its `growth.prospect.updated`
+events all apply. A failed prospect is counted and the batch goes on. A
+prospect that was researched, or claimed by another run, after it was queued
+is counted in `skipped` and not run again. The billing gate is re-checked
+before each prospect; once it refuses, the rest are not run, count as
+`failed`, and the events carry `stopped: "over_limit"`. Progress
+goes to every workspace member as `growth.research_batch.updated`:
+
+```json
+{"workspace_id": "w1", "profile_id": null, "batch_id": "5f0c…",
+ "done": 3, "total": 8, "failed": 1, "skipped": 0, "stopped": null}
+```
+
+It fires once at start (`done: 0`) and again after each prospect finishes,
+so the last one has `done == total`. A server restart drops a running batch;
+the prospects it had not reached stay unresearched and the next
+`unresearched` call picks them up.
+
 ## Knowledge — Living Wiki API
 
 The workspace knowledge browser (`/api/v1/knowledge/*`) is the read/reingest

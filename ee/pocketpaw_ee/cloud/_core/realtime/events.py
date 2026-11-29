@@ -1299,6 +1299,11 @@ class PartnerApplied(Event):
 #                             research_failed | drafted), research_running.
 #   growth.blueprint.updated  workspace_id, profile_id, reason (seeded |
 #                             regenerated).
+#   growth.research_batch.updated  workspace_id, profile_id (the scope the
+#                             batch was asked for, or null), batch_id, done,
+#                             total, failed, skipped, stopped (null |
+#                             over_limit). Once at start (done 0), then after
+#                             each prospect finishes.
 @dataclass
 class GrowthProspectUpdated(Event):
     EVENT_TYPE: ClassVar[str] = "growth.prospect.updated"
@@ -1307,3 +1312,8 @@ class GrowthProspectUpdated(Event):
 @dataclass
 class GrowthBlueprintUpdated(Event):
     EVENT_TYPE: ClassVar[str] = "growth.blueprint.updated"
+
+
+@dataclass
+class GrowthResearchBatchUpdated(Event):
+    EVENT_TYPE: ClassVar[str] = "growth.research_batch.updated"
