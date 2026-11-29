@@ -138,3 +138,37 @@ async def test_nothing_uploads_when_no_editor_is_open(tmp_path, monkeypatch) -> 
     result = await _add_media_handler({"path": "narration.mp3"})
     assert result.get("is_error")
     assert called == []
+
+
+async def test_a_music_bed_lands_on_its_lane_at_its_level_in_one_call(jail) -> None:
+    """The agent uploaded a score, then asked "want me to put it on the timeline?".
+
+    Placement, lane and level ride on the same call, so a file made for the video
+    lands in the video without a second request."""
+    (jail.session / "bed.mp3").write_bytes(b"ID3bed")
+
+    result = await _add_media_handler(
+        {"path": "bed.mp3", "at_ms": 0, "track": "Score", "volume": 0.25}
+    )
+
+    media = body(result)["media_import"]
+    assert media["atMs"] == 0
+    assert media["track"] == "Score"
+    assert media["volume"] == 0.25
+
+
+async def test_an_out_of_range_volume_is_refused_before_upload(jail) -> None:
+    (jail.session / "bed.mp3").write_bytes(b"ID3bed")
+
+    result = await _add_media_handler({"path": "bed.mp3", "at_ms": 0, "volume": 5})
+
+    assert result.get("is_error")
+    assert jail.uploads == []
+
+
+def test_the_tool_says_to_place_what_it_made_for_the_video() -> None:
+    from pocketpaw_ee.agent.mcp_servers.timeline import ADD_MEDIA_DESCRIPTION
+
+    flat = " ".join(ADD_MEDIA_DESCRIPTION.split()).lower()
+    assert "do not ask" in flat
+    assert "omit it to just add it to the rail" not in flat

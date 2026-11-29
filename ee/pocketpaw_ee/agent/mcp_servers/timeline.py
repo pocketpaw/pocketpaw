@@ -467,6 +467,12 @@ async def _add_media_handler(args: dict) -> dict:
         return _error_response(deliver._too_large_message(resolved.stat().st_size, cap))
 
     at_ms = _int_ms(args.get("at_ms"))
+    volume = args.get("volume")
+    if volume is not None and (
+        isinstance(volume, bool) or not isinstance(volume, int | float) or not 0 <= volume <= 2
+    ):
+        return _error_response("`volume` is a number from 0 to 2 (1 = as recorded).")
+    track = str(args.get("track") or "").strip()
     try:
         rec, url = await deliver._upload_artifact(
             resolved,
@@ -489,6 +495,10 @@ async def _add_media_handler(args: dict) -> dict:
     }
     if at_ms is not None:
         media["atMs"] = at_ms
+        if track:
+            media["track"] = track
+        if volume is not None:
+            media["volume"] = volume
     placed = f" and placed at {at_ms} ms" if at_ms is not None else ""
     return _success_response(
         {
@@ -559,8 +569,11 @@ Put a media file you made in your working directory onto the user's
 /studio/editor media rail: a voiceover you synthesised, music, a clip you cut,
 an image. Audio, video and image files only, inside your own working directory.
 
-Pass `at_ms` to also place it on the timeline at that time (audio on an audio
-lane, video and images on the video track); omit it to just add it to the rail.
+When you made the file for this video (a voiceover, a music bed, a clip), pass
+`at_ms` so it lands on the timeline in the same call; do not ask the user first.
+`track` names the lane (an existing lane name or id) and `volume` sets the level
+(0 to 2, 1 = as recorded; a music bed under a voice sits near 0.25). Leave
+`at_ms` out only when the user asked to keep the file on the rail.
 
 Returns once the file is uploaded and dispatched to the editor, NOT once the
 browser has added it. Say it is being added, never that it is done."""
@@ -745,7 +758,14 @@ def _add_media_parameters() -> dict[str, Any]:
             "at_ms": {
                 "type": "integer",
                 "minimum": 0,
-                "description": "Optional timeline time in ms to place it at.",
+                "description": "Timeline time in ms. Pass it for anything made for this video.",
+            },
+            "track": {"type": "string", "description": "Optional lane name or id to place it on."},
+            "volume": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 2,
+                "description": "Optional level, 0 to 2 (1 = as recorded).",
             },
         },
         "required": ["path"],

@@ -558,8 +558,10 @@ Never batch an export with edits — it would render a half-built timeline.
 
 When you make a media file yourself (a voiceover you synthesised, music, a clip
 you cut, an image), put it on the editor with
-`mcp__pocketpaw_timeline__add_media` and its path in your working directory;
-pass at_ms to place it too. Never tell the user to download and re-upload it.
+`mcp__pocketpaw_timeline__add_media` and its path in your working directory,
+and place it in the same call: at_ms (plus track and volume for a music bed).
+Do not ask whether to put it on the timeline; the user asked for it to be in the
+video. Never tell the user to download and re-upload it.
 
 For a motion graphic, load the `hyperframes-core` and `studio-motion` skills and
 call `mcp__pocketpaw_timeline__add_motion_graphic` with one self-contained HTML

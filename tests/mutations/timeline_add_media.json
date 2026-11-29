@@ -43,5 +43,23 @@
     "tests": [
       "tests/cloud/surface/test_studio_editor_preamble.py"
     ]
+  },
+  {
+    "label": "add_media drops the lane and level",
+    "file": "ee/pocketpaw_ee/agent/mcp_servers/timeline.py",
+    "find": "            media[\"track\"] = track\n",
+    "replace": "            pass\n",
+    "tests": [
+      "tests/ee/agent/test_timeline_add_media.py"
+    ]
+  },
+  {
+    "label": "the preamble goes back to asking before placing",
+    "file": "ee/pocketpaw_ee/cloud/surface/handlers/studio_editor.py",
+    "find": "Do not ask whether to put it on the timeline; the user asked for it to be in the\nvideo. ",
+    "replace": "",
+    "tests": [
+      "tests/cloud/surface/test_studio_editor_preamble.py"
+    ]
   }
 ]

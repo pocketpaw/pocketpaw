@@ -473,3 +473,11 @@ async def test_media_the_agent_makes_has_a_way_onto_the_rail() -> None:
 
     assert f"`{ADD_MEDIA_TOOL_ID}`" in preamble
     assert "never tell the user to download and re-upload" in preamble.lower()
+
+
+async def test_media_the_agent_makes_lands_on_the_timeline_unasked() -> None:
+    """A user had to say "show it on the timeline" after the agent made a score."""
+    preamble = " ".join((await _render(_timeline())).split()).lower()
+
+    assert "in the same call" in preamble
+    assert "do not ask whether to put it on the timeline" in preamble
