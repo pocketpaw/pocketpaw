@@ -74,8 +74,8 @@
   {
     "label": "craft_edit envelope never promoted to an SSE frame",
     "file": "ee/pocketpaw_ee/cloud/chat/runs/run_core.py",
-    "find": "_EDITOR_ENVELOPE_MARKERS = (\"timeline_edit\", \"timeline_export\", \"motion_graphic\", \"craft_edit\")",
-    "replace": "_EDITOR_ENVELOPE_MARKERS = (\"timeline_edit\", \"timeline_export\", \"motion_graphic\")",
+    "find": "    \"media_import\",\n    \"craft_edit\",\n)",
+    "replace": "    \"media_import\",\n)",
     "tests": [
       "tests/ee/agent/test_craft_mcp.py"
     ]
