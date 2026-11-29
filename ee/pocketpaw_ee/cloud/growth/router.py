@@ -9,8 +9,9 @@
 #
 # Surfaces: prospects (CRUD, bulk ingest / delete, scale list with q / sort /
 # cursor, facets, research, writer-agent drafting, optional ``project_id``
-# scoping); ICPs (CRUD + preview); drafts (create, list, copy edit while still
-# ``draft``, lifecycle status moves, propose / propose-batch); the LinkedIn
+# scoping); ICPs (CRUD, preview, and filing the last preview as prospects);
+# drafts (create, list, copy edit while still ``draft``, lifecycle status
+# moves, propose / propose-batch); the LinkedIn
 # manual queue (JSON or ``?format=md`` export, mark-sent); per-channel
 # delivery queues (``/queue/{channel}``, latest delivery attempt attached) and
 # ``deliver-approved``; and the workspace growth settings (mock delivery).
@@ -57,6 +58,7 @@ from pocketpaw_ee.cloud.growth.dto import (
     DraftProspectRequest,
     DraftProspectResponse,
     DraftResponse,
+    FileIcpPreviewResponse,
     GrowthSettingsResponse,
     IcpPreviewResponse,
     IcpResponse,
@@ -379,6 +381,22 @@ async def preview_icp(
     ``growth.write`` for the same reason — it is not the outbound verb (it
     cannot reach a prospect), but it is not free either."""
     return await growth_service.preview_icp(ctx, icp_id)
+
+
+@router.post(
+    "/icps/{icp_id}/preview/file",
+    response_model=FileIcpPreviewResponse,
+    dependencies=[Depends(require_action_any_workspace("growth.write"))],
+)
+async def file_icp_preview(
+    icp_id: str,
+    ctx: RequestContext = Depends(request_context),
+) -> FileIcpPreviewResponse:
+    """File this ICP's last preview as prospects: the rows not already known,
+    with their source urls and observed emails, the way a run files them.
+    ``{filed, skipped}``; a repeat files nothing. 409 ``icp.run_in_progress``
+    while a preview or run holds the hunt."""
+    return await growth_service.file_icp_preview(ctx, icp_id)
 
 
 @router.delete(

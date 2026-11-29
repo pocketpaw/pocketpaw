@@ -999,6 +999,7 @@ class TestGrowthRouteRbac:
             # Preview writes nothing, but it spends a real research pass — not
             # the outbound verb (it cannot reach a prospect), not free either.
             ("POST", "/growth/icps/{icp_id}/preview"): "growth.write",
+            ("POST", "/growth/icps/{icp_id}/preview/file"): "growth.write",
             # Per-channel delivery queues. Reading one is ordinary; starting
             # deliveries and switching mock delivery on decide what an
             # approval does, so both sit at the outbound ADMIN tier.
