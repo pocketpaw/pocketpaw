@@ -196,6 +196,17 @@ class TestPrompt:
         assert "never construct an address" in text
         assert "{" not in text and "}" not in text
 
+    def test_locations_are_asked_for_only_for_a_place_people_visit(self):
+        from pocketpaw_ee.cloud.growth.domain import Prospect
+
+        prospect = Prospect(
+            id="p1", workspace_id="w1", name="", company="", domain="acme.com", source="manual"
+        )
+        text = build_prospect_research_prompt(prospect)
+        line = next(x for x in text.splitlines() if x.strip().startswith("locations"))
+        assert "only" in line and "visit" in line
+        assert "leave it out" in text.split("locations", 1)[1].split("people", 1)[0]
+
 
 # ---------------------------------------------------------------------------
 # The route: errors
