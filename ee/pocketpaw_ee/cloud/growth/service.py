@@ -41,7 +41,8 @@
 # take an atomic per-prospect claim (``research_started_at`` /
 # ``drafting_started_at``, 409 ``prospect.research_in_progress`` /
 # ``prospect.drafting_in_progress``), and the ICP preview and discovery sweep
-# share a per-ICP ``run_started_at`` claim (409 ``icp.run_in_progress``). Claims
+# share a per-ICP ``run_started_at`` claim (409 ``icp.run_in_progress``), which
+# filing a preview (``file_icp_preview``) takes too. Claims
 # live on the raw row, off the models, and go stale after ``RUN_CLAIM_TTL``;
 # every claimed agent run is cut off at ``RUN_TIMEOUT`` (below the TTL).
 # Research and drafting emit ``growth.prospect.updated`` (failures too); others carry
@@ -66,6 +67,7 @@ from pocketpaw_ee.cloud._core.errors import (
     ConflictError,
     Forbidden,
     NotFound,
+    RateLimited,
     ValidationError,
 )
 from pocketpaw_ee.cloud._core.time import iso_utc
@@ -103,6 +105,7 @@ from pocketpaw_ee.cloud.growth.dto import (
     DraftProspectResponse,
     DraftResponse,
     DraftSkipped,
+    FileIcpPreviewResponse,
     GrowthSettingsResponse,
     IcpLastPreviewResponse,
     IcpPreviewResponse,
@@ -1260,6 +1263,94 @@ async def _record_last_preview(
     except Exception:  # noqa: BLE001
         logger.warning("growth: could not record last preview for icp=%s", icp_id, exc_info=True)
     # no-event: growth has no realtime subscriber in v1; the ICP view polls.
+
+
+async def file_icp_preview(ctx: RequestContext, icp_id: str) -> FileIcpPreviewResponse:
+    """File the hunt's last preview as prospects: every row not ``already_known``
+    and not in the pipeline now, exactly as a discovery run files it (``source``
+    discovery, the hunt's brand, project and id, its ``source_urls``, and only the
+    observed emails the preview already filtered).
+
+    Filed rows count against the monthly discovery ceiling like a run's: at most
+    the room left is filed (``capped`` says the rest waited), and with no room
+    it is 429 ``icp.monthly_ceiling``. Takes the hunt's run claim (409
+    ``icp.run_in_progress`` while a preview or run holds it) and reads the
+    preview under it, so two surfaces can't file one preview at once.
+    Idempotent: a repeat skips every row."""
+    from pocketpaw_ee.cloud.growth import discovery as growth_discovery
+
+    workspace_id = _require_workspace(ctx)
+    await _fetch_icp_in_workspace(workspace_id, icp_id)  # 404 before claiming
+    stamp = await claim_icp_run(workspace_id, icp_id)
+    if stamp is None:
+        raise ConflictError(
+            "icp.run_in_progress", "This hunt is already running, try again shortly"
+        )
+    filed = skipped = 0
+    capped = False
+    try:
+        doc = await _fetch_icp_in_workspace(workspace_id, icp_id)
+        items = list((doc.last_preview or {}).get("items") or [])
+        ceiling = growth_discovery.discovery_monthly_max()
+        now = datetime.now(UTC)
+        spent = await count_discovered_since(workspace_id, growth_discovery._period_start(now))
+        room = max(ceiling - spent, 0)
+        if room <= 0:
+            raise RateLimited(
+                "icp.monthly_ceiling",
+                f"This workspace has discovered {spent} prospects this month, "
+                f"which is its ceiling of {ceiling}. Filing resumes next month.",
+            )
+        for raw in items:
+            try:
+                item = PreviewedProspectResponse.model_validate(raw)
+            except PydanticValidationError:
+                skipped += 1
+                continue
+            if (
+                item.already_known
+                or not item.domain
+                or await prospect_exists_by_domain(workspace_id, item.domain)
+            ):
+                skipped += 1
+                continue
+            if filed >= room:
+                capped = True
+                skipped += 1
+                continue
+            try:
+                await upsert_by_domain(
+                    workspace_id,
+                    CreateProspectRequest(
+                        name=item.name,
+                        company=item.company,
+                        domain=item.domain,
+                        source="discovery",
+                        project_id=doc.project_id,
+                        profile_id=getattr(doc, "profile_id", None),
+                        research_brief=item.research_brief,
+                        # Already through ``recordable_emails`` when the preview ran.
+                        emails=list(item.emails),
+                        status="new",
+                        icp_id=icp_id,
+                        source_urls=list(item.source_urls)[:20],
+                    ),
+                )
+            except (CloudError, PydanticValidationError):
+                skipped += 1
+                continue
+            filed += 1
+    finally:
+        await release_icp_run(workspace_id, icp_id, stamp)
+    logger.info(
+        "growth.file_icp_preview workspace=%s icp=%s filed=%d skipped=%d",
+        workspace_id,
+        icp_id,
+        filed,
+        skipped,
+    )
+    # no-event: upsert_by_domain owns the prospect writes; the People list re-fetches.
+    return FileIcpPreviewResponse(filed=filed, skipped=skipped, capped=capped)
 
 
 async def delete_icp(ctx: RequestContext, icp_id: str) -> None:

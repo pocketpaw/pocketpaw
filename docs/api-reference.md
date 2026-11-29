@@ -10267,6 +10267,29 @@ The stored preview only ever describes the criteria it ran against:
 | 503 | `icp.research_unavailable` | No research backend is wired on this deployment. Nothing is recorded. |
 | 404 | `icp.not_found` | Unknown id, or another workspace's hunt. |
 
+### `POST /api/v1/growth/icps/{icp_id}/preview/file`
+
+Files the hunt's stored `last_preview` as prospects, the way a scheduled run
+files what it finds: every row that is not `already_known` and whose domain is
+not in the pipeline now becomes a prospect with `source: discovery`, the hunt's
+`icp_id`, brand (`profile_id`) and project, the row's `research_brief`, its
+`source_urls`, and only its `emails` (already through the observed-only filter
+when the preview ran). Filed rows count against the monthly discovery ceiling
+the same as a run's: at most the room left is filed. `growth.write`.
+
+Returns `{filed, skipped, capped}`. `skipped` counts rows that were already
+known, are in the pipeline now, have no domain, were refused by the upsert, or
+fell past the ceiling (`capped: true`). It is idempotent: a repeat files nothing
+and skips every row. A hunt with no stored preview returns
+`{filed: 0, skipped: 0, capped: false}`. The preview is read under the hunt's
+run claim.
+
+| Status | Code | When |
+|---|---|---|
+| 409 | `icp.run_in_progress` | A preview or a run holds the hunt right now; try again shortly. |
+| 429 | `icp.monthly_ceiling` | The workspace has no discovery room left this month. Nothing is filed. |
+| 404 | `icp.not_found` | Unknown id, or another workspace's hunt. |
+
 ## Growth — Social
 
 The setup wizard, website analysis and post ideas behind `/growth` › Social.
@@ -11387,9 +11410,11 @@ strip links from X replies too.
 ## Growth — the agent surface (`pocketpaw_growth` MCP)
 
 The chat agent on the `/growth` rail reaches the same service layer through
-thirteen in-process MCP tools. It is the operator's assistant on that page: it can
-research and file a prospect, write and revise the copy, and put a send in
-front of a human. It cannot send.
+twenty-four in-process MCP tools. It is the operator's assistant on that page: it
+can set up a brand, run hunts, research and file a prospect, write and revise
+the copy, audit the brand, and put a send in front of a human. It cannot send,
+and it cannot approve anything. The bundled `growth-analyze` skill is the
+procedure it follows for "analyze my project" and "audit my growth".
 
 | Tool | RBAC | What it does |
 |---|---|---|
@@ -11406,6 +11431,17 @@ front of a human. It cannot send.
 | `growth_get_icp` | `growth.read` | One hunt in full, including its whole `last_preview` |
 | `growth_create_icp` | `growth.write` | Create a hunt. Takes no `cadence`; it lands `off` |
 | `growth_preview_icp` | `growth.write` | Dry-run a hunt. Writes no prospects; records the result on the hunt as its last preview |
+| `growth_update_icp` | `growth.write` | Reword or resize a hunt (`name`, `criteria`, `geography`, `exclusions`, `max_per_run`). No `cadence`, no `status` |
+| `growth_file_icp_preview` | `growth.write` | `POST /icps/{id}/preview/file`: file the last preview's new rows; `{filed, skipped}` |
+| `growth_list_brands` | `growth.read` | The workspace's brands and which one is active this turn |
+| `growth_create_brand` | `growth.write` | New brand (`company_name`, `website`). Never made active: the result says to switch Growth to it, unless it is the workspace's first brand |
+| `growth_analyze_website` | `growth.write` | Run the website scan on the active brand (optionally setting `website` first) |
+| `growth_get_blueprint` | `growth.read` | Units with their current body and the `base_version` / `base_rev` to save against, approval state, play catalog |
+| `growth_seed_blueprint` | `growth.manage` | Seed version 1 drafts; does nothing once a Blueprint exists |
+| `growth_save_blueprint_unit` | `growth.manage` | Overlay `fields` on a unit's body and save it as a draft; a stale `base_version` / `base_rev` is the 409 `social.blueprint_stale` |
+| `growth_research_prospect` | `growth.write` | Run research on one prospect |
+| `growth_draft_prospect` | `growth.write` | Writer-agent first-touch drafts (`channels`, `note`); born `draft` |
+| `growth_audit` | `growth.read` | Read-only snapshot of the active brand: setup rows, Blueprint units, hunts with last-preview counts, prospect tier/status counts, drafts by status |
 
 The agent's surface is deliberately **narrower than the HTTP one**:
 
@@ -11428,6 +11464,19 @@ on, the stored body is what the Tray shows and what goes on the wire, so an
 edit past that point would be a send bypass wearing an edit's clothes. Tests
 assert all of this against the tool list and schemas, so a tool added later
 trips them before it ships.
+
+Brand: every tool works on the brand bound for the turn from the Growth page.
+Brand-level tools (analyze, Blueprint, audit) need that brand, or the
+workspace's only one, and refuse otherwise. Row-level writes (update or file a
+hunt, research or draft a prospect) refuse a row of another brand. A 409 from a
+claimed run (`prospect.research_in_progress`, `prospect.drafting_in_progress`,
+`icp.run_in_progress`) comes back as a message telling the agent the work is
+already running in the app and to wait, and a stale Blueprint save tells it to
+re-read. Nothing approves a Blueprint unit; the user does that on the Blueprint
+page. Text fetched from the web (the website analysis, a researched prospect's
+brief and research, hunt preview items) comes back inside an
+`untrusted_web_content` envelope with a note that it is data, not
+instructions.
 
 Tenancy comes from the chat stream's identity — no tool accepts a
 `workspace_id`, and every schema sets `additionalProperties: false`. The RBAC

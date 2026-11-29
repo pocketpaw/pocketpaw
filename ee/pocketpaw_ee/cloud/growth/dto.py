@@ -540,6 +540,17 @@ class IcpPreviewResponse(BaseModel):
     error: str = ""
 
 
+class FileIcpPreviewResponse(BaseModel):
+    """``POST /icps/{id}/preview/file``: how many of the hunt's last-preview rows
+    became prospects, and how many were skipped (already known, no domain,
+    refused by the upsert, or past the monthly discovery ceiling, which sets
+    ``capped``). A repeat files nothing and skips them all."""
+
+    filed: int
+    skipped: int
+    capped: bool = False
+
+
 class IcpLastPreviewResponse(BaseModel):
     """The ICP's most recent preview, as recorded on the ICP itself.
 

@@ -653,3 +653,53 @@ async def test_bulk_import_bad_project_row_does_not_abort_the_batch(w1_client, m
     assert len(resp.json()["errors"]) == 1
     listed = (await w1_client.get("/api/v1/growth/prospects")).json()
     assert [i["domain"] for i in listed["items"]] == ["good.com"]
+
+
+# ---------------------------------------------------------------------------
+# POST /icps/{id}/preview/file
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_file_preview_files_new_rows_once(w1_client, w2_client):
+    from beanie import PydanticObjectId
+    from pocketpaw_ee.cloud.models.icp import Icp
+    from pocketpaw_ee.cloud.models.prospect import Prospect
+
+    created = await w1_client.post(
+        "/api/v1/growth/icps", json={"name": "dev shops", "criteria": "dev shops"}
+    )
+    assert created.status_code == 200, created.text
+    icp_id = created.json()["id"]
+    await w1_client.post("/api/v1/growth/prospects", json=_payload(domain="known.dev"))
+
+    def _row(domain: str, known: bool) -> dict[str, Any]:
+        return {
+            "domain": domain,
+            "name": "",
+            "company": "Co",
+            "research_brief": "fit",
+            "source_urls": [f"https://{domain}/"],
+            "emails": [f"hi@{domain}"],
+            "already_known": known,
+        }
+
+    doc = await Icp.get(PydanticObjectId(icp_id))
+    doc.last_preview = {
+        "items": [_row("new.dev", False), _row("known.dev", True)],
+        "notes": "",
+        "error": "",
+    }
+    await doc.save()
+
+    first = await w1_client.post(f"/api/v1/growth/icps/{icp_id}/preview/file")
+    again = await w1_client.post(f"/api/v1/growth/icps/{icp_id}/preview/file")
+    other = await w2_client.post(f"/api/v1/growth/icps/{icp_id}/preview/file")
+
+    assert first.status_code == 200, first.text
+    assert first.json() == {"filed": 1, "skipped": 1, "capped": False}
+    assert again.json() == {"filed": 0, "skipped": 2, "capped": False}
+    assert other.status_code == 404
+    filed = await Prospect.find_one({"domain": "new.dev"})
+    assert filed is not None and filed.icp_id == icp_id
+    assert list(filed.emails) == ["hi@new.dev"]

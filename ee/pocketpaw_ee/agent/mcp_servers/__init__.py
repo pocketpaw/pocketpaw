@@ -43,10 +43,12 @@ Server surfaces (module → server name → tools):
   ``growth_list_prospects`` / ``growth_get_prospect`` / ``growth_list_drafts``
   / ``growth_linkedin_queue`` (reads), ``growth_upsert_prospect`` /
   ``growth_create_draft`` / ``growth_update_draft`` (authoring writes), and
-  ``growth_propose_send`` / ``growth_propose_send_batch`` (gated). NOTHING here
-  sends and nothing reaches the gate-owned draft statuses ``approved`` /
-  ``sent`` — the agent's reach ends at ``proposed``, a human approves in the
-  Tray, and the dispatch worker sends
+  ``growth_propose_send`` / ``growth_propose_send_batch`` (gated), plus the
+  brand setup, Blueprint-draft, hunt, research and ``growth_audit`` tools the
+  ``growth-analyze`` skill drives (``GROWTH_TOOL_NAMES`` is the list). NOTHING
+  approves a Blueprint, NOTHING here sends, and nothing reaches the gate-owned
+  draft statuses ``approved`` / ``sent``: the agent's reach ends at
+  ``proposed``, a human approves in the Tray, and the dispatch worker sends
 * ``fx.py`` → ``pocketpaw_fx`` → ``search_effects`` / ``get_effect`` /
   ``list_effect_categories`` (the paw-fx drop-in visual-effects registry read
   from ``PAW_FX_REGISTRY_DIR``; pure read, no identity)

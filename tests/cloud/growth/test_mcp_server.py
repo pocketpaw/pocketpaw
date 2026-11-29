@@ -14,7 +14,9 @@
 # ``ee.cloud.growth.service`` against real (mongomock) Beanie, tenancy comes
 # from the chat identity ContextVars and never from an argument, the RBAC tiers
 # match the HTTP routes, and a call outside a chat stream errors instead of
-# operating on a blank workspace.
+# operating on a blank workspace. ``TestAnalyzeAndAudit`` pins the brand-level
+# tools: writes under the bound brand, stale Blueprint saves and running claims
+# surfaced as messages, preview filing idempotent, the audit brand-scoped.
 #
 # Harness: the ``mongo_db`` fixture from tests/cloud/conftest.py, real User docs
 # (the RBAC gate loads the doc and reads ``.workspaces``), identity bound via
@@ -22,7 +24,6 @@
 # ``pocketpaw.stores.get_instinct_store`` so the propose path files a real
 # Action — same seam test_gate.py patches.
 #
-# Created 2026-07-28 (feat/growth-mcp): new module.
 
 from __future__ import annotations
 
@@ -174,6 +175,19 @@ class TestTheGateHolds:
             "growth_get_icp",
             "growth_create_icp",
             "growth_preview_icp",
+            # Analyze a project and audit a brand. Blueprint writes are drafts;
+            # ``test_no_tool_approves_a_blueprint`` pins that nothing approves.
+            "growth_list_brands",
+            "growth_create_brand",
+            "growth_analyze_website",
+            "growth_get_blueprint",
+            "growth_seed_blueprint",
+            "growth_save_blueprint_unit",
+            "growth_update_icp",
+            "growth_file_icp_preview",
+            "growth_research_prospect",
+            "growth_draft_prospect",
+            "growth_audit",
         }
         assert set(growth_mcp.GROWTH_TOOL_NAMES) == {t.name for t in tools}
         assert set(growth_mcp.GROWTH_TOOL_IDS) == {
@@ -184,17 +198,17 @@ class TestTheGateHolds:
         """The agent may DEFINE and DRY-RUN a hunt. It may not schedule one.
 
         A cadence is a standing spend commitment, and the Hunts page keeps that
-        control inert until a human has seen a real preview. A ``cadence``
-        argument here — or any ``set_cadence`` / ``update_icp`` tool — would
-        route around that gate exactly as ``growth_upsert_prospect`` would have
-        routed around the email guard. Same shape as the send gate: the agent
-        prepares, a human commits.
+        control inert until a human has seen a real preview. A ``cadence`` (or
+        ``status``) argument on any tool, ``growth_update_icp`` included, or a
+        ``set_cadence`` tool would route around that gate exactly as
+        ``growth_upsert_prospect`` would have routed around the email guard.
+        Same shape as the send gate: the agent prepares, a human commits.
         """
         tools = growth_mcp._build_tools()
         assert tools is not None
         by_name = {t.name: t for t in tools}
 
-        for banned in ("growth_update_icp", "growth_set_cadence", "growth_run_icp"):
+        for banned in ("growth_set_cadence", "growth_run_icp"):
             assert banned not in by_name
 
         # No tool takes a cadence — not even the one that creates the hunt.
@@ -785,7 +799,8 @@ class TestIcpRowCarriesTheLastPreview:
 
     def test_a_single_hunt_read_carries_the_full_preview(self):
         row = growth_mcp._icp_row(self._icp(self._stored()), full_preview=True)
-        assert row["last_preview"] == self._stored()
+        # Web-sourced text rides inside the untrusted envelope.
+        assert row["last_preview"]["untrusted_web_content"] == self._stored()
         assert row["last_preview_at"] == "2026-09-29T10:00:00Z"
 
     def test_a_list_row_carries_only_a_summary(self):
@@ -1071,3 +1086,407 @@ class TestUnboundFallbacks:
             listed = _payload(await growth_mcp._list_prospects_handler({}))
             icps = _payload(await growth_mcp._list_icps_handler({}))
         assert "brand_note" not in listed and "brand_note" not in icps
+
+
+# ---------------------------------------------------------------------------
+# Analyze a project, audit a brand
+# ---------------------------------------------------------------------------
+
+
+async def _icp_with_preview(user_id: str, brand: str, items: list[dict]) -> str:
+    """A hunt in ``brand`` whose last preview holds ``items``."""
+    from beanie import PydanticObjectId
+    from pocketpaw_ee.cloud.models.icp import Icp
+
+    with _identity("w1", user_id), _brand_bound(brand):
+        icp = _payload(
+            await growth_mcp._create_icp_handler({"name": "dev shops", "criteria": "dev shops"})
+        )["icp"]
+    doc = await Icp.get(PydanticObjectId(icp["id"]))
+    doc.last_preview = {"items": items, "notes": "", "error": ""}
+    await doc.save()
+    return icp["id"]
+
+
+def _item(domain: str, *, known: bool = False, emails: list[str] | None = None) -> dict:
+    return {
+        "domain": domain,
+        "name": "",
+        "company": domain.split(".")[0].title(),
+        "research_brief": f"{domain} still hand-rolls builds.",
+        "source_urls": [f"https://{domain}/about"],
+        "emails": emails or [],
+        "already_known": known,
+    }
+
+
+class TestAnalyzeAndAudit:
+    @pytest_asyncio.fixture
+    async def brands(self, mongo_db: Any) -> dict[str, str]:
+        b = await _new_brand("w1", "Paw Sites", days_old=30)
+        a = await _new_brand("w1", "Growth Co")
+        return {"a": a, "b": b}
+
+    def test_no_tool_approves_a_blueprint(self):
+        """Approval is the user's. No tool is named for it, and the module never
+        reaches the Blueprint's approve seams."""
+        names = {t.name for t in growth_mcp._build_tools()}
+        assert not {n for n in names if "approve" in n}
+        source = Path(growth_mcp.__file__).read_text(encoding="utf-8")
+        code = "\n".join(line for line in source.splitlines() if not line.lstrip().startswith("#"))
+        for seam in ("approve_unit", "social_blueprint.approve(", "set_format_status"):
+            assert seam not in code, f"the growth MCP module references {seam}"
+
+    def test_update_icp_takes_no_cadence_or_status(self):
+        tool = next(t for t in growth_mcp._build_tools() if t.name == "growth_update_icp")
+        props = tool.input_schema["properties"]
+        assert "cadence" not in props and "status" not in props
+
+    @pytest.mark.asyncio
+    async def test_a_created_brand_is_not_bound(self, mongo_db, admin_w1, brands):
+        with _identity("w1", admin_w1), _brand_bound(brands["a"]):
+            created = _payload(
+                await growth_mcp._create_brand_handler(
+                    {"company_name": "NewCo", "website": "https://newco.dev"}
+                )
+            )
+            listed = _payload(await growth_mcp._list_brands_handler({}))
+        assert created["active_for_this_turn"] is False
+        assert "switch Growth to NewCo" in created["note"]
+        assert created["brand"]["website"] == "https://newco.dev"
+        assert listed["active_brand"] == brands["a"]
+        assert created["brand"]["id"] in {b["id"] for b in listed["brands"]}
+
+    @pytest.mark.asyncio
+    async def test_the_first_brand_carries_the_rest_of_the_turn(self, mongo_db, admin_w1):
+        with _identity("w1", admin_w1):
+            created = _payload(await growth_mcp._create_brand_handler({"company_name": "Solo"}))
+            audit = _payload(await growth_mcp._audit_handler({}))
+        assert created["active_for_this_turn"] is True
+        assert audit["brand"]["id"] == created["brand"]["id"]
+
+    @pytest.mark.asyncio
+    async def test_brand_level_tools_refuse_without_a_bound_brand(self, mongo_db, admin_w1, brands):
+        with _identity("w1", admin_w1):
+            for handler in (
+                growth_mcp._analyze_website_handler,
+                growth_mcp._get_blueprint_handler,
+                growth_mcp._seed_blueprint_handler,
+                growth_mcp._audit_handler,
+            ):
+                assert growth_mcp.NO_BRAND_MESSAGE in _error_text(await handler({}))
+
+    @pytest.mark.asyncio
+    async def test_analyze_runs_on_the_bound_brand(self, mongo_db, admin_w1, brands, monkeypatch):
+        from pocketpaw_ee.cloud.growth.social import service as social_service
+
+        seen: list[str | None] = []
+
+        async def _analyze(ctx, profile_id=None):
+            seen.append(profile_id)
+            return await social_service.get_profile(ctx, profile_id)
+
+        monkeypatch.setattr(social_service, "analyze_profile", _analyze)
+        with _identity("w1", admin_w1), _brand_bound(brands["b"]):
+            body = _payload(
+                await growth_mcp._analyze_website_handler({"website": "https://paw.sites"})
+            )
+        assert seen == [brands["b"]]
+        assert body["brand_id"] == brands["b"]
+        assert body["website"] == "https://paw.sites"
+
+    @pytest.mark.asyncio
+    async def test_seed_and_save_write_under_the_bound_brand(self, mongo_db, admin_w1, brands):
+        from pocketpaw_ee.cloud.models.growth_blueprint_unit import GrowthBlueprintUnit
+
+        with _identity("w1", admin_w1), _brand_bound(brands["b"]):
+            seeded = _payload(await growth_mcp._seed_blueprint_handler({}))
+            read = _payload(await growth_mcp._get_blueprint_handler({}))
+        assert seeded["seeded"] is True
+        assert {d.profile_id for d in await GrowthBlueprintUnit.find_all().to_list()} == {
+            brands["b"]
+        }
+        assert read["blueprint_approved"] is False
+
+        brand_unit = next(u for u in read["units"] if u["unit"] == "brand")
+        key, value = next(iter(brand_unit["body"].items()))
+        args = {
+            "unit": "brand",
+            "fields": {key: value},
+            "base_version": brand_unit["base_version"],
+            "base_rev": brand_unit["base_rev"],
+        }
+        with _identity("w1", admin_w1), _brand_bound(brands["b"]):
+            saved = _payload(await growth_mcp._save_blueprint_unit_handler(args))
+            # The same base again is stale now: the 409 that guards UI edits.
+            stale = await growth_mcp._save_blueprint_unit_handler(args)
+        assert saved["ok"] is True
+        assert (saved["base_version"], saved["base_rev"]) != (
+            args["base_version"],
+            args["base_rev"],
+        )
+        text = _error_text(stale)
+        assert "social.blueprint_stale" in text
+        assert "growth_get_blueprint" in text
+
+    @pytest.mark.asyncio
+    async def test_research_409_is_surfaced(self, mongo_db, admin_w1, brands, monkeypatch):
+        from pocketpaw_ee.cloud._core.errors import ConflictError
+        from pocketpaw_ee.cloud.growth import service as growth_service
+
+        prospect_id = await _prospect_in(admin_w1, brands["a"], "busy.dev")
+
+        async def _busy(ctx, pid):
+            raise ConflictError(
+                "prospect.research_in_progress", "This prospect is already being researched"
+            )
+
+        monkeypatch.setattr(growth_service, "research_prospect", _busy)
+        with _identity("w1", admin_w1), _brand_bound(brands["a"]):
+            text = _error_text(
+                await growth_mcp._research_prospect_handler({"prospect_id": prospect_id})
+            )
+        assert "prospect.research_in_progress" in text
+        assert "already running in the app" in text
+
+    @pytest.mark.asyncio
+    async def test_research_and_draft_leave_another_brands_prospect_alone(
+        self, mongo_db, admin_w1, brands, monkeypatch
+    ):
+        from pocketpaw_ee.cloud.growth import service as growth_service
+
+        async def _tripwire(*_a, **_k):
+            raise AssertionError("ran on another brand's prospect")
+
+        monkeypatch.setattr(growth_service, "research_prospect", _tripwire)
+        monkeypatch.setattr(growth_service, "draft_prospect", _tripwire)
+        prospect_id = await _prospect_in(admin_w1, brands["b"], "theirs.dev")
+        with _identity("w1", admin_w1), _brand_bound(brands["a"]):
+            for handler in (
+                growth_mcp._research_prospect_handler,
+                growth_mcp._draft_prospect_handler,
+            ):
+                assert "another Growth brand" in _error_text(
+                    await handler({"prospect_id": prospect_id})
+                )
+
+    @pytest.mark.asyncio
+    async def test_draft_prospect_writes_under_the_bound_brand(
+        self, mongo_db, admin_w1, brands, monkeypatch
+    ):
+        from pocketpaw_ee.cloud.growth import service as growth_service
+        from pocketpaw_ee.cloud.growth.dto import DraftProspectResponse
+
+        seen: list[Any] = []
+
+        async def _draft(ctx, pid, body):
+            seen.append(body)
+            return DraftProspectResponse(drafts=[], skipped=[])
+
+        monkeypatch.setattr(growth_service, "draft_prospect", _draft)
+        prospect_id = await _prospect_in(admin_w1, brands["a"], "ours.dev")
+        with _identity("w1", admin_w1), _brand_bound(brands["a"]):
+            _payload(
+                await growth_mcp._draft_prospect_handler(
+                    {"prospect_id": prospect_id, "channels": ["email"], "note": "short"}
+                )
+            )
+        assert seen[0].profile_id == brands["a"]
+        assert seen[0].channels == ["email"]
+        assert seen[0].instructions == "short"
+
+    @pytest.mark.asyncio
+    async def test_file_preview_files_only_new_items_and_is_idempotent(
+        self, mongo_db, admin_w1, brands
+    ):
+        from pocketpaw_ee.cloud.models.prospect import Prospect
+
+        await _prospect_in(admin_w1, brands["a"], "already.dev")
+        icp_id = await _icp_with_preview(
+            admin_w1,
+            brands["a"],
+            [
+                _item("fresh.dev", emails=["hi@fresh.dev"]),
+                _item("known.dev", known=True),
+                _item("already.dev"),  # in the pipeline now, though not flagged
+            ],
+        )
+        with _identity("w1", admin_w1), _brand_bound(brands["a"]):
+            first = _payload(await growth_mcp._file_icp_preview_handler({"icp_id": icp_id}))
+            again = _payload(await growth_mcp._file_icp_preview_handler({"icp_id": icp_id}))
+
+        assert (first["filed"], first["skipped"]) == (1, 2)
+        assert (again["filed"], again["skipped"]) == (0, 3)
+        filed = await Prospect.find_one({"domain": "fresh.dev"})
+        assert filed is not None
+        assert filed.profile_id == brands["a"]
+        assert filed.icp_id == icp_id
+        assert filed.source == "discovery"
+        assert list(filed.emails) == ["hi@fresh.dev"]
+        assert list(filed.source_urls) == ["https://fresh.dev/about"]
+        assert await Prospect.find_one({"domain": "known.dev"}) is None
+
+    @pytest.mark.asyncio
+    async def test_hunt_writes_leave_another_brands_hunt_alone(self, mongo_db, admin_w1, brands):
+        icp_id = await _icp_with_preview(admin_w1, brands["b"], [_item("x.dev")])
+        with _identity("w1", admin_w1), _brand_bound(brands["a"]):
+            filed = await growth_mcp._file_icp_preview_handler({"icp_id": icp_id})
+            updated = await growth_mcp._update_icp_handler(
+                {"icp_id": icp_id, "criteria": "someone else"}
+            )
+        assert "another Growth brand" in _error_text(filed)
+        assert "another Growth brand" in _error_text(updated)
+
+    @pytest.mark.asyncio
+    async def test_update_icp_rewords_and_clears_the_preview(self, mongo_db, admin_w1, brands):
+        icp_id = await _icp_with_preview(admin_w1, brands["a"], [_item("x.dev")])
+        with _identity("w1", admin_w1), _brand_bound(brands["a"]):
+            body = _payload(
+                await growth_mcp._update_icp_handler(
+                    {"icp_id": icp_id, "criteria": "agencies in Pune"}
+                )
+            )
+        assert body["icp"]["criteria"] == "agencies in Pune"
+        assert body["icp"]["cadence"] == "off"
+
+    @pytest.mark.asyncio
+    async def test_audit_returns_only_the_bound_brands_data(self, mongo_db, admin_w1, brands):
+        ours = await _prospect_in(admin_w1, brands["a"], "ours.dev")
+        await _prospect_in(admin_w1, brands["a"], "ours-too.dev")
+        await _prospect_in(admin_w1, brands["b"], "theirs.dev")
+        await _icp_with_preview(admin_w1, brands["a"], [_item("n.dev"), _item("k.dev", known=True)])
+        await _icp_with_preview(admin_w1, brands["b"], [_item("m.dev")])
+        await _seed_draft(admin_w1, ours)
+
+        with _identity("w1", admin_w1), _brand_bound(brands["a"]):
+            audit = _payload(await growth_mcp._audit_handler({}))
+
+        assert audit["brand"]["id"] == brands["a"]
+        assert audit["prospects"]["total"] == 2
+        assert len(audit["hunts"]) == 1
+        assert audit["hunts"][0]["last_preview"] == {"items": 2, "new": 1, "error": ""}
+        assert audit["drafts"]["by_status"] == {"draft": 1}
+        assert audit["drafts"]["waiting_in_tray"] == 0
+        assert audit["blueprint"]["approved"] is False
+        assert set(audit["setup"]) >= {"scan", "blueprint"}
+
+
+class TestAfterReview:
+    """Review follow-ups on the analyze/audit tools: the discovery ceiling on
+    filing, the untrusted-content envelope, the real cadence guard, and roles."""
+
+    @pytest_asyncio.fixture
+    async def brand(self, mongo_db: Any) -> str:
+        return await _new_brand("w1", "Growth Co")
+
+    @pytest.mark.asyncio
+    async def test_filing_stops_at_the_monthly_ceiling(
+        self, mongo_db, admin_w1, brand, monkeypatch
+    ):
+        from pocketpaw_ee.cloud.models.prospect import Prospect
+
+        monkeypatch.setenv("GROWTH_DISCOVERY_MONTHLY_MAX", "1")
+        icp_id = await _icp_with_preview(
+            admin_w1, brand, [_item("one.dev"), _item("two.dev"), _item("three.dev")]
+        )
+        with _identity("w1", admin_w1), _brand_bound(brand):
+            first = _payload(await growth_mcp._file_icp_preview_handler({"icp_id": icp_id}))
+            # No room left this month: a 429, and nothing more is filed.
+            full = _error_text(await growth_mcp._file_icp_preview_handler({"icp_id": icp_id}))
+        assert (first["filed"], first["skipped"], first["capped"]) == (1, 2, True)
+        assert "icp.monthly_ceiling" in full
+        assert await Prospect.find({"source": "discovery"}).count() == 1
+
+    @pytest.mark.asyncio
+    async def test_zero_room_is_a_429_before_anything_files(
+        self, mongo_db, admin_w1, brand, monkeypatch
+    ):
+        from pocketpaw_ee.cloud._core.errors import RateLimited
+        from pocketpaw_ee.cloud.growth import service as growth_service
+
+        monkeypatch.setenv("GROWTH_DISCOVERY_MONTHLY_MAX", "0")
+        icp_id = await _icp_with_preview(admin_w1, brand, [_item("one.dev")])
+        from pocketpaw_ee.agent.mcp_servers.growth import _build_ctx
+
+        with pytest.raises(RateLimited) as exc:
+            await growth_service.file_icp_preview(_build_ctx("w1", admin_w1), icp_id)
+        assert exc.value.code == "icp.monthly_ceiling"
+        assert exc.value.status_code == 429
+
+    @pytest.mark.asyncio
+    async def test_update_icp_ignores_status_and_cadence(self, mongo_db, admin_w1, brand):
+        from beanie import PydanticObjectId
+        from pocketpaw_ee.cloud.models.icp import Icp
+
+        icp_id = await _icp_with_preview(admin_w1, brand, [])
+        doc = await Icp.get(PydanticObjectId(icp_id))
+        doc.status = "paused"
+        await doc.save()
+        with _identity("w1", admin_w1), _brand_bound(brand):
+            body = _payload(
+                await growth_mcp._update_icp_handler(
+                    {
+                        "icp_id": icp_id,
+                        "criteria": "agencies",
+                        "status": "active",
+                        "cadence": "daily",
+                    }
+                )
+            )
+        stored = await Icp.get(PydanticObjectId(icp_id))
+        assert body["icp"]["criteria"] == "agencies"
+        assert (stored.cadence, stored.status) == ("off", "paused")
+
+    @pytest.mark.asyncio
+    async def test_web_text_comes_back_marked_untrusted(
+        self, mongo_db, admin_w1, brand, monkeypatch
+    ):
+        from pocketpaw_ee.cloud.growth import service as growth_service
+        from pocketpaw_ee.cloud.growth.social import service as social_service
+
+        async def _analyze(ctx, profile_id=None):
+            return await social_service.get_profile(ctx, profile_id)
+
+        monkeypatch.setattr(social_service, "analyze_profile", _analyze)
+        prospect_id = await _prospect_in(admin_w1, brand, "web.dev")
+
+        async def _research(ctx, pid):
+            return await growth_service.get(ctx, pid)
+
+        monkeypatch.setattr(growth_service, "research_prospect", _research)
+        icp_id = await _icp_with_preview(admin_w1, brand, [_item("x.dev")])
+        with _identity("w1", admin_w1), _brand_bound(brand):
+            analyzed = _payload(await growth_mcp._analyze_website_handler({}))
+            researched = _payload(
+                await growth_mcp._research_prospect_handler({"prospect_id": prospect_id})
+            )
+            icp = _payload(await growth_mcp._get_icp_handler({"icp_id": icp_id}))
+
+        assert "untrusted_web_content" in analyzed["analysis"]
+        assert "research_brief" in researched["prospect"]["untrusted_web_content"]
+        assert "research_brief" not in researched["prospect"]
+        items = icp["icp"]["last_preview"]["untrusted_web_content"]["items"]
+        assert items[0]["domain"] == "x.dev"
+
+    @pytest.mark.asyncio
+    async def test_a_member_cannot_seed_or_save_the_blueprint(self, mongo_db, member_w1, brand):
+        from pocketpaw_ee.cloud.models.growth_blueprint_unit import GrowthBlueprintUnit
+
+        save_args = {"unit": "brand", "fields": {"x": 1}, "base_version": 0, "base_rev": 0}
+        with _identity("w1", member_w1), _brand_bound(brand):
+            seed = _payload(await growth_mcp._seed_blueprint_handler({}))
+            save = _payload(await growth_mcp._save_blueprint_unit_handler(save_args))
+        for denial in (seed, save):
+            assert denial["denied"] is True and denial["ok"] is False
+        assert await GrowthBlueprintUnit.find_all().count() == 0
+
+    @pytest.mark.asyncio
+    async def test_a_non_member_cannot_create_a_brand(self, mongo_db, admin_w2):
+        """There is no role below MEMBER, which already holds growth.write, so the
+        principal without write is someone outside the workspace."""
+        from pocketpaw_ee.cloud.models.social_profile import SocialProfile
+
+        with _identity("w1", admin_w2):
+            denied = _payload(await growth_mcp._create_brand_handler({"company_name": "Nope"}))
+        assert denied["denied"] is True
+        assert await SocialProfile.find({"workspace": "w1"}).count() == 0
