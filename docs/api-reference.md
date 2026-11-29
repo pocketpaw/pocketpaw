@@ -9218,7 +9218,10 @@ legacy rows written before brands, and not yet backfilled, carry `null`.
   and `?format=md`) and `GET /growth/queue/{channel}` accept an optional
   `profile_id` query param. With an id, only that brand's rows are returned
   (facet counts included). Without it, or with `profile_id=` (empty), every
-  row is returned, legacy unbranded ones included.
+  row is returned, legacy unbranded ones included. `GET /growth/prospects`
+  and `GET /growth/prospects/facets` also take `unbranded=true`, which keeps
+  only the rows with no brand (`profile_id` null or missing) and wins over
+  `profile_id`.
 - *Backfill.* `scripts/backfill_growth_profile_id.py` gives legacy unbranded
   rows a brand: a draft takes its prospect's, everything else the same default
   brand a new row gets (the oldest unarchived Social profile, or one created
@@ -9498,8 +9501,13 @@ a hunt uses: web search and fetch only) and write what it found onto the row.
 No body. Requires `growth.write`. Returns the updated prospect envelope. The
 run is synchronous, so expect tens of seconds.
 
-The prospect's hunt (its ICP) is passed as context when one exists. A
-prospect with no hunt, or whose hunt was deleted, is researched without it.
+The prospect's hunt (its ICP) is the target the run judges fit against. A
+prospect with no hunt, or whose hunt was deleted, is judged against its
+brand's approved Blueprint audience (`target` as the criteria, `not_for` as
+what is not a fit), the same plan a branded hunt runs under. With neither, it
+is researched with no target. `research.target_source` records which:
+`"icp" | "blueprint" | null`; `null` means any tier is a guess. The run asks
+for `locations` only for a place customers visit in person.
 
 `research` holds the profile. Every field has a default, so a sparse answer
 still parses:
@@ -9517,7 +9525,8 @@ still parses:
   "people": [{"name": "Dana Ruiz", "role": "Practice manager", "notes": ""}],
   "channels": [{"kind": "phone", "value": "+1 512 555 0100", "notes": ""}],
   "facts": [{"label": "Founded", "value": "2009"}],
-  "sources": ["https://acme-dental.com/about"]
+  "sources": ["https://acme-dental.com/about"],
+  "target_source": "icp"
 }
 ```
 
@@ -9543,7 +9552,9 @@ The run fills gaps and never overwrites what an operator entered:
 - `source_urls` becomes the ordered, de-duplicated union of the old and new
   sources, capped at 50.
 - `tier` takes `suggested_tier` only while the prospect is `unqualified`.
-- `status` moves `new → qualified` and never goes backwards.
+- `status` moves `new → qualified` only once the row has a tier (suggested
+  or set by hand), and never goes backwards. A run that could not tier leaves
+  it `new`; `researched_at` shows it ran.
 - `research` is replaced and `researched_at` is set to now (UTC).
 
 The row is re-read after the run, so an edit made while the agent was working
@@ -9573,6 +9584,11 @@ When the draft's brand (the request's `profile_id`, else the prospect's) has an
 approved Brand Blueprint, the writer also follows that Blueprint's identity,
 audience and voice, and every draft it makes carries the version in
 `blueprint_version`; otherwise `blueprint_version` is `null`.
+When every address on file is a shared role inbox (`sales`, `info`, `hello`,
+`contact`, `support`, `team`, `hi`, `admin`, `office`), the contact name is
+left out and the writer greets the team. The writer signs off as
+`{sender name}, {brand name}` (the caller's `full_name` and the brand's
+`company_name`), or `The {brand} team` when the caller has no name on file.
 It is seeded into each workspace at boot and lazily on first use, with
 `tools: []`, `tool_mode: exclusive`, trust level 1, temperature 0.6 and soul
 off.
@@ -9924,8 +9940,13 @@ changed. The LinkedIn manual queue below is unchanged.
 
 ### `GET /api/v1/growth/settings` / `PATCH /api/v1/growth/settings`
 
-The active workspace's growth settings: `{"mock_delivery": false}`. `PATCH`
-takes the same body and returns the stored value. It writes only
+The active workspace's growth settings:
+`{"mock_delivery": false, "social_provider": false}`. `social_provider` is a
+read-only deployment capability: `true` when `SCRAPECREATORS_API_KEY` is set,
+so prospect signals and Pulse (Listen) can run. Without it those routes answer
+`503 prospect.signals_unavailable` / `503 social.pulse_unavailable` before any
+work starts. `PATCH` takes `{"mock_delivery": bool}` and returns the stored
+value. It writes only
 `settings.growth_mock_delivery` on the workspace, leaving every other setting
 as it was, and records a `workspace.settings_updated` audit row. `GET`
 requires `growth.read` (MEMBER); `PATCH` requires `growth.manage` (ADMIN),
@@ -10821,7 +10842,7 @@ read by id) returns `{rows: [{key, state}]}` with the keys always in this order:
 | `blueprint` | the brand has an approved Blueprint version (a draft does not count) |
 | `accounts` | the Accounts list (`GET /accounts`) returns at least one account that is not `disabled`; any failure, or a read slower than 4 s, reads as `todo` |
 | `repos` | `github_repos` is non-empty |
-| `daily_drafts` | `active` is `true` |
+| `daily_drafts` | `active` is `true`, the `blueprint` row is done and the `accounts` row is done |
 
 `state` is `done`, `skipped` (the owner skipped it and it is not done) or
 `todo`. Done always wins over skipped. `POST /setup-status/skip`
