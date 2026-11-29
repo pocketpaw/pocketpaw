@@ -1301,7 +1301,8 @@ class PartnerApplied(Event):
 #                             regenerated).
 #   growth.research_batch.updated  workspace_id, profile_id (the scope the
 #                             batch was asked for, or null), batch_id, done,
-#                             total, failed. Once at start (done 0), then after
+#                             total, failed, skipped, stopped (null |
+#                             over_limit). Once at start (done 0), then after
 #                             each prospect finishes.
 @dataclass
 class GrowthProspectUpdated(Event):

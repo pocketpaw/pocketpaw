@@ -9312,8 +9312,10 @@ a research batch (see `research-batch` below; updated rows are left alone) and
 the response carries its `batch_id`. Response:
 `{"created", "updated", "errors", "batch_id"}`. `batch_id` is `null` when
 `research_after` is off, nothing was created, research is not configured, or
-the billing gate refuses the run; the ingest itself still lands. Only the first
-25 new rows are queued.
+the billing gate refuses the run, or another batch is already running in the
+workspace; the ingest itself still lands. Only the first 25 new rows are
+queued, and `batch_capped: true` says more were created than that (the rest
+stay unresearched for a later `unresearched` batch).
 
 ### `POST /api/v1/growth/prospects/research-batch`
 
@@ -9333,7 +9335,10 @@ omitted, the whole workspace. Body, exactly one selector:
 
 Both or neither selector is a 422. A 503 `prospect.research_unavailable` when
 no research backend is wired, and the billing gate's 402 / 503 when the
-workspace may not start agent runs, both before anything is queued.
+workspace may not start agent runs, both before anything is queued. One
+batch runs per workspace at a time: a second request while one runs is a 409
+`prospect.research_batch_running` with the running batch in
+`error.details.batch_id`.
 
 Returns at once:
 
@@ -9355,12 +9360,16 @@ show up as skipped; rows past the limit are left for the next call.
 The batch runs inside the API process (no growth worker is deployed), three
 prospects at a time. Each prospect goes through the single-prospect research
 path above, so its claim, its run timeout and its `growth.prospect.updated`
-events all apply. A failed prospect is counted and the batch goes on. Progress
+events all apply. A failed prospect is counted and the batch goes on. A
+prospect that was researched, or claimed by another run, after it was queued
+is counted in `skipped` and not run again. The billing gate is re-checked
+before each prospect; once it refuses, the rest are not run, count as
+`failed`, and the events carry `stopped: "over_limit"`. Progress
 goes to every workspace member as `growth.research_batch.updated`:
 
 ```json
 {"workspace_id": "w1", "profile_id": null, "batch_id": "5f0c…",
- "done": 3, "total": 8, "failed": 1}
+ "done": 3, "total": 8, "failed": 1, "skipped": 0, "stopped": null}
 ```
 
 It fires once at start (`done: 0`) and again after each prospect finishes,

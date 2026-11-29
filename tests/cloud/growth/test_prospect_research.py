@@ -699,9 +699,10 @@ async def _drain() -> None:
 class CountingResearch(FakeProspectResearch):
     """Tracks how many runs are in flight at once; fails the domains in ``fail``."""
 
-    def __init__(self, fail: tuple[str, ...] = ()) -> None:
+    def __init__(self, fail: tuple[str, ...] = (), delay: float = 0.02) -> None:
         super().__init__(None)
         self.fail = fail
+        self.delay = delay
         self.running = 0
         self.peak = 0
 
@@ -712,7 +713,7 @@ class CountingResearch(FakeProspectResearch):
         self.running += 1
         self.peak = max(self.peak, self.running)
         try:
-            await asyncio.sleep(0.02)
+            await asyncio.sleep(self.delay)
             if prospect.domain in self.fail:
                 raise RuntimeError("boom")
             return ProspectResearchOutcome(company=_found(prospect.domain), notes="")
@@ -821,6 +822,8 @@ class TestResearchBatch:
             "done": 0,
             "total": 8,
             "failed": 0,
+            "skipped": 0,
+            "stopped": None,
         }
         assert [p["done"] for p in progress] == list(range(9))
         assert progress[-1]["failed"] == 1
@@ -880,3 +883,106 @@ class TestBulkIngestResearchAfter:
         assert resp.json()["batch_id"] is None
         await _drain()
         assert fake.calls == []
+
+
+class TestResearchBatchReview:
+    @pytest.mark.asyncio
+    async def test_overlapping_batches_research_each_row_once(self, w1, seam):
+        import asyncio
+
+        from pocketpaw_ee.cloud.growth import service as growth_service
+
+        rows = [await _create(w1, domain=f"o{i}.com") for i in range(4)]
+        ids = [r["id"] for r in rows]
+        fake = seam(CountingResearch())
+        from pocketpaw_ee.cloud._core.context import RequestContext, ScopeKind
+
+        ctx = RequestContext(
+            user_id="u1",
+            workspace_id="w1",
+            request_id="t",
+            scope=ScopeKind.WORKSPACE,
+            started_at=datetime.now(UTC),
+        )
+        await asyncio.gather(
+            growth_service._run_research_batch(ctx, "w1", None, "b1", ids),
+            growth_service._run_research_batch(ctx, "w1", None, "b2", ids),
+        )
+        assert sorted(p.domain for p, _ in fake.calls) == [f"o{i}.com" for i in range(4)]
+
+    @pytest.mark.asyncio
+    async def test_a_row_researched_before_its_turn_is_skipped(self, w1, seam, recording_bus):
+        rows = [await _create(w1, domain=f"s{i}.com") for i in range(4)]
+        fake = seam(CountingResearch(delay=0.3))
+        resp = await w1.post(BATCH, json={"prospect_ids": [r["id"] for r in rows]})
+        assert len(resp.json()["queued"]) == 4
+        # The 4th waits for a slot; mark it researched meanwhile.
+        await _set(rows[3]["id"], researched_at=datetime.now(UTC))
+        await _drain()
+        assert sorted(p.domain for p, _ in fake.calls) == ["s0.com", "s1.com", "s2.com"]
+        last = [e.data for e in recording_bus.events if e.type == "growth.research_batch.updated"][
+            -1
+        ]
+        assert (last["done"], last["skipped"], last["failed"]) == (4, 1, 0)
+
+    @pytest.mark.asyncio
+    async def test_a_second_batch_while_one_runs_is_a_409(self, w1, seam):
+        for i in range(2):
+            await _create(w1, domain=f"q{i}.com")
+        seam(CountingResearch())
+        first = await w1.post(BATCH, json={"unresearched": True})
+        second = await w1.post(BATCH, json={"unresearched": True})
+        assert second.status_code == 409
+        err = second.json()["error"]
+        assert err["code"] == "prospect.research_batch_running"
+        assert err["details"]["batch_id"] == first.json()["batch_id"]
+        await _drain()
+        # Cleared when done: a new batch may start.
+        await _create(w1, domain="q9.com")
+        assert (await w1.post(BATCH, json={"unresearched": True})).status_code == 200
+        await _drain()
+
+    @pytest.mark.asyncio
+    async def test_the_billing_limit_mid_batch_stops_the_rest(
+        self, w1, seam, recording_bus, monkeypatch
+    ):
+        from pocketpaw_ee.cloud._core.errors import InsufficientCredits
+        from pocketpaw_ee.cloud.credits import guards
+
+        for i in range(6):
+            await _create(w1, domain=f"m{i}.com")
+        fake = seam(CountingResearch())
+        checks = {"n": 0}
+
+        async def limit(workspace_id, *a, **k):
+            checks["n"] += 1
+            return InsufficientCredits(1, 0) if checks["n"] > 3 else None
+
+        monkeypatch.setattr(guards, "over_billing_limit", limit)
+        resp = await w1.post(BATCH, json={"unresearched": True})
+        assert len(resp.json()["queued"]) == 6
+        await _drain()
+        assert len(fake.calls) == 2  # the route's check plus two items
+        last = [e.data for e in recording_bus.events if e.type == "growth.research_batch.updated"][
+            -1
+        ]
+        assert (last["done"], last["total"], last["failed"]) == (6, 6, 4)
+        assert last["stopped"] == "over_limit"
+
+    @pytest.mark.asyncio
+    async def test_research_after_reports_batch_capped(self, w1, seam):
+        from pocketpaw_ee.cloud.growth.dto import RESEARCH_BATCH_MAX
+
+        fake = seam(CountingResearch())
+        rows = [{"domain": f"n{i}.com", "source": "manual"} for i in range(RESEARCH_BATCH_MAX + 3)]
+        resp = await w1.post(f"{PROSPECTS}/bulk", json={"research_after": True, "rows": rows})
+        body = resp.json()
+        assert body["batch_id"] and body["batch_capped"] is True
+        await _drain()
+        assert len(fake.calls) == RESEARCH_BATCH_MAX
+        small = await w1.post(
+            f"{PROSPECTS}/bulk",
+            json={"research_after": True, "rows": [{"domain": "z.com", "source": "manual"}]},
+        )
+        assert small.json()["batch_capped"] is False
+        await _drain()

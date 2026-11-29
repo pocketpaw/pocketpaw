@@ -49,7 +49,8 @@
 # ``# no-event:`` markers (their views poll).
 # ``research_batch`` (and bulk ingest's ``research_after``) queues up to 25
 # prospects and runs them in-process, 3 at a time, each through
-# ``research_prospect``, emitting ``growth.research_batch.updated`` progress.
+# ``research_prospect``, emitting ``growth.research_batch.updated`` progress;
+# one batch per workspace at a time (409 ``prospect.research_batch_running``).
 
 from __future__ import annotations
 
@@ -94,6 +95,7 @@ from pocketpaw_ee.cloud.growth.domain import (
     whatsapp_reply_intent,
 )
 from pocketpaw_ee.cloud.growth.dto import (
+    RESEARCH_BATCH_MAX,
     BulkIngestRequest,
     BulkIngestResponse,
     BulkRowError,
@@ -1000,6 +1002,7 @@ async def bulk_ingest(ctx: RequestContext, body: BulkIngestRequest) -> BulkInges
             updated += 1
 
     batch_id = await _research_after_ingest(ctx, created_ids) if body.research_after else None
+    batch_capped = bool(batch_id) and len(created_ids) > RESEARCH_BATCH_MAX
     logger.info(
         "growth.bulk_ingest workspace=%s rows=%d created=%d updated=%d errors=%d",
         workspace_id,
@@ -1008,18 +1011,27 @@ async def bulk_ingest(ctx: RequestContext, body: BulkIngestRequest) -> BulkInges
         updated,
         len(errors),
     )
-    return BulkIngestResponse(created=created, updated=updated, errors=errors, batch_id=batch_id)
+    return BulkIngestResponse(
+        created=created,
+        updated=updated,
+        errors=errors,
+        batch_id=batch_id,
+        batch_capped=batch_capped,
+    )
 
 
 async def _research_after_ingest(ctx: RequestContext, ids: list[str]) -> str | None:
     """Queue freshly created rows for research. The ingest already landed, so a
     batch that cannot start (no backend, billing limit) is logged, not raised:
-    the rows stay unresearched and ``batch_id`` comes back None. Past the batch
-    cap the extra new rows are not queued either."""
+    the rows stay unresearched and ``batch_id`` comes back None. Only the first
+    ``RESEARCH_BATCH_MAX`` new rows are queued; the caller reports the rest
+    as ``batch_capped``."""
     if not ids:
         return None
     try:
-        result = await research_batch(ctx, ResearchBatchRequest(prospect_ids=ids))
+        result = await research_batch(
+            ctx, ResearchBatchRequest(prospect_ids=ids[:RESEARCH_BATCH_MAX])
+        )
     except CloudError as exc:
         logger.info("growth.bulk_ingest research_after not started: %s", exc.code)
         return None
@@ -1464,9 +1476,17 @@ async def _release(collection: Any, match: dict[str, Any], field: str, stamp: da
         logger.warning("growth: could not release %s claim on %s", field, match, exc_info=True)
 
 
-async def _claim_prospect(doc: _ProspectDoc, field: str, code: str, message: str) -> datetime:
+async def _claim_prospect(
+    doc: _ProspectDoc,
+    field: str,
+    code: str,
+    message: str,
+    extra: dict[str, Any] | None = None,
+) -> datetime:
     stamp = await _claim(
-        _ProspectDoc.get_pymongo_collection(), {"_id": doc.id, "workspace": doc.workspace}, field
+        _ProspectDoc.get_pymongo_collection(),
+        {"_id": doc.id, "workspace": doc.workspace, **(extra or {})},
+        field,
     )
     if stamp is None:
         raise ConflictError(code, message)
@@ -1689,7 +1709,9 @@ async def _research_target(workspace_id: str, doc: _ProspectDoc) -> tuple[Icp | 
     return target, "blueprint"
 
 
-async def research_prospect(ctx: RequestContext, prospect_id: str) -> ProspectResponse:
+async def research_prospect(
+    ctx: RequestContext, prospect_id: str, *, skip_if_researched: bool = False
+) -> ProspectResponse:
     """Research one prospect with the researcher agent and fold the result in.
 
     The target is the prospect's hunt, else the brand's approved Blueprint
@@ -1699,6 +1721,11 @@ async def research_prospect(ctx: RequestContext, prospect_id: str) -> ProspectRe
     as found nothing); 502 when the run fails or returns no entry for this
     prospect's domain. The row is re-read after the run, so an edit made while
     the agent was working is kept rather than overwritten by a stale copy.
+
+    ``skip_if_researched`` (batch items) takes the claim only while
+    ``researched_at`` is unset, in the same atomic write, and raises 409
+    ``prospect.already_researched`` otherwise, so overlapping batches never
+    research one row twice.
     """
     from pocketpaw_ee.cloud.growth import researcher as growth_researcher
 
@@ -1713,12 +1740,22 @@ async def research_prospect(ctx: RequestContext, prospect_id: str) -> ProspectRe
 
     doc = await _fetch_in_workspace(workspace_id, prospect_id)
     claimed = doc
-    stamp = await _claim_prospect(
-        doc,
-        "research_started_at",
-        "prospect.research_in_progress",
-        "This prospect is already being researched",
-    )
+    try:
+        stamp = await _claim_prospect(
+            doc,
+            "research_started_at",
+            "prospect.research_in_progress",
+            "This prospect is already being researched",
+            {"researched_at": None} if skip_if_researched else None,
+        )
+    except ConflictError:
+        if skip_if_researched:
+            fresh = await _fetch_in_workspace(workspace_id, prospect_id)
+            if fresh.researched_at is not None:
+                raise ConflictError(
+                    "prospect.already_researched", "This prospect was already researched"
+                ) from None
+        raise
     reason = "research_failed"
     try:
         await _emit_prospect(doc, "research_started", research_running=True)
@@ -1767,6 +1804,8 @@ async def research_prospect(ctx: RequestContext, prospect_id: str) -> ProspectRe
 
 RESEARCH_BATCH_CONCURRENCY = 3
 _research_batch_tasks: set[asyncio.Task[None]] = set()
+# workspace id -> its running batch id. One batch per workspace at a time.
+_running_batches: dict[str, str] = {}
 
 
 async def _select_batch_ids(
@@ -1849,6 +1888,13 @@ async def research_batch(
             "prospect.research_unavailable",
             "Prospect research is not configured on this deployment",
         )
+    if (running := _running_batches.get(workspace_id)) is not None:
+        raise CloudError(
+            409,
+            "prospect.research_batch_running",
+            "A research batch is already running in this workspace",
+            details={"batch_id": running},
+        )
     if (denied := await credit_guards.over_billing_limit(workspace_id)) is not None:
         raise denied
 
@@ -1856,12 +1902,20 @@ async def research_batch(
     if not queued:
         return ResearchBatchResponse(batch_id=None, queued=[], skipped=skipped)
     batch_id = uuid.uuid4().hex
+    # Set before the first await below, so a second request cannot slip in.
+    _running_batches[workspace_id] = batch_id
     task = asyncio.create_task(
         _run_research_batch(ctx, workspace_id, profile_id, batch_id, queued),
         name=f"growth-research-batch-{batch_id}",
     )
     _research_batch_tasks.add(task)
-    task.add_done_callback(_research_batch_tasks.discard)
+
+    def _finished(t: asyncio.Task[None]) -> None:
+        _research_batch_tasks.discard(t)
+        if _running_batches.get(workspace_id) == batch_id:
+            del _running_batches[workspace_id]
+
+    task.add_done_callback(_finished)
     logger.info(
         "growth.research_batch workspace=%s batch=%s queued=%d skipped=%d",
         workspace_id,
@@ -1879,8 +1933,14 @@ async def _run_research_batch(
     batch_id: str,
     ids: list[str],
 ) -> None:
+    """Run the batch. Each item re-checks the billing gate first; a refusal
+    stops the rest (counted ``failed``, ``stopped: "over_limit"``). A row that
+    got researched or claimed elsewhere meanwhile is counted ``skipped``. The
+    final progress event always fires, even if the batch itself breaks."""
+    from pocketpaw_ee.cloud.credits import guards as credit_guards
+
     slots = asyncio.Semaphore(RESEARCH_BATCH_CONCURRENCY)
-    progress = {"done": 0, "failed": 0}
+    progress: dict[str, Any] = {"done": 0, "failed": 0, "skipped": 0, "stopped": None}
 
     async def emit_progress() -> None:
         await _emit_batch(workspace_id, profile_id, batch_id, total=len(ids), **progress)
@@ -1888,7 +1948,16 @@ async def _run_research_batch(
     async def one(prospect_id: str) -> None:
         async with slots:
             try:
-                await research_prospect(ctx, prospect_id)
+                if progress["stopped"] is None and (
+                    await credit_guards.over_billing_limit(workspace_id) is not None
+                ):
+                    progress["stopped"] = "over_limit"
+                if progress["stopped"] is not None:
+                    progress["failed"] += 1
+                    return
+                await research_prospect(ctx, prospect_id, skip_if_researched=True)
+            except ConflictError:
+                progress["skipped"] += 1  # researched or running elsewhere
             except Exception:  # noqa: BLE001 — one failed row never stops the batch
                 progress["failed"] += 1
                 logger.info(
@@ -1897,15 +1966,31 @@ async def _run_research_batch(
                     prospect_id,
                     exc_info=True,
                 )
-            progress["done"] += 1
-            await emit_progress()
+            finally:
+                progress["done"] += 1
+                await emit_progress()
 
     await emit_progress()
-    await asyncio.gather(*(one(pid) for pid in ids))
+    try:
+        await asyncio.gather(*(one(pid) for pid in ids))
+    except Exception:  # noqa: BLE001
+        logger.warning("growth.research_batch failed batch=%s", batch_id, exc_info=True)
+        if progress["done"] < len(ids):
+            progress["failed"] += len(ids) - progress["done"]
+            progress["done"] = len(ids)
+            await emit_progress()
 
 
 async def _emit_batch(
-    workspace_id: str, profile_id: str | None, batch_id: str, *, done: int, total: int, failed: int
+    workspace_id: str,
+    profile_id: str | None,
+    batch_id: str,
+    *,
+    done: int,
+    total: int,
+    failed: int,
+    skipped: int,
+    stopped: str | None,
 ) -> None:
     """``growth.research_batch.updated`` to the workspace. Never raises."""
     try:
@@ -1921,6 +2006,8 @@ async def _emit_batch(
                     "done": done,
                     "total": total,
                     "failed": failed,
+                    "skipped": skipped,
+                    "stopped": stopped,
                 }
             )
         )

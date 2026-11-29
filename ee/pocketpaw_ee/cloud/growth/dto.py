@@ -189,6 +189,9 @@ class BulkIngestResponse(BaseModel):
     errors: list[BulkRowError]
     # Set only when ``research_after`` queued at least one new row.
     batch_id: str | None = None
+    # True when more new rows were created than one batch takes (25); the
+    # rest stay unresearched for a later ``unresearched`` batch.
+    batch_capped: bool = False
 
 
 # The service cap on one research batch; ``limit`` may lower it, never raise it.
