@@ -40,21 +40,14 @@
 # (``ok:false, denied:true``), never a raised exception (mirrors
 # workspace_admin.py).
 #
-# Output shaping: the list tools return COMPACT rows (id / name / company /
-# domain / tier / status) plus the filter-scoped ``total``, never every field of
-# every row — a 100-row context dump buys nothing and costs the turn. Full
-# bodies appear only where the agent needs them to act: one prospect's drafts,
-# and the LinkedIn queue.
+# Brand: every create and list runs under the ACTIVE brand, which run_core binds
+# per turn from ``surface_meta.growth_profile_id`` (``_brand_scope``; a foreign
+# or archived id is ignored). Unbound, a write takes the row's own brand; a new
+# row in a workspace with several brands refuses rather than guess. A prospect
+# needs only its domain: a name is stored only when verified, never a placeholder.
 #
-# Created 2026-07-28 (feat/growth-mcp): new module.
-# Updated 2026-07-28 (feat/growth-projects): a prospect may now be JUST A DOMAIN
-# — ``CreateProspectRequest`` accepts an empty name / company. The CREATE
-# refusal in ``_upsert_prospect_handler`` is UNCHANGED and is now the only thing
-# holding that line for the agent: a human pasting a domain list is entitled to
-# a nameless row, an agent that researched a company and still can't name it is
-# not. What did change is the placeholder: the ``or "unknown"`` fallbacks are
-# gone, because with an empty name legal in the store they would have stamped
-# the literal word "unknown" over a real (blank) value on any enrichment call.
+# Output shaping: the list tools return COMPACT rows plus the filter-scoped
+# ``total``; full bodies appear only where the agent needs them to act.
 
 from __future__ import annotations
 
@@ -210,6 +203,62 @@ async def _gate(tool: str, action: str) -> tuple[str, str, Any] | dict[str, Any]
     return workspace_id, user_id, _build_ctx(workspace_id, user_id)
 
 
+NO_BRAND_MESSAGE = "No Growth brand is active. Open Growth and pick a brand, or say which brand."
+_OTHER_BRAND_MESSAGE = (
+    "{what} belongs to another Growth brand, so it was left alone. Switch to "
+    "that brand in Growth to work on it."
+)
+_ALL_BRANDS_NOTE = (
+    "No Growth brand is active, so this lists every brand's rows. Open Growth "
+    "and pick a brand to see only its own."
+)
+
+
+async def _brand_scope(ctx: Any) -> tuple[str | None, int]:
+    """``(active brand, how many brands the workspace has)``.
+
+    The active brand is the one bound for this turn when it is a live brand of
+    this workspace. A bound id from another workspace, an archived brand or a
+    malformed id is ignored, so it reads as no brand rather than an error the
+    agent can't fix. ``list_profiles`` is workspace-scoped and skips archived
+    brands, so one read answers both questions."""
+    from pocketpaw_ee.cloud.chat.agent_service import current_growth_profile_id
+    from pocketpaw_ee.cloud.growth.social import service as social_service
+
+    ids = [p.id for p in (await social_service.list_profiles(ctx)).items]
+    bound = current_growth_profile_id()
+    if bound and bound not in ids:
+        logger.info("growth: ignoring a bound brand that is not live in this workspace")
+        bound = None
+    return bound or None, len(ids)
+
+
+async def _write_brand(ctx: Any, row_brand: str | None = None) -> str | None | dict[str, Any]:
+    """The brand a write goes under, or an error envelope.
+
+    The bound brand first, then the brand the row already carries (a prospect's
+    brand is set once, and a draft follows its prospect). With neither, ``None``
+    (the service default) only when that can't be the wrong brand: a workspace
+    with one brand, or none yet. With two or more it refuses rather than fall
+    back to the oldest, which filed one brand's prospects and pitches under
+    another. This keeps group/DM agents (no surface meta) working."""
+    brand, count = await _brand_scope(ctx)
+    if brand is not None:
+        return brand
+    if row_brand:
+        return row_brand
+    if count > 1:
+        return _error_response(NO_BRAND_MESSAGE)
+    return None
+
+
+def _brand_note(body: dict[str, Any], brand: str | None, count: int) -> dict[str, Any]:
+    """Say so when a read ran across several brands because none is bound."""
+    if brand is None and count > 1:
+        body["brand_note"] = _ALL_BRANDS_NOTE
+    return body
+
+
 def _service_error(exc: Exception, what: str) -> dict[str, Any]:
     """Relay a service failure plainly. A CloudError stringifies as
     ``code: message`` — both halves are safe to show and the code is what the
@@ -301,14 +350,16 @@ async def _list_prospects_handler(args: dict) -> dict:
     gate = await _gate("growth_list_prospects", READ_ACTION)
     if isinstance(gate, dict):
         return gate
-    _ws, _user, ctx = gate
+    ws, _user, ctx = gate
 
     from pocketpaw_ee.cloud.growth import service
 
+    brand, brand_count = await _brand_scope(ctx)
     limit = _clamp_limit(args.get("limit"))
     try:
         page = await service.list_prospects(
             ctx,
+            profile_id=brand,
             tier=_opt_str(args, "tier"),
             status=_opt_str(args, "status"),
             source=_opt_str(args, "source"),
@@ -321,17 +372,21 @@ async def _list_prospects_handler(args: dict) -> dict:
         return _service_error(exc, "list prospects")
 
     return _success_response(
-        {
-            "prospects": [_prospect_row(p) for p in page.items],
-            "showing": len(page.items),
-            "total": page.total,
-            "next_cursor": page.next_cursor,
-            "note": (
-                "Compact rows. Call growth_get_prospect for the research brief, "
-                "contact details and drafts. `total` is the filter-scoped count, "
-                "not the page; pass `next_cursor` back to read the next page."
-            ),
-        }
+        _brand_note(
+            {
+                "prospects": [_prospect_row(p) for p in page.items],
+                "showing": len(page.items),
+                "total": page.total,
+                "next_cursor": page.next_cursor,
+                "note": (
+                    "Compact rows. Call growth_get_prospect for the research brief, "
+                    "contact details and drafts. `total` is the filter-scoped count, "
+                    "not the page; pass `next_cursor` back to read the next page."
+                ),
+            },
+            brand,
+            brand_count,
+        )
     )
 
 
@@ -365,13 +420,15 @@ async def _list_drafts_handler(args: dict) -> dict:
     gate = await _gate("growth_list_drafts", READ_ACTION)
     if isinstance(gate, dict):
         return gate
-    _ws, _user, ctx = gate
+    ws, _user, ctx = gate
 
     from pocketpaw_ee.cloud.growth import service
 
+    brand, brand_count = await _brand_scope(ctx)
     try:
         drafts = await service.list_drafts(
             ctx,
+            profile_id=brand,
             prospect_id=_opt_str(args, "prospect_id"),
             channel=_opt_str(args, "channel"),
             status=_opt_str(args, "status"),
@@ -381,16 +438,20 @@ async def _list_drafts_handler(args: dict) -> dict:
         return _service_error(exc, "list drafts")
 
     return _success_response(
-        {
-            "drafts": [_draft_row(d, body=False) for d in drafts],
-            "showing": len(drafts),
-            "note": (
-                "Bodies are truncated previews. Read the full copy with "
-                "growth_get_prospect. `status` here is a READ filter — a draft's "
-                "status is moved by proposing it and by a human approving it, "
-                "never by an argument."
-            ),
-        }
+        _brand_note(
+            {
+                "drafts": [_draft_row(d, body=False) for d in drafts],
+                "showing": len(drafts),
+                "note": (
+                    "Bodies are truncated previews. Read the full copy with "
+                    "growth_get_prospect. `status` here is a READ filter — a draft's "
+                    "status is moved by proposing it and by a human approving it, "
+                    "never by an argument."
+                ),
+            },
+            brand,
+            brand_count,
+        )
     )
 
 
@@ -429,16 +490,21 @@ async def _list_icps_handler(args: dict) -> dict:
     gate = await _gate("growth_list_icps", READ_ACTION)
     if isinstance(gate, dict):
         return gate
-    _ws, _user, ctx = gate
+    ws, _user, ctx = gate
 
     from pocketpaw_ee.cloud.growth import service
 
+    brand, brand_count = await _brand_scope(ctx)
     try:
-        icps = await service.list_icps(ctx, project_id=_opt_str(args, "project_id"))
+        icps = await service.list_icps(
+            ctx, project_id=_opt_str(args, "project_id"), profile_id=brand
+        )
     except Exception as exc:  # noqa: BLE001
         return _service_error(exc, "list the hunts")
 
-    return _success_response({"icps": [_icp_row(i) for i in icps], "showing": len(icps)})
+    return _success_response(
+        _brand_note({"icps": [_icp_row(i) for i in icps], "showing": len(icps)}, brand, brand_count)
+    )
 
 
 async def _get_icp_handler(args: dict) -> dict:
@@ -465,7 +531,7 @@ async def _create_icp_handler(args: dict) -> dict:
     gate = await _gate("growth_create_icp", WRITE_ACTION)
     if isinstance(gate, dict):
         return gate
-    _ws, _user, ctx = gate
+    ws, _user, ctx = gate
 
     name = (_opt_str(args, "name") or "").strip()
     criteria = (_opt_str(args, "criteria") or "").strip()
@@ -479,6 +545,13 @@ async def _create_icp_handler(args: dict) -> dict:
     from pocketpaw_ee.cloud.growth.dto import CreateIcpRequest
 
     try:
+        brand = await _write_brand(ctx)
+    except Exception as exc:  # noqa: BLE001
+        return _service_error(exc, "check the active brand")
+    if isinstance(brand, dict):
+        return brand
+
+    try:
         # NOTE: no `cadence` is accepted here, deliberately — see the tool
         # description and the module header. The hunt lands `off`.
         icp = await service.create_icp(
@@ -490,6 +563,7 @@ async def _create_icp_handler(args: dict) -> dict:
                 exclusions=(_opt_str(args, "exclusions") or "").strip(),
                 max_per_run=int(args.get("max_per_run") or 10),
                 project_id=_opt_str(args, "project_id"),
+                profile_id=brand,
             ),
         )
     except Exception as exc:  # noqa: BLE001
@@ -554,35 +628,42 @@ async def _linkedin_queue_handler(args: dict) -> dict:
     gate = await _gate("growth_linkedin_queue", READ_ACTION)
     if isinstance(gate, dict):
         return gate
-    _ws, _user, ctx = gate
+    ws, _user, ctx = gate
 
     from pocketpaw_ee.cloud.growth import service
 
+    brand, brand_count = await _brand_scope(ctx)
     try:
-        items = await service.linkedin_queue(ctx, limit=_clamp_limit(args.get("limit")))
+        items = await service.linkedin_queue(
+            ctx, profile_id=brand, limit=_clamp_limit(args.get("limit"))
+        )
     except Exception as exc:  # noqa: BLE001
         return _service_error(exc, "read the LinkedIn queue")
 
     return _success_response(
-        {
-            "queue": [
-                {
-                    "draft": _draft_row(item.draft),
-                    "prospect_name": item.prospect_name,
-                    "prospect_company": item.prospect_company,
-                    "linkedin_url": item.linkedin_url,
-                    "tier": item.tier,
-                    "research_brief": item.research_brief,
-                }
-                for item in items
-            ],
-            "count": len(items),
-            "note": (
-                "LinkedIn sending is MANUAL by design — there is no API "
-                "integration and no tool that sends. A human copies these and "
-                "sends them, then marks them sent."
-            ),
-        }
+        _brand_note(
+            {
+                "queue": [
+                    {
+                        "draft": _draft_row(item.draft),
+                        "prospect_name": item.prospect_name,
+                        "prospect_company": item.prospect_company,
+                        "linkedin_url": item.linkedin_url,
+                        "tier": item.tier,
+                        "research_brief": item.research_brief,
+                    }
+                    for item in items
+                ],
+                "count": len(items),
+                "note": (
+                    "LinkedIn sending is MANUAL by design — there is no API "
+                    "integration and no tool that sends. A human copies these and "
+                    "sends them, then marks them sent."
+                ),
+            },
+            brand,
+            brand_count,
+        )
     )
 
 
@@ -651,14 +732,18 @@ async def _upsert_prospect_handler(args: dict) -> dict:
     except Exception as exc:  # noqa: BLE001
         return _service_error(exc, "look up the prospect")
 
-    if existing is None and (not name or not company):
-        # Only an ENRICHMENT call may omit these — there is nothing stored to
-        # carry forward, and a row named "unknown / unknown" is worse than a
-        # refusal the agent can act on.
-        return _error_response(
-            f"'{probe.domain}' is not in this workspace yet, so "
-            "growth_upsert_prospect needs `name` and `company` to add it."
-        )
+    try:
+        brand = await _write_brand(ctx, getattr(existing, "profile_id", None))
+    except Exception as exc:  # noqa: BLE001
+        return _service_error(exc, "check the active brand")
+    if isinstance(brand, dict):
+        return brand
+    # A domain is unique per workspace, so the row may already be another
+    # brand's. Enriching it from this brand's research would rewrite that
+    # brand's prospect; the upsert would also keep it there (brand is set-once).
+    stored_brand = getattr(existing, "profile_id", None)
+    if brand and stored_brand and stored_brand != brand:
+        return _error_response(_OTHER_BRAND_MESSAGE.format(what=f"'{probe.domain}'"))
 
     def _pick(supplied: Any, field: str, fallback: Any) -> Any:
         """Supplied wins; otherwise carry the stored value forward."""
@@ -668,13 +753,12 @@ async def _upsert_prospect_handler(args: dict) -> dict:
 
     try:
         body = CreateProspectRequest(
-            # No "unknown" placeholder: on a CREATE the refusal above already
-            # demanded both, and on an ENRICH the stored value carries forward
-            # — including a stored "" from a bare-domain import, which must
-            # survive an unrelated enrichment rather than be stamped over.
+            # No placeholder: "" means not known yet. On an ENRICH the stored
+            # value carries forward, including a stored "".
             name=_pick(name, "name", "") or "",
             company=_pick(company, "company", "") or "",
             domain=probe.domain,
+            profile_id=brand,
             source=_pick(_opt_str(args, "source"), "source", "manual"),
             tier=_pick(_opt_str(args, "tier"), "tier", "unqualified"),
             research_brief=_pick(_opt_str(args, "research_brief"), "research_brief", ""),
@@ -714,7 +798,7 @@ async def _create_draft_handler(args: dict) -> dict:
     gate = await _gate("growth_create_draft", WRITE_ACTION)
     if isinstance(gate, dict):
         return gate
-    _ws, _user, ctx = gate
+    ws, _user, ctx = gate
 
     prospect_id = _opt_str(args, "prospect_id")
     if not prospect_id:
@@ -724,7 +808,21 @@ async def _create_draft_handler(args: dict) -> dict:
     from pocketpaw_ee.cloud.growth.dto import CreateDraftRequest
 
     try:
+        prospect = await service.get(ctx, prospect_id)
+    except Exception as exc:  # noqa: BLE001
+        return _service_error(exc, "create the draft")
+    try:
+        brand = await _write_brand(ctx, prospect.profile_id)
+    except Exception as exc:  # noqa: BLE001
+        return _service_error(exc, "check the active brand")
+    if isinstance(brand, dict):
+        return brand
+    if brand and prospect.profile_id and prospect.profile_id != brand:
+        return _error_response(_OTHER_BRAND_MESSAGE.format(what="That prospect"))
+
+    try:
         body = CreateDraftRequest(
+            profile_id=brand,
             channel=_opt_str(args, "channel") or "email",
             subject=_opt_str(args, "subject"),
             body=args.get("body") if isinstance(args.get("body"), str) else "",
@@ -963,8 +1061,10 @@ def _build_tools() -> list[Any] | None:
             "workspace is UPDATED, never duplicated. Fields you leave out keep "
             "their stored values, so you can add just an email or just a "
             "research brief. `emails` REPLACES the stored list when you pass "
-            "it, so include the ones you want to keep. The prospect's lifecycle "
-            "status is managed by the system and cannot be set here."
+            "it, so include the ones you want to keep. A new prospect needs only "
+            "the domain. It is saved under the brand the user has open in Growth. "
+            "The prospect's lifecycle status is managed by the system and cannot "
+            "be set here."
         ),
         {
             "type": "object",
@@ -974,7 +1074,13 @@ def _build_tools() -> list[Any] | None:
                     "minLength": 1,
                     "description": "Company website domain — the dedupe key.",
                 },
-                "name": {"type": "string", "description": "Contact name."},
+                "name": {
+                    "type": "string",
+                    "description": (
+                        "Person's real name, only if verified. Leave empty otherwise; "
+                        "never put a role or a placeholder here."
+                    ),
+                },
                 "company": {"type": "string"},
                 "source": {
                     "type": "string",

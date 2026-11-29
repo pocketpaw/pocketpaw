@@ -304,6 +304,7 @@ def _meta_from_request(req: SurfaceMetaRequest) -> SurfaceMeta:
         workspace_vm=req.workspace_vm,
         pawbar_actions=req.pawbar_actions,
         pawbar_catalog=req.pawbar_catalog,
+        growth_profile_id=req.growth_profile_id,
         timeline=req.timeline,
         vector=req.vector,
         photo=req.photo,

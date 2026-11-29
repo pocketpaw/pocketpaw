@@ -282,5 +282,19 @@
     "find": "        \"blueprint_version\": d.blueprint_version,\n",
     "replace": "",
     "tests": "tests/cloud/growth/test_mcp_server.py::test_draft_row_carries_blueprint_version"
+  },
+  {
+    "label": "an unbound chat write falls back to the oldest brand again",
+    "file": "ee/pocketpaw_ee/agent/mcp_servers/growth.py",
+    "find": "    if count > 1:\n        return _error_response(NO_BRAND_MESSAGE)",
+    "replace": "    if False:\n        return _error_response(NO_BRAND_MESSAGE)",
+    "tests": "tests/cloud/growth/test_mcp_server.py::TestActiveBrand::test_no_brand_bound_refuses_every_new_row"
+  },
+  {
+    "label": "a bound brand is ignored and the write takes the service default",
+    "file": "ee/pocketpaw_ee/agent/mcp_servers/growth.py",
+    "find": "            domain=probe.domain,\n            profile_id=brand,\n",
+    "replace": "            domain=probe.domain,\n",
+    "tests": "tests/cloud/growth/test_mcp_server.py::TestActiveBrand::test_a_prospect_lands_in_the_bound_brand_not_the_oldest"
   }
 ]

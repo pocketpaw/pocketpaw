@@ -9,8 +9,9 @@ frame to the run's stream transport while a heartbeat stamps the run doc.
 The agent runs under ``warm_session_key_for(ctx)``, so members never share a warm
 CLI process. ``_prewarm_session`` connects under that key's turn slot and
 ``_drive_agent_loop`` fills it with this turn's ``TurnBinding`` (identity,
-pocket, Paw Bar run, timeline, craft projections, SSE queue, artifacts) before
-``pool.run``, because in-process MCP tools keep the context they connected in.
+pocket, Paw Bar run, timeline, craft projections, Growth brand, SSE queue,
+artifacts) before ``pool.run``, because in-process MCP tools keep the context
+they connected in.
 
 ``_drive_agent_loop`` resolves the entity-aware ``SurfaceProfile``, BYOK, model
 override, preamble and attachments, calls ``AgentPool.run`` and maps backend
@@ -113,6 +114,7 @@ from pocketpaw_ee.cloud.chat.agent_service import (
     attach_agent_identity,
     attach_sse_event_sink,
     bind_craft,
+    bind_growth_profile,
     bind_pawbar_run,
     bind_timeline,
     bind_turn,
@@ -132,6 +134,7 @@ from pocketpaw_ee.cloud.chat.agent_service import (
     resolve_user_content,
     session_key_for,
     unbind_craft,
+    unbind_growth_profile,
     unbind_pawbar_run,
     unbind_timeline,
     unbind_turn,
@@ -875,6 +878,22 @@ def _timeline_from_ctx(ctx: ScopeContext) -> dict[str, Any] | None:
         return None
     timeline = getattr(sc.meta, "timeline", None)
     return timeline if isinstance(timeline, dict) else None
+
+
+def _growth_profile_from_ctx(ctx: ScopeContext) -> str | None:
+    """The Growth brand the /growth pages have open, or None.
+
+    The page stamps ``surface_meta.growth_profile_id`` on every send. Binding it
+    keeps the growth MCP tools' creates and lists in that brand; the tools check
+    it belongs to the workspace, so a forged id is ignored there, not here.
+    """
+    sc = ctx.surface_context
+    if sc is None:
+        return None
+    profile_id = getattr(sc.meta, "growth_profile_id", None)
+    if not isinstance(profile_id, str):
+        return None
+    return profile_id.strip() or None
 
 
 def _craft_from_ctx(ctx: ScopeContext) -> dict[str, Any] | None:
@@ -2312,6 +2331,8 @@ async def _drive_agent_loop(
     timeline_token = bind_timeline(timeline)
     craft = _craft_from_ctx(ctx)
     craft_token = bind_craft(craft)
+    growth_profile_id = _growth_profile_from_ctx(ctx)
+    growth_token = bind_growth_profile(growth_profile_id)
     # This turn's values for the warm client's in-process MCP tools, which read
     # the session's turn slot rather than the context they were connected in.
     # Bound inside the try (a process-level slot must not outlive a raise).
@@ -2388,6 +2409,7 @@ async def _drive_agent_loop(
                 pawbar_run=pawbar_run,
                 timeline=timeline,
                 craft=craft,
+                growth_profile_id=growth_profile_id,
                 sse_sink=side_channel_queue,
                 artifacts=current_delivered_artifacts(),
             ),
@@ -3169,6 +3191,10 @@ async def _drive_agent_loop(
                 unbind_turn(turn_handle)
             except Exception:
                 pass
+        try:
+            unbind_growth_profile(growth_token)
+        except Exception:
+            pass
         try:
             unbind_craft(craft_token)
         except Exception:

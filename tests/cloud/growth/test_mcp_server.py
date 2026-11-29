@@ -675,17 +675,23 @@ class TestRbac:
 
 class TestValidation:
     @pytest.mark.asyncio
-    async def test_a_new_prospect_needs_a_name_and_a_company(self, mongo_db, admin_w1):
-        """Only an ENRICHMENT call may omit them — there is nothing stored to
-        carry forward on a create, and an "unknown / unknown" row is worse than
-        a refusal the agent can act on."""
+    async def test_a_new_prospect_needs_only_a_domain(self, mongo_db, admin_w1):
+        """A contact name is optional on create: an agent that can't verify a
+        person must leave the name empty rather than invent "Head of
+        Partnerships (name not verified)" to get past a refusal."""
         with _identity("w1", admin_w1):
-            refused = await growth_mcp._upsert_prospect_handler({"domain": "nobody.com"})
-            assert "needs `name` and `company`" in _error_text(refused)
-            listed = _payload(await growth_mcp._list_prospects_handler({}))
-        assert listed["total"] == 0
+            created = _payload(
+                await growth_mcp._upsert_prospect_handler(
+                    {"domain": "nobody.com", "company": "Nobody Inc"}
+                )
+            )
+            bare = _payload(await growth_mcp._upsert_prospect_handler({"domain": "bare.io"}))
+        assert created["created"] is True
+        assert created["prospect"]["name"] == ""
+        assert created["prospect"]["company"] == "Nobody Inc"
+        assert bare["prospect"]["name"] == "" and bare["prospect"]["company"] == ""
 
-        # Once the row exists, a domain-only enrichment is fine.
+        # A domain-only enrichment carries the stored fields forward.
         prospect = await _seed_prospect(admin_w1)
         with _identity("w1", admin_w1):
             enriched = _payload(
@@ -695,6 +701,12 @@ class TestValidation:
             )["prospect"]
         assert enriched["tier"] == "c"
         assert enriched["name"] == "Sam Founder"
+
+    def test_the_name_field_says_never_to_invent_one(self):
+        tools = {t.name: t for t in growth_mcp._build_tools() or []}
+        schema = tools["growth_upsert_prospect"].input_schema
+        desc = schema["properties"]["name"]["description"]
+        assert "only if verified" in desc and "never put a role or a placeholder" in desc
 
     @pytest.mark.asyncio
     async def test_missing_required_ids_explain_themselves(self, mongo_db, admin_w1):
@@ -805,3 +817,257 @@ def test_draft_row_carries_blueprint_version():
     )
     assert growth_mcp._draft_row(d)["blueprint_version"] == 3
     assert growth_mcp._draft_row(d, body=False)["blueprint_version"] == 3
+
+
+# ---------------------------------------------------------------------------
+# The active brand: chat writes land in the brand the user has open
+# ---------------------------------------------------------------------------
+
+
+class _brand_bound:
+    """Bind the per-turn Growth brand the way run_core does from
+    ``surface_meta.growth_profile_id``."""
+
+    def __init__(self, profile_id: str | None) -> None:
+        self._pid = profile_id
+        self._token: Any = None
+
+    def __enter__(self) -> _brand_bound:
+        from pocketpaw_ee.cloud.chat.agent_service import bind_growth_profile
+
+        self._token = bind_growth_profile(self._pid)
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        from pocketpaw_ee.cloud.chat.agent_service import unbind_growth_profile
+
+        unbind_growth_profile(self._token)
+
+
+async def _new_brand(workspace: str, name: str, *, days_old: int = 0) -> str:
+    from datetime import UTC, datetime, timedelta
+
+    from pocketpaw_ee.cloud.models.social_profile import SocialProfile
+
+    doc = SocialProfile(workspace=workspace, company_name=name)
+    doc.createdAt = datetime.now(UTC) - timedelta(days=days_old)
+    await doc.insert()
+    return str(doc.id)
+
+
+async def _stored_brand(domain: str) -> str | None:
+    from pocketpaw_ee.cloud.models.prospect import Prospect
+
+    doc = await Prospect.find_one({"domain": domain})
+    assert doc is not None
+    return doc.profile_id
+
+
+async def _prospect_in(user_id: str, profile_id: str, domain: str) -> str:
+    with _identity("w1", user_id), _brand_bound(profile_id):
+        created = _payload(await growth_mcp._upsert_prospect_handler({"domain": domain}))
+    return created["prospect"]["id"]
+
+
+class TestActiveBrand:
+    @pytest_asyncio.fixture
+    async def brands(self, mongo_db: Any) -> dict[str, str]:
+        # B is the OLDER brand: the old fallback would have picked it.
+        b = await _new_brand("w1", "Paw Sites", days_old=30)
+        a = await _new_brand("w1", "Growth Co")
+        return {"a": a, "b": b}
+
+    @pytest.mark.asyncio
+    async def test_a_prospect_lands_in_the_bound_brand_not_the_oldest(
+        self, mongo_db, admin_w1, brands
+    ):
+        with _identity("w1", admin_w1), _brand_bound(brands["a"]):
+            created = _payload(
+                await growth_mcp._upsert_prospect_handler(
+                    {"domain": "posthog.com", "company": "PostHog"}
+                )
+            )
+        assert created["created"] is True
+        assert await _stored_brand("posthog.com") == brands["a"]
+
+    @pytest.mark.asyncio
+    async def test_a_hunt_and_a_draft_land_in_the_bound_brand(self, mongo_db, admin_w1, brands):
+        from pocketpaw_ee.cloud.models.draft import Draft
+        from pocketpaw_ee.cloud.models.icp import Icp
+
+        with _identity("w1", admin_w1), _brand_bound(brands["a"]):
+            icp = _payload(
+                await growth_mcp._create_icp_handler({"name": "devtools", "criteria": "dev tools"})
+            )["icp"]
+            prospect = _payload(
+                await growth_mcp._upsert_prospect_handler({"domain": "posthog.com"})
+            )["prospect"]
+            draft = _payload(
+                await growth_mcp._create_draft_handler(
+                    {"prospect_id": prospect["id"], "channel": "linkedin", "body": "hi"}
+                )
+            )["draft"]
+        assert (await Icp.get(icp["id"])).profile_id == brands["a"]
+        assert (await Draft.get(draft["id"])).profile_id == brands["a"]
+
+    @pytest.mark.asyncio
+    async def test_no_brand_bound_refuses_every_new_row(self, mongo_db, admin_w1, brands):
+        """A draft is not here: it follows its prospect's brand (see
+        ``TestUnboundFallbacks``)."""
+        from pocketpaw_ee.cloud.models.prospect import Prospect
+
+        with _identity("w1", admin_w1):
+            refusals = [
+                await growth_mcp._upsert_prospect_handler({"domain": "posthog.com"}),
+                await growth_mcp._create_icp_handler({"name": "x", "criteria": "y"}),
+            ]
+        for refused in refusals:
+            assert "No Growth brand is active" in _error_text(refused)
+        assert await Prospect.find_one({"domain": "posthog.com"}) is None
+
+    @pytest.mark.asyncio
+    async def test_a_foreign_workspace_brand_is_ignored(self, mongo_db, admin_w1, brands):
+        foreign = await _new_brand("w2", "Someone Else")
+        with _identity("w1", admin_w1), _brand_bound(foreign):
+            refused = await growth_mcp._upsert_prospect_handler({"domain": "posthog.com"})
+            listed = _payload(await growth_mcp._list_prospects_handler({}))
+        assert "No Growth brand is active" in _error_text(refused)
+        assert "brand_note" in listed  # read as unbound: workspace-wide, and says so
+
+    @pytest.mark.asyncio
+    async def test_a_single_brand_workspace_needs_no_binding(self, mongo_db, admin_w1):
+        """One brand is not ambiguous: a group-chat agent with no surface meta
+        still files there, and a foreign bound id never leaks in."""
+        only = await _new_brand("w1", "Only Brand")
+        foreign = await _new_brand("w2", "Someone Else")
+        with _identity("w1", admin_w1), _brand_bound(foreign):
+            _payload(await growth_mcp._upsert_prospect_handler({"domain": "posthog.com"}))
+        assert await _stored_brand("posthog.com") == only
+
+    @pytest.mark.asyncio
+    async def test_lists_are_scoped_to_the_bound_brand(self, mongo_db, admin_w1, brands):
+        await _prospect_in(admin_w1, brands["a"], "a.io")
+        await _prospect_in(admin_w1, brands["b"], "b.io")
+        with _identity("w1", admin_w1), _brand_bound(brands["a"]):
+            scoped = _payload(await growth_mcp._list_prospects_handler({}))
+            icps = _payload(await growth_mcp._list_icps_handler({}))
+        with _identity("w1", admin_w1):
+            everything = _payload(await growth_mcp._list_prospects_handler({}))
+        assert [p["domain"] for p in scoped["prospects"]] == ["a.io"]
+        assert "brand_note" not in scoped and "brand_note" not in icps
+        assert {p["domain"] for p in everything["prospects"]} == {"a.io", "b.io"}
+        assert "every brand" in everything["brand_note"]
+
+    @pytest.mark.asyncio
+    async def test_another_brands_prospect_is_not_edited_or_drafted(
+        self, mongo_db, admin_w1, brands
+    ):
+        prospect_id = await _prospect_in(admin_w1, brands["b"], "b.io")
+        with _identity("w1", admin_w1), _brand_bound(brands["a"]):
+            enrich = await growth_mcp._upsert_prospect_handler({"domain": "b.io", "tier": "a"})
+            draft = await growth_mcp._create_draft_handler(
+                {"prospect_id": prospect_id, "channel": "linkedin", "body": "hi"}
+            )
+        assert "another Growth brand" in _error_text(enrich)
+        assert "another Growth brand" in _error_text(draft)
+        assert await _stored_brand("b.io") == brands["b"]
+
+    @pytest.mark.asyncio
+    async def test_the_turn_slot_binding_is_what_tools_read(self, mongo_db, admin_w1, brands):
+        """A warm SDK client's tools read the turn slot, not their own context."""
+        from pocketpaw_ee.cloud.chat import agent_service as svc
+
+        handle = svc.bind_turn(
+            "growth-test-key",
+            svc.TurnBinding(workspace_id="w1", user_id=admin_w1, growth_profile_id=brands["a"]),
+        )
+        try:
+            _payload(await growth_mcp._upsert_prospect_handler({"domain": "posthog.com"}))
+        finally:
+            svc.unbind_turn(handle)
+        assert await _stored_brand("posthog.com") == brands["a"]
+
+
+class TestUnboundFallbacks:
+    """No brand bound, but the row already says which brand it is: use that."""
+
+    @pytest_asyncio.fixture
+    async def brands(self, mongo_db: Any) -> dict[str, str]:
+        b = await _new_brand("w1", "Paw Sites", days_old=30)
+        a = await _new_brand("w1", "Growth Co")
+        return {"a": a, "b": b}
+
+    @pytest.mark.asyncio
+    async def test_enriching_an_existing_row_keeps_its_brand(self, mongo_db, admin_w1, brands):
+        await _prospect_in(admin_w1, brands["a"], "a.io")
+        with _identity("w1", admin_w1):
+            enriched = _payload(
+                await growth_mcp._upsert_prospect_handler({"domain": "a.io", "tier": "b"})
+            )
+            refused = await growth_mcp._upsert_prospect_handler({"domain": "new.io"})
+        assert enriched["created"] is False and enriched["prospect"]["tier"] == "b"
+        assert await _stored_brand("a.io") == brands["a"]
+        assert "No Growth brand is active" in _error_text(refused)
+
+    @pytest.mark.asyncio
+    async def test_a_draft_takes_its_prospects_brand(self, mongo_db, admin_w1, brands):
+        from pocketpaw_ee.cloud.models.draft import Draft
+
+        prospect_id = await _prospect_in(admin_w1, brands["a"], "a.io")
+        with _identity("w1", admin_w1):
+            draft = _payload(
+                await growth_mcp._create_draft_handler(
+                    {"prospect_id": prospect_id, "channel": "linkedin", "body": "hi"}
+                )
+            )["draft"]
+        assert (await Draft.get(draft["id"])).profile_id == brands["a"]
+
+    @pytest.mark.asyncio
+    async def test_a_draft_for_an_unbranded_prospect_refuses_in_a_multi_brand_workspace(
+        self, mongo_db, admin_w1, brands
+    ):
+        from pocketpaw_ee.cloud.models.prospect import Prospect
+
+        prospect_id = await _prospect_in(admin_w1, brands["a"], "legacy.io")
+        await Prospect.get_pymongo_collection().update_many(
+            {"domain": "legacy.io"}, {"$set": {"profile_id": None}}
+        )
+        with _identity("w1", admin_w1):
+            refused = await growth_mcp._create_draft_handler(
+                {"prospect_id": prospect_id, "channel": "linkedin", "body": "hi"}
+            )
+        assert "No Growth brand is active" in _error_text(refused)
+
+    @pytest.mark.asyncio
+    async def test_a_bad_prospect_id_still_says_not_found(self, mongo_db, admin_w1, brands):
+        with _identity("w1", admin_w1), _brand_bound(brands["a"]):
+            missing = await growth_mcp._create_draft_handler(
+                {"prospect_id": "000000000000000000000000", "channel": "linkedin", "body": "x"}
+            )
+        text = _error_text(missing)
+        assert "could not create the draft" in text and "not found" in text.lower()
+
+    @pytest.mark.asyncio
+    async def test_an_archived_bound_brand_reads_as_unbound(self, mongo_db, admin_w1, brands):
+        from datetime import UTC, datetime
+
+        from beanie import PydanticObjectId
+        from pocketpaw_ee.cloud.models.social_profile import SocialProfile
+
+        archived = await _new_brand("w1", "Old Brand")
+        await SocialProfile.get_pymongo_collection().update_one(
+            {"_id": PydanticObjectId(archived)}, {"$set": {"archived_at": datetime.now(UTC)}}
+        )
+        with _identity("w1", admin_w1), _brand_bound(archived):
+            refused = await growth_mcp._upsert_prospect_handler({"domain": "new.io"})
+            listed = _payload(await growth_mcp._list_prospects_handler({}))
+        assert "No Growth brand is active" in _error_text(refused)
+        assert "brand_note" in listed
+
+    @pytest.mark.asyncio
+    async def test_a_single_brand_workspace_gets_no_brand_note(self, mongo_db, admin_w1):
+        await _new_brand("w1", "Only Brand")
+        with _identity("w1", admin_w1):
+            listed = _payload(await growth_mcp._list_prospects_handler({}))
+            icps = _payload(await growth_mcp._list_icps_handler({}))
+        assert "brand_note" not in listed and "brand_note" not in icps
