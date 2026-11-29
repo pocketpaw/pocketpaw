@@ -22,6 +22,7 @@ from pocketpaw_ee.cloud.growth.discovery import (
     DiscoveredCompany,
     ResearchRequest,
     ResearchResult,
+    discovery_sweep,
     resolve_research_fn,
     run_discovery,
     set_production_research_fn,
@@ -674,3 +675,76 @@ class TestPreview:
         resp = await w2.post(f"{ICPS_URL}/{icp['id']}/preview")
 
         assert resp.status_code == 404, resp.text
+
+
+# ---------------------------------------------------------------------------
+# The per-ICP run claim: the cron sweep and a preview never research one ICP at once
+# ---------------------------------------------------------------------------
+
+
+class TestRunClaim:
+    @pytest.mark.asyncio
+    async def test_a_preview_while_the_sweep_runs_the_icp_is_a_409(self, w1, wired):
+        icp = await _create_icp(w1, cadence="daily")
+        seen: dict[str, Any] = {}
+
+        class PreviewsMidSweep(FakeResearch):
+            async def __call__(self, request):
+                if not seen:
+                    seen["resp"] = await w1.post(f"{ICPS_URL}/{icp['id']}/preview")
+                return await super().__call__(request)
+
+        fake = wired(PreviewsMidSweep(_company("acme-dental.com")))
+        counters = await discovery_sweep({})
+        assert counters["ran"] == 1, counters
+        assert seen["resp"].status_code == 409, seen["resp"].text
+        assert seen["resp"].json()["error"]["code"] == "icp.run_in_progress"
+        assert len(fake.calls) == 1
+        # Released after the sweep: a preview now runs.
+        assert (await w1.post(f"{ICPS_URL}/{icp['id']}/preview")).status_code == 200
+
+    @pytest.mark.asyncio
+    async def test_the_sweep_skips_an_icp_a_preview_is_running(self, w1, wired):
+        icp = await _create_icp(w1, cadence="daily")
+        seen: dict[str, Any] = {}
+
+        class SweepsMidPreview(FakeResearch):
+            async def __call__(self, request):
+                if not seen:
+                    seen["counters"] = await discovery_sweep({})
+                return await super().__call__(request)
+
+        fake = wired(SweepsMidPreview(_company("acme-dental.com")))
+        assert (await w1.post(f"{ICPS_URL}/{icp['id']}/preview")).status_code == 200
+        assert seen["counters"]["skipped"] == 1 and seen["counters"]["ran"] == 0
+        assert len(fake.calls) == 1
+        assert await _prospects(w1) == []
+
+    @pytest.mark.asyncio
+    async def test_the_claim_is_released_after_a_failed_preview(self, w1, wired):
+        icp = await _create_icp(w1, cadence="daily")
+        wired(ExplodingResearch())
+        await w1.post(f"{ICPS_URL}/{icp['id']}/preview")
+        wired(FakeResearch(_company("acme-dental.com")))
+        assert (await discovery_sweep({}))["ran"] == 1
+
+    @pytest.mark.asyncio
+    async def test_a_late_release_never_clears_a_newer_claim(self, w1):
+        from datetime import UTC, datetime, timedelta
+
+        from beanie import PydanticObjectId
+        from pocketpaw_ee.cloud.growth import service as growth_service
+        from pocketpaw_ee.cloud.models.icp import Icp as IcpDoc
+
+        icp = await _create_icp(w1)
+        rows = IcpDoc.get_pymongo_collection()
+        oid = PydanticObjectId(icp["id"])
+        # Run A claimed long ago and its claim has gone stale.
+        now = datetime.now(UTC).replace(tzinfo=None)
+        stamp_a = now.replace(microsecond=now.microsecond // 1000 * 1000) - timedelta(minutes=30)
+        await rows.update_one({"_id": oid}, {"$set": {"run_started_at": stamp_a}})
+        stamp_b = await growth_service.claim_icp_run("w1", icp["id"])
+        assert stamp_b is not None
+        await growth_service.release_icp_run("w1", icp["id"], stamp_a)
+        assert (await rows.find_one({"_id": oid}))["run_started_at"] == stamp_b
+        assert await growth_service.claim_icp_run("w1", icp["id"]) is None

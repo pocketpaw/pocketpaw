@@ -1287,3 +1287,23 @@ class PartnerProfileUpdated(Event):
 @dataclass
 class PartnerApplied(Event):
     EVENT_TYPE: ClassVar[str] = "partner.applied"
+
+
+# Growth (prospects and the Brand Blueprint). Emitted when a long run finishes so
+# a second surface on the same brand (the chat agent and the Growth pages) re-reads
+# instead of waiting on a poll. Workspace-scoped fan-out.
+#
+# Payload (carried under ``Event.data``):
+#   growth.prospect.updated   workspace_id, prospect_id, profile_id (brand or
+#                             null), reason (research_started | researched |
+#                             research_failed | drafted), research_running.
+#   growth.blueprint.updated  workspace_id, profile_id, reason (seeded |
+#                             regenerated).
+@dataclass
+class GrowthProspectUpdated(Event):
+    EVENT_TYPE: ClassVar[str] = "growth.prospect.updated"
+
+
+@dataclass
+class GrowthBlueprintUpdated(Event):
+    EVENT_TYPE: ClassVar[str] = "growth.blueprint.updated"

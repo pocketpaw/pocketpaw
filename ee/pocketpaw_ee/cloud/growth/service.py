@@ -35,15 +35,25 @@
 # MessageLog is the delivery audit and WhatsApp compliance record, one row per
 # ATTEMPT (``record_message_log``, ``record_delivery_attempt`` /
 # ``finish_delivery_attempt``). The WhatsApp hourly cap counts only rows that
-# reached a real provider — never ``blocked`` rows, never mock ones. Writes carry
-# ``# no-event:`` markers: growth has no realtime subscriber yet.
+# reached a real provider — never ``blocked`` rows, never mock ones.
+#
+# Collision guards (chat and the UI on one brand at once): research and drafting
+# take an atomic per-prospect claim (``research_started_at`` /
+# ``drafting_started_at``, 409 ``prospect.research_in_progress`` /
+# ``prospect.drafting_in_progress``), and the ICP preview and discovery sweep
+# share a per-ICP ``run_started_at`` claim (409 ``icp.run_in_progress``). Claims
+# live on the raw row, off the models, and go stale after ``RUN_CLAIM_TTL``;
+# every claimed agent run is cut off at ``RUN_TIMEOUT`` (below the TTL).
+# Research and drafting emit ``growth.prospect.updated`` (failures too); others carry
+# ``# no-event:`` markers (their views poll).
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -190,7 +200,9 @@ def _draft_to_response(d: Draft) -> DraftResponse:
     )
 
 
-def _to_response(p: Prospect) -> ProspectResponse:
+def _to_response(p: Prospect, *, research_running: bool = False) -> ProspectResponse:
+    """``research_running`` is a fresh research claim on the row. Only the read
+    routes (``get``, ``list_prospects``) look it up; every other caller says False."""
     return ProspectResponse(
         id=p.id,
         workspace_id=p.workspace_id,
@@ -211,6 +223,7 @@ def _to_response(p: Prospect) -> ProspectResponse:
         source_urls=list(p.source_urls),
         research=ProspectResearch.model_validate(p.research) if p.research is not None else None,
         researched_at=iso_utc(p.researched_at),
+        research_running=research_running,
         created_at=iso_utc(p.created_at),
         updated_at=iso_utc(p.updated_at),
     )
@@ -359,7 +372,7 @@ async def create(ctx: RequestContext, body: CreateProspectRequest) -> ProspectRe
 async def get(ctx: RequestContext, prospect_id: str) -> ProspectResponse:
     workspace_id = _require_workspace(ctx)
     doc = await _fetch_in_workspace(workspace_id, prospect_id)
-    return _to_response(_to_domain(doc))
+    return _to_response(_to_domain(doc), research_running=bool(await _researching([doc.id])))
 
 
 # ---------------------------------------------------------------------------
@@ -651,8 +664,11 @@ async def list_prospects(
         else None
     )
     total = await _ProspectDoc.find(filters).count()
+    running = await _researching([doc.id for doc in page])
     return ProspectPageResponse(
-        items=[_to_response(_to_domain(doc)) for doc in page],
+        items=[
+            _to_response(_to_domain(doc), research_running=str(doc.id) in running) for doc in page
+        ],
         next_cursor=next_cursor,
         total=total,
     )
@@ -1186,7 +1202,17 @@ async def preview_icp(ctx: RequestContext, icp_id: str) -> IcpPreviewResponse:
         )
 
     previewed = _icp_research_inputs(await _fetch_icp_in_workspace(workspace_id, icp_id))
-    preview = await growth_discovery.preview_discovery(workspace_id, icp_id, research_fn)
+    stamp = await claim_icp_run(workspace_id, icp_id)
+    if stamp is None:
+        raise ConflictError(
+            "icp.run_in_progress", "This hunt is already running, try again shortly"
+        )
+    try:
+        preview = await growth_discovery.preview_discovery(
+            workspace_id, icp_id, bounded_research_fn(research_fn)
+        )
+    finally:
+        await release_icp_run(workspace_id, icp_id, stamp)
     response = IcpPreviewResponse(
         icp_id=preview.icp_id,
         items=[
@@ -1262,6 +1288,114 @@ async def delete_icp(ctx: RequestContext, icp_id: str) -> None:
 _SOURCE_URL_CAP = 50
 _ALL_DRAFT_CHANNELS = ("email", "linkedin", "whatsapp")
 _LIVE_DRAFT_STATUSES = ("draft", "proposed", "approved", "sent")
+
+# ---------------------------------------------------------------------------
+# Run claims: one research / drafting run per prospect, one discovery run per ICP
+# ---------------------------------------------------------------------------
+#
+# A claim is a timestamp field set by ONE conditional update (unset, or older
+# than ``RUN_CLAIM_TTL``), so of two concurrent callers exactly one wins. The
+# fields live on the raw Mongo row, deliberately NOT on the Beanie models:
+# ``Document.save`` ``$set``s every model field and ``$unset``s the None ones, so
+# a model field would let any unrelated save (an edit, a status nudge) drop a
+# live claim or put back a released one. A run that dies without releasing
+# leaves a claim that goes stale after the TTL and is then reclaimable.
+# Stamps are naive UTC at millisecond precision (what BSON stores), so a release
+# matches its own stamp exactly and never clears a newer claim.
+
+RUN_CLAIM_TTL = timedelta(minutes=10)
+# Every claimed agent run is cut off below the TTL, so a claim never goes stale
+# (and gets reclaimed) under a run that is still going.
+RUN_TIMEOUT = RUN_CLAIM_TTL - timedelta(minutes=1)
+
+
+async def _bounded(awaitable: Any) -> Any:
+    """Await a claimed agent run; ``TimeoutError`` past ``RUN_TIMEOUT``."""
+    return await asyncio.wait_for(awaitable, RUN_TIMEOUT.total_seconds())
+
+
+def bounded_research_fn(fn: Any) -> Any:
+    """``fn`` cut off at ``RUN_TIMEOUT``: the discovery preview and sweep pass this,
+    so a timeout is an ordinary research failure there (an ``error`` result)."""
+
+    async def run(request: Any) -> Any:
+        return await _bounded(fn(request))
+
+    return run
+
+
+def _claim_stamp() -> datetime:
+    now = datetime.now(UTC).replace(tzinfo=None)
+    return now.replace(microsecond=now.microsecond // 1000 * 1000)
+
+
+async def _claim(collection: Any, match: dict[str, Any], field: str) -> datetime | None:
+    """Set ``field`` on the row ``match`` names unless a fresh claim holds it.
+    Returns the stamp (the release token), or None when someone else holds it."""
+    stamp = _claim_stamp()
+    result = await collection.update_one(
+        {**match, "$or": [{field: None}, {field: {"$lt": stamp - RUN_CLAIM_TTL}}]},
+        {"$set": {field: stamp}},
+    )
+    return stamp if result.modified_count else None
+
+
+async def _release(collection: Any, match: dict[str, Any], field: str, stamp: datetime) -> None:
+    """Clear our own claim. Best-effort: a stuck claim expires after the TTL."""
+    try:
+        await collection.update_one({**match, field: stamp}, {"$unset": {field: ""}})
+    except Exception:  # noqa: BLE001
+        logger.warning("growth: could not release %s claim on %s", field, match, exc_info=True)
+
+
+async def _claim_prospect(doc: _ProspectDoc, field: str, code: str, message: str) -> datetime:
+    stamp = await _claim(
+        _ProspectDoc.get_pymongo_collection(), {"_id": doc.id, "workspace": doc.workspace}, field
+    )
+    if stamp is None:
+        raise ConflictError(code, message)
+    return stamp
+
+
+async def _release_prospect(doc: _ProspectDoc, field: str, stamp: datetime) -> None:
+    await _release(
+        _ProspectDoc.get_pymongo_collection(),
+        {"_id": doc.id, "workspace": doc.workspace},
+        field,
+        stamp,
+    )
+
+
+async def _researching(ids: list[Any]) -> set[str]:
+    """The ids among ``ids`` (ObjectIds) that a fresh research claim holds now."""
+    if not ids:
+        return set()
+    cursor = _ProspectDoc.get_pymongo_collection().find(
+        {"_id": {"$in": ids}, "research_started_at": {"$gte": _claim_stamp() - RUN_CLAIM_TTL}},
+        {"_id": 1},
+    )
+    return {str(row["_id"]) for row in await cursor.to_list(None)}
+
+
+async def _emit_prospect(doc: _ProspectDoc, reason: str, *, research_running: bool = False) -> None:
+    """``growth.prospect.updated`` to the workspace. Never breaks the write before it."""
+    try:
+        from pocketpaw_ee.cloud._core.realtime.emit import emit
+        from pocketpaw_ee.cloud._core.realtime.events import GrowthProspectUpdated
+
+        await emit(
+            GrowthProspectUpdated(
+                data={
+                    "workspace_id": doc.workspace,
+                    "prospect_id": str(doc.id),
+                    "profile_id": getattr(doc, "profile_id", None),
+                    "reason": reason,
+                    "research_running": research_running,
+                }
+            )
+        )
+    except Exception:  # noqa: BLE001 — bus publish must never break a growth write
+        logger.debug("growth: prospect event emit failed (non-fatal)", exc_info=True)
 
 
 async def approved_blueprint(workspace_id: str, profile_id: str | None) -> GrowthBlueprint | None:
@@ -1462,28 +1596,45 @@ async def research_prospect(ctx: RequestContext, prospect_id: str) -> ProspectRe
         )
 
     doc = await _fetch_in_workspace(workspace_id, prospect_id)
-    icp, target_source = await _research_target(workspace_id, doc)
+    claimed = doc
+    stamp = await _claim_prospect(
+        doc,
+        "research_started_at",
+        "prospect.research_in_progress",
+        "This prospect is already being researched",
+    )
+    reason = "research_failed"
     try:
-        outcome = await research_fn(_to_domain(doc), icp)
-    except CloudError:
-        raise
-    except growth_researcher.ResearchUnavailable as exc:
-        raise CloudError(502, "prospect.research_failed", f"Research failed: {exc}") from exc
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("growth: research run failed for prospect=%s", prospect_id, exc_info=True)
-        raise CloudError(502, "prospect.research_failed", "The research run failed") from exc
+        await _emit_prospect(doc, "research_started", research_running=True)
+        icp, target_source = await _research_target(workspace_id, doc)
+        try:
+            outcome = await _bounded(research_fn(_to_domain(doc), icp))
+        except CloudError:
+            raise
+        except growth_researcher.ResearchUnavailable as exc:
+            raise CloudError(502, "prospect.research_failed", f"Research failed: {exc}") from exc
+        except TimeoutError as exc:
+            raise CloudError(502, "prospect.research_failed", "The research run timed out") from exc
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "growth: research run failed for prospect=%s", prospect_id, exc_info=True
+            )
+            raise CloudError(502, "prospect.research_failed", "The research run failed") from exc
 
-    if outcome.company is None:
-        raise CloudError(
-            502,
-            "prospect.research_failed",
-            "The researcher returned nothing usable for this prospect",
-        )
+        if outcome.company is None:
+            raise CloudError(
+                502,
+                "prospect.research_failed",
+                "The researcher returned nothing usable for this prospect",
+            )
 
-    doc = await _fetch_in_workspace(workspace_id, prospect_id)
-    _apply_research(doc, outcome.company, datetime.now(UTC), target_source)
-    await doc.save()  # bumps updatedAt
-    # no-event: growth has no realtime subscriber in v1; the prospect view polls.
+        doc = await _fetch_in_workspace(workspace_id, prospect_id)
+        _apply_research(doc, outcome.company, datetime.now(UTC), target_source)
+        await doc.save()  # bumps updatedAt; the claim is not a model field, so it survives
+        reason = "researched"
+    finally:
+        await _release_prospect(claimed, "research_started_at", stamp)
+        await _emit_prospect(claimed, reason)
     return _to_response(_to_domain(doc))
 
 
@@ -1553,7 +1704,6 @@ async def draft_prospect(
     and the prospect moves to ``drafted`` exactly as a hand-typed draft would.
     """
     from pocketpaw_ee.cloud.growth import writer as growth_writer
-    from pocketpaw_ee.cloud.growth.researcher import ResearchUnavailable
 
     body = DraftProspectRequest.model_validate(body)
     workspace_id = _require_workspace(ctx)
@@ -1593,6 +1743,49 @@ async def draft_prospect(
             )
         raise CloudError(422, "prospect.no_channel", message)
 
+    stamp = await _claim_prospect(
+        doc,
+        "drafting_started_at",
+        "prospect.drafting_in_progress",
+        "First-touch drafts are already being written for this prospect",
+    )
+    reason = "draft_failed"
+    try:
+        # Re-checked under the claim: a run that finished between the read
+        # above and the claim has already drafted these channels.
+        drafted = await _first_touch_channels(workspace_id, str(doc.id))
+        for channel in [c for c in eligible if c in drafted]:
+            eligible.remove(channel)
+            skipped.append(DraftSkipped(channel=channel, reason="already drafted"))
+        if not eligible:
+            raise CloudError(
+                422,
+                "prospect.no_channel",
+                "Every requested channel already has a first-touch draft",
+            )
+        response = await _write_first_touches(
+            ctx, workspace_id, doc, body, writer_fn, eligible, skipped
+        )
+        reason = "drafted"
+    finally:
+        await _release_prospect(doc, "drafting_started_at", stamp)
+        await _emit_prospect(doc, reason)
+    return response
+
+
+async def _write_first_touches(
+    ctx: RequestContext,
+    workspace_id: str,
+    doc: _ProspectDoc,
+    body: DraftProspectRequest,
+    writer_fn: Any,
+    eligible: list[str],
+    skipped: list[DraftSkipped],
+) -> DraftProspectResponse:
+    """The writer run and the draft inserts of ``draft_prospect``, under its claim."""
+    from pocketpaw_ee.cloud.growth.researcher import ResearchUnavailable
+
+    prospect_id = str(doc.id)
     icp = await _icp_for(workspace_id, doc)
     # The brand, resolved once: it is stored on each draft row, and its approved
     # Blueprint (read once) is the writer's context and each draft's stamp.
@@ -1603,11 +1796,15 @@ async def draft_prospect(
     if sign_off:
         extra["sign_off"] = sign_off
     try:
-        written = await writer_fn(_to_domain(doc), icp, list(eligible), body.instructions, **extra)
+        written = await _bounded(
+            writer_fn(_to_domain(doc), icp, list(eligible), body.instructions, **extra)
+        )
     except CloudError:
         raise
     except ResearchUnavailable as exc:
         raise CloudError(502, "prospect.draft_failed", f"Drafting failed: {exc}") from exc
+    except TimeoutError as exc:
+        raise CloudError(502, "prospect.draft_failed", "The writer run timed out") from exc
     except Exception as exc:  # noqa: BLE001
         logger.warning("growth: writer run failed for prospect=%s", prospect_id, exc_info=True)
         raise CloudError(502, "prospect.draft_failed", "The writer run failed") from exc
@@ -2636,6 +2833,29 @@ async def list_due_icps(cadences: list[str], *, limit: int = 500) -> list[IcpRes
         .to_list()
     )
     return [_icp_to_response(_icp_to_domain(doc)) for doc in docs]
+
+
+async def claim_icp_run(workspace_id: str, icp_id: str) -> datetime | None:
+    """Claim one ICP for a research run (the cron sweep or a preview): the
+    release token, or None while another run holds a fresh claim. Stored as
+    ``run_started_at`` on the raw row (see "Run claims" above)."""
+    try:
+        oid = PydanticObjectId(icp_id)
+    except Exception:  # noqa: BLE001 — malformed id == nothing to claim
+        return None
+    return await _claim(
+        _IcpDoc.get_pymongo_collection(), {"_id": oid, "workspace": workspace_id}, "run_started_at"
+    )
+
+
+async def release_icp_run(workspace_id: str, icp_id: str, stamp: datetime) -> None:
+    """Release a claim from ``claim_icp_run``. Best-effort; idempotent."""
+    await _release(
+        _IcpDoc.get_pymongo_collection(),
+        {"_id": PydanticObjectId(icp_id), "workspace": workspace_id},
+        "run_started_at",
+        stamp,
+    )
 
 
 async def mark_icp_run(workspace_id: str, icp_id: str, when: datetime) -> None:

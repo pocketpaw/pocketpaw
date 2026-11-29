@@ -436,6 +436,34 @@ async def test_regenerate_writes_a_new_draft_and_never_touches_the_approved(w1):
     assert draft["roadmap"] == base["roadmap"]
 
 
+async def test_an_owner_edit_during_regenerate_is_409_and_the_edit_survives(w1):
+    pid = await _profile()
+    await _seed(w1, pid)
+
+    class EditsMidRun:
+        async def __call__(self, request):
+            await _save(w1, pid, {"identity": {"summary": "Typed while it ran"}})
+            return AnalysisOutcome(analysis=SocialAnalysis(summary="New"))
+
+    set_production_analyze_fn(EditsMidRun())
+    resp = await w1.post(f"{BP}/regenerate", params={"profile_id": pid})
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["error"]["code"] == "social.blueprint_stale"
+    draft = (await w1.get(BP, params={"profile_id": pid})).json()["draft"]
+    assert draft["identity"]["summary"] == "Typed while it ran"
+    assert await _statuses(pid, "brand") == {1: "draft"}
+
+
+async def test_seed_and_regenerate_are_announced(w1, recording_bus):
+    pid = await _profile()
+    await _seed(w1, pid)
+    set_production_analyze_fn(_FakeAnalyzer(AnalysisOutcome(analysis=SocialAnalysis(summary="N"))))
+    assert (await w1.post(f"{BP}/regenerate", params={"profile_id": pid})).status_code == 200
+    events = [e for e in recording_bus.events if e.type == "growth.blueprint.updated"]
+    assert [e.data["reason"] for e in events] == ["seeded", "regenerated"]
+    assert all(e.data == {**e.data, "workspace_id": "w1", "profile_id": pid} for e in events)
+
+
 async def test_regenerate_needs_an_analyser_and_a_blueprint(w1):
     pid = await _profile()
     resp = await w1.post(f"{BP}/regenerate", params={"profile_id": pid})

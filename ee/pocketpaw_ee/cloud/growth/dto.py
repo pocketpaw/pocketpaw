@@ -402,6 +402,8 @@ class ProspectResponse(BaseModel):
     source_urls: list[str] = Field(default_factory=list)
     research: ProspectResearch | None = None
     researched_at: str | None = None
+    # A research run holds this prospect right now (chat or UI); a second run is a 409.
+    research_running: bool = False
     created_at: str | None
     updated_at: str | None
 
