@@ -22,7 +22,8 @@
 # prospect's; anything else gets the workspace's oldest brand, created on first
 # use. Legacy rows may still hold null (the backfill script fixes them). Every
 # list / queue read takes an optional ``profile_id`` filter (``_with_profile``);
-# absent or blank means every row.
+# absent or blank means every row. The prospect list and facets also take
+# ``unbranded`` for the rows with no brand at all.
 # ``draft_prospect`` hands the writer the brand's approved Blueprint and stamps
 # its version on each draft (``blueprint_version``, server-set, never sent in).
 # ``propose_send`` / ``propose_send_batch`` file one gated Instinct proposal
@@ -389,9 +390,15 @@ def _prospect_filters(
     source: str | None = None,
     project_id: str | None = None,
     profile_id: str | None = None,
+    unbranded: bool = False,
     q: str | None = None,
 ) -> dict[str, Any]:
     """Build the tenant-scoped Mongo filter shared by list / facets / count.
+
+    ``unbranded`` keeps only the legacy rows with no brand (``profile_id``
+    null or missing) and wins over ``profile_id``. A blank ``profile_id``
+    still means every brand, so the explicit flag is the only way to ask for
+    the unbranded bucket.
 
     ``project_id`` scopes to one client's pipeline. It is three-valued like
     ``tasks``: ``None`` is "every project" (the default — a workspace not using
@@ -419,7 +426,12 @@ def _prospect_filters(
         filters["source"] = source
     if project_id is not None:
         filters["project_id"] = project_id or None
-    _with_profile(filters, profile_id)
+    if unbranded:
+        # Mongo's ``{field: None}`` matches both an explicit null and a
+        # missing key, which is how pre-brand rows really sit.
+        filters["profile_id"] = None
+    else:
+        _with_profile(filters, profile_id)
     if q is not None and q.strip():
         pattern = _escape_regex(q)
         filters["$or"] = [
@@ -573,6 +585,7 @@ async def list_prospects(
     source: str | None = None,
     project_id: str | None = None,
     profile_id: str | None = None,
+    unbranded: bool = False,
     q: str | None = None,
     sort: str = "newest",
     cursor: str | None = None,
@@ -600,6 +613,7 @@ async def list_prospects(
         source=source,
         project_id=project_id,
         profile_id=profile_id,
+        unbranded=unbranded,
         q=q,
     )
 
@@ -659,6 +673,7 @@ async def prospect_facets(
     source: str | None = None,
     project_id: str | None = None,
     profile_id: str | None = None,
+    unbranded: bool = False,
     q: str | None = None,
 ) -> ProspectFacetsResponse:
     """Counts per tier / status / source for the filter chips.
@@ -682,7 +697,9 @@ async def prospect_facets(
     # own: it is not a chip the user toggles inside the list, it is which
     # client's list they are looking at. Counts for the other three must be
     # scoped to that client or the chips describe a pipeline nobody is viewing.
-    outer = _prospect_filters(workspace_id, project_id=project_id, profile_id=profile_id, q=q)
+    outer = _prospect_filters(
+        workspace_id, project_id=project_id, profile_id=profile_id, unbranded=unbranded, q=q
+    )
 
     branches: dict[str, list[dict[str, Any]]] = {}
     for block, (field, _order) in _PROSPECT_FACETS.items():
