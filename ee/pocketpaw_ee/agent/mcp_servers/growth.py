@@ -1,9 +1,11 @@
 # ee/pocketpaw_ee/agent/mcp_servers/growth.py — the agent-facing /growth surface.
 #
 # In-process MCP server (``pocketpaw_growth``) letting the chat agent on the
-# /growth rail work a prospect end to end: read the list, read one prospect with
-# its drafts, add a prospect it just researched, write and revise the copy, and
-# FILE the send for human approval. It stops there.
+# /growth rail set up a brand (create, analyze the site, seed and edit Blueprint
+# drafts), run hunts (define, preview, file the preview), work prospects
+# (research, draft, revise) and FILE the send for human approval, plus a
+# read-only ``growth_audit``. It stops there. The procedure the agent follows
+# lives in the bundled ``growth-analyze`` skill.
 #
 # THE LINE THAT MATTERS — the agent's reach ends at ``proposed``:
 #   * NO tool sends. Not one. The dispatch worker sends, and only after a human
@@ -31,23 +33,20 @@
 # (``ee.cloud.chat.agent_service``), exactly as belt.py / ship.py do. No tool
 # accepts a ``workspace_id`` argument — the model cannot name a tenant.
 #
-# RBAC: the same per-action tiers the HTTP routes carry — ``growth.read`` on the
-# reads, ``growth.write`` on the authoring writes, ``growth.manage`` (ADMIN) on
-# the propose verbs. The propose tier is not decoration: ``growth.executor``
-# re-checks ``growth.manage`` against the proposer's CURRENT role at approve
-# time, so a proposal filed under a lower tier could never be approved — it
-# would just clog the Tray. A denial comes back as a structured envelope
-# (``ok:false, denied:true``), never a raised exception (mirrors
-# workspace_admin.py).
+# RBAC: the HTTP routes' tiers. ``growth.read`` on reads, ``growth.write`` on
+# authoring, ``growth.manage`` (ADMIN) on Blueprint writes and the propose verbs
+# (the executor re-checks it at approve time, so a lower-tier proposal could only
+# clog the Tray). A denial is an ``ok:false, denied:true`` envelope, not a raise.
 #
 # Brand: every create and list runs under the ACTIVE brand, which run_core binds
 # per turn from ``surface_meta.growth_profile_id`` (``_brand_scope``; a foreign
 # or archived id is ignored). Unbound, a write takes the row's own brand; a new
-# row in a workspace with several brands refuses rather than guess. A prospect
-# needs only its domain: a name is stored only when verified, never a placeholder.
-#
-# Output shaping: the list tools return COMPACT rows plus the filter-scoped
-# ``total``; full bodies appear only where the agent needs them to act.
+# row in a workspace with several brands refuses rather than guess. Brand-level
+# tools (analyze, Blueprint, audit) need the bound or only brand. A created brand
+# is never bound; the user switches Growth to it. Blueprint saves carry the
+# unit's base version/rev (stale is 409) and nothing approves a unit. A 409 from
+# a claimed run comes back as "already running in the app, wait".
+# Output: list tools return COMPACT rows plus the filter-scoped ``total``.
 
 from __future__ import annotations
 
@@ -80,6 +79,19 @@ GROWTH_TOOL_NAMES: tuple[str, ...] = (
     "growth_get_icp",
     "growth_create_icp",
     "growth_preview_icp",
+    # Analyze a project and audit a brand (the growth-analyze skill's tools).
+    # Blueprint saves are drafts; there is no approve tool, on purpose.
+    "growth_list_brands",
+    "growth_create_brand",
+    "growth_analyze_website",
+    "growth_get_blueprint",
+    "growth_seed_blueprint",
+    "growth_save_blueprint_unit",
+    "growth_update_icp",
+    "growth_file_icp_preview",
+    "growth_research_prospect",
+    "growth_draft_prospect",
+    "growth_audit",
 )
 
 GROWTH_TOOL_IDS: tuple[str, ...] = tuple(f"mcp__{SERVER_NAME}__{n}" for n in GROWTH_TOOL_NAMES)
@@ -956,6 +968,592 @@ async def _propose_send_batch_handler(args: dict) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Analyze a project, audit a brand (the growth-analyze playbook's tools)
+# ---------------------------------------------------------------------------
+
+# Appended to a 409 from a claimed run (research, drafting, a hunt run). The UI
+# and the chat share the claim, so a 409 means the other surface is mid-run.
+_RUNNING_HINT = (
+    "It is already running in the app. Wait for it to finish, tell the user, "
+    "then read the result instead of starting it again."
+)
+_STALE_HINT = (
+    "Someone changed this unit in the app since you read it. Re-read it with "
+    "growth_get_blueprint, re-apply your change on the new base_version and "
+    "base_rev, and tell the user."
+)
+_NO_BRANDS_MESSAGE = "This workspace has no Growth brand yet. Create one with growth_create_brand."
+_APPROVAL_NOTE = (
+    "Saved as a draft. Approving the Blueprint is the user's call, on the "
+    "Blueprint page; there is no tool that approves."
+)
+# How many drafts the audit counts before it says it stopped.
+_AUDIT_DRAFT_SCAN = 1000
+
+
+def _failure(exc: Exception, what: str, hint: str) -> dict[str, Any]:
+    """A 409 reads as "someone else is on it" plus what to do; the rest as usual."""
+    if getattr(exc, "status_code", None) == 409:
+        logger.info("growth mcp: %s hit a conflict: %s", what, exc)
+        return _error_response(f"could not {what}: {exc}. {hint}")
+    return _service_error(exc, what)
+
+
+async def _profile_brand(ctx: Any) -> str | dict[str, Any]:
+    """The one brand a brand-level tool (analyze, Blueprint, audit) works on.
+
+    The bound brand when it is live here, else the workspace's only brand. With
+    none, or several and none bound, an error envelope: the services would pick
+    the most recently edited brand, which is a guess."""
+    from pocketpaw_ee.cloud.chat.agent_service import current_growth_profile_id
+    from pocketpaw_ee.cloud.growth.social import service as social_service
+
+    ids = [p.id for p in (await social_service.list_profiles(ctx)).items]
+    bound = current_growth_profile_id()
+    if bound and bound in ids:
+        return bound
+    if len(ids) == 1:
+        return ids[0]
+    return _error_response(_NO_BRANDS_MESSAGE if not ids else NO_BRAND_MESSAGE)
+
+
+async def _row_in_brand(ctx: Any, row_brand: str | None, what: str) -> str | None | dict[str, Any]:
+    """``_write_brand`` for an existing row, refusing a row of another brand."""
+    brand = await _write_brand(ctx, row_brand)
+    if isinstance(brand, dict):
+        return brand
+    if brand and row_brand and row_brand != brand:
+        return _error_response(_OTHER_BRAND_MESSAGE.format(what=what))
+    return brand
+
+
+def _brand_row(p: Any, active: str | None) -> dict[str, Any]:
+    return {
+        "id": p.id,
+        "company_name": p.company_name,
+        "website": p.website,
+        "analysis_status": p.analysis_status,
+        "analyzed_at": p.analyzed_at,
+        "active": p.id == active,
+    }
+
+
+def _unit_view(u: Any, *, body: bool = True) -> dict[str, Any]:
+    """One Blueprint unit: what is open, and the base to pass when saving it."""
+    current = u.draft or u.approved
+    row: dict[str, Any] = {
+        "unit": u.unit,
+        "state": "draft" if u.draft else ("approved" if u.approved else "empty"),
+        "approved_version": u.approved.version if u.approved else None,
+        "base_version": current.version if current else 0,
+        "base_rev": current.rev if current else 0,
+    }
+    if body:
+        row["body"] = current.body if current else {}
+    return row
+
+
+async def _list_brands_handler(args: dict) -> dict:
+    gate = await _gate("growth_list_brands", READ_ACTION)
+    if isinstance(gate, dict):
+        return gate
+    _ws, _user, ctx = gate
+
+    from pocketpaw_ee.cloud.chat.agent_service import current_growth_profile_id
+    from pocketpaw_ee.cloud.growth.social import service as social_service
+
+    try:
+        profiles = (await social_service.list_profiles(ctx)).items
+    except Exception as exc:  # noqa: BLE001
+        return _service_error(exc, "list the brands")
+    bound = current_growth_profile_id()
+    active = bound if bound in {p.id for p in profiles} else None
+    body: dict[str, Any] = {
+        "brands": [_brand_row(p, active) for p in profiles],
+        "active_brand": active,
+    }
+    if active is None and len(profiles) > 1:
+        body["note"] = NO_BRAND_MESSAGE
+    return _success_response(body)
+
+
+async def _create_brand_handler(args: dict) -> dict:
+    gate = await _gate("growth_create_brand", WRITE_ACTION)
+    if isinstance(gate, dict):
+        return gate
+    _ws, _user, ctx = gate
+
+    name = (_opt_str(args, "company_name") or "").strip()
+    if not name:
+        return _error_response("growth_create_brand needs a `company_name`.")
+    website = (_opt_str(args, "website") or "").strip()
+
+    from pocketpaw_ee.cloud.growth.social import service as social_service
+    from pocketpaw_ee.cloud.growth.social.dto import UpsertProfileRequest
+
+    fields: dict[str, Any] = {"company_name": name}
+    if website:
+        fields["website"] = website
+    try:
+        # Validated before the insert, so a bad website leaves no empty brand.
+        body = UpsertProfileRequest(**fields)
+        before = {p.id for p in (await social_service.list_profiles(ctx)).items}
+        # The same two calls the Growth "new brand" flow makes.
+        created = await social_service.create_profile(ctx)
+        profile = await social_service.upsert_profile(ctx, body, created.id)
+    except Exception as exc:  # noqa: BLE001
+        return _service_error(exc, "create the brand")
+
+    # Never bound. In a workspace that had no brand it is now the only one, so
+    # ``_write_brand`` and ``_profile_brand`` already route the rest of the turn
+    # to it; with any other brand around, the user switches to it in Growth.
+    sole = not before
+    note = (
+        f"Created {profile.company_name}. It is the workspace's only brand, so the "
+        f"rest of this turn works on it. Ask the user to switch Growth to "
+        f"{profile.company_name} so the app shows it."
+        if sole
+        else (
+            f"Created {profile.company_name} (id {profile.id}), but it is NOT the "
+            f"active brand. Ask the user to switch Growth to {profile.company_name} "
+            "to continue; until then writes still go to the active brand."
+        )
+    )
+    return _success_response(
+        {
+            "ok": True,
+            "brand": _brand_row(profile, profile.id if sole else None),
+            "active_for_this_turn": sole,
+            "note": note,
+        }
+    )
+
+
+async def _analyze_website_handler(args: dict) -> dict:
+    gate = await _gate("growth_analyze_website", WRITE_ACTION)
+    if isinstance(gate, dict):
+        return gate
+    _ws, _user, ctx = gate
+
+    from pocketpaw_ee.cloud.growth.social import service as social_service
+    from pocketpaw_ee.cloud.growth.social.dto import UpsertProfileRequest
+
+    try:
+        brand = await _profile_brand(ctx)
+    except Exception as exc:  # noqa: BLE001
+        return _service_error(exc, "check the active brand")
+    if isinstance(brand, dict):
+        return brand
+
+    website = (_opt_str(args, "website") or "").strip()
+    try:
+        if website:
+            await social_service.upsert_profile(ctx, UpsertProfileRequest(website=website), brand)
+        profile = await social_service.analyze_profile(ctx, brand)
+    except Exception as exc:  # noqa: BLE001
+        return _service_error(exc, "analyze the website")
+
+    return _success_response(
+        {
+            "brand_id": profile.id,
+            "company_name": profile.company_name,
+            "website": profile.website,
+            "analysis_status": profile.analysis_status,
+            "analysis_error": profile.analysis_error,
+            "analyzed_at": profile.analyzed_at,
+            "analysis": profile.analysis.model_dump() if profile.analysis else None,
+            "note": (
+                "Next: growth_seed_blueprint writes the first Blueprint drafts from this analysis."
+                if profile.analysis_status == "ready"
+                else "The analysis did not finish. Tell the user what it said."
+            ),
+        }
+    )
+
+
+async def _get_blueprint_handler(args: dict) -> dict:
+    gate = await _gate("growth_get_blueprint", READ_ACTION)
+    if isinstance(gate, dict):
+        return gate
+    ws, _user, ctx = gate
+
+    from pocketpaw_ee.cloud.growth.social import blueprint as social_blueprint
+
+    try:
+        brand = await _profile_brand(ctx)
+        if isinstance(brand, dict):
+            return brand
+        state = await social_blueprint.units(ctx, brand)
+        approved = await social_blueprint.approved_for(ws, brand)
+    except Exception as exc:  # noqa: BLE001
+        return _service_error(exc, "read the Blueprint")
+
+    return _success_response(
+        {
+            "brand_id": state.profile_id,
+            "blueprint_approved": approved is not None,
+            "units": [_unit_view(u) for u in state.units],
+            "plays": [
+                {"unit": f"play:{p.id}", "label": p.label, "branch": p.branch}
+                for p in state.catalog.plays
+            ],
+            "note": (
+                "Pass a unit's base_version and base_rev to growth_save_blueprint_unit. "
+                "No units means nothing is seeded yet: call growth_seed_blueprint. "
+                "Approval is the user's, on the Blueprint page."
+            ),
+        }
+    )
+
+
+async def _seed_blueprint_handler(args: dict) -> dict:
+    gate = await _gate("growth_seed_blueprint", MANAGE_ACTION)
+    if isinstance(gate, dict):
+        return gate
+    _ws, _user, ctx = gate
+
+    from pocketpaw_ee.cloud.growth.social import blueprint as social_blueprint
+
+    try:
+        brand = await _profile_brand(ctx)
+        if isinstance(brand, dict):
+            return brand
+        had = bool((await social_blueprint.units(ctx, brand)).units)
+        await social_blueprint.seed(ctx, brand)
+        state = await social_blueprint.units(ctx, brand)
+    except Exception as exc:  # noqa: BLE001
+        return _service_error(exc, "seed the Blueprint")
+
+    return _success_response(
+        {
+            "ok": True,
+            "seeded": not had,
+            "units": [_unit_view(u, body=False) for u in state.units],
+            "note": (
+                "This brand already had a Blueprint, so nothing was written."
+                if had
+                else "Seeded version 1 drafts. Walk each unit with growth_get_blueprint. "
+                + _APPROVAL_NOTE
+            ),
+        }
+    )
+
+
+def _nonneg_int(raw: Any) -> int | None:
+    return raw if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0 else None
+
+
+async def _save_blueprint_unit_handler(args: dict) -> dict:
+    gate = await _gate("growth_save_blueprint_unit", MANAGE_ACTION)
+    if isinstance(gate, dict):
+        return gate
+    _ws, _user, ctx = gate
+
+    unit = _opt_str(args, "unit")
+    fields = args.get("fields")
+    base_version = _nonneg_int(args.get("base_version"))
+    base_rev = _nonneg_int(args.get("base_rev"))
+    if not unit or not isinstance(fields, dict) or not fields:
+        return _error_response("growth_save_blueprint_unit needs a `unit` and non-empty `fields`.")
+    if base_version is None or base_rev is None:
+        return _error_response(
+            "growth_save_blueprint_unit needs the `base_version` and `base_rev` "
+            "growth_get_blueprint returned for this unit."
+        )
+
+    from pocketpaw_ee.cloud.growth.social import blueprint as social_blueprint
+    from pocketpaw_ee.cloud.growth.social.blueprint_units_dto import SaveUnitDraftRequest
+
+    try:
+        brand = await _profile_brand(ctx)
+        if isinstance(brand, dict):
+            return brand
+        state = await social_blueprint.units(ctx, brand)
+        mine = next((u for u in state.units if u.unit == unit), None)
+        current = (mine.draft or mine.approved) if mine is not None else None
+        # ``fields`` overlays the stored body. The base pins which body that is,
+        # so a save over a newer UI edit is the service's 409, not a merge.
+        merged = {**(current.body if current else {}), **fields}
+        result = await social_blueprint.save_unit_draft(
+            ctx,
+            unit,
+            SaveUnitDraftRequest(body=merged, base_version=base_version, base_rev=base_rev),
+            brand,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return _failure(exc, "save that Blueprint unit", _STALE_HINT)
+
+    draft = result.draft
+    return _success_response(
+        {
+            "ok": True,
+            "unit": result.unit,
+            "base_version": draft.version if draft else base_version,
+            "base_rev": draft.rev if draft else base_rev,
+            "warnings": list(result.warnings),
+            "note": _APPROVAL_NOTE,
+        }
+    )
+
+
+_ICP_EDITABLE = ("name", "criteria", "geography", "exclusions")
+
+
+async def _update_icp_handler(args: dict) -> dict:
+    gate = await _gate("growth_update_icp", WRITE_ACTION)
+    if isinstance(gate, dict):
+        return gate
+    _ws, _user, ctx = gate
+
+    icp_id = _opt_str(args, "icp_id")
+    if not icp_id:
+        return _error_response("growth_update_icp needs an `icp_id`.")
+    # Wording and size only. No cadence and no status: switching a hunt on is
+    # a spend commitment the Hunts page keeps for a human.
+    changes: dict[str, Any] = {
+        k: v.strip() for k in _ICP_EDITABLE if isinstance(v := args.get(k), str) and v.strip()
+    }
+    max_per_run = args.get("max_per_run")
+    if isinstance(max_per_run, int) and not isinstance(max_per_run, bool):
+        changes["max_per_run"] = max_per_run
+    if not changes:
+        return _error_response("growth_update_icp needs at least one field to change.")
+
+    from pocketpaw_ee.cloud.growth import service
+    from pocketpaw_ee.cloud.growth.dto import UpdateIcpRequest
+
+    try:
+        icp = await service.get_icp(ctx, icp_id)
+        brand = await _row_in_brand(ctx, icp.profile_id, "That hunt")
+        if isinstance(brand, dict):
+            return brand
+        icp = await service.update_icp(ctx, icp_id, UpdateIcpRequest(**changes))
+    except Exception as exc:  # noqa: BLE001
+        return _service_error(exc, "update that hunt")
+
+    return _success_response(
+        {
+            "ok": True,
+            "icp": _icp_row(icp),
+            "note": (
+                "Saved. A change to criteria, geography, exclusions or max_per_run "
+                "clears the last preview, so preview it again before filing."
+            ),
+        }
+    )
+
+
+async def _file_icp_preview_handler(args: dict) -> dict:
+    gate = await _gate("growth_file_icp_preview", WRITE_ACTION)
+    if isinstance(gate, dict):
+        return gate
+    _ws, _user, ctx = gate
+
+    icp_id = _opt_str(args, "icp_id")
+    if not icp_id:
+        return _error_response("growth_file_icp_preview needs an `icp_id`.")
+
+    from pocketpaw_ee.cloud.growth import service
+
+    try:
+        icp = await service.get_icp(ctx, icp_id)
+        brand = await _row_in_brand(ctx, icp.profile_id, "That hunt")
+        if isinstance(brand, dict):
+            return brand
+        result = await service.file_icp_preview(ctx, icp_id)
+    except Exception as exc:  # noqa: BLE001
+        return _failure(exc, "file that preview", _RUNNING_HINT)
+
+    return _success_response(
+        {
+            "ok": True,
+            "filed": result.filed,
+            "skipped": result.skipped,
+            "note": (
+                "Filed as new prospects under the hunt's brand (already-known ones "
+                "skipped). Research the best fits with growth_research_prospect."
+            ),
+        }
+    )
+
+
+async def _research_prospect_handler(args: dict) -> dict:
+    gate = await _gate("growth_research_prospect", WRITE_ACTION)
+    if isinstance(gate, dict):
+        return gate
+    _ws, _user, ctx = gate
+
+    prospect_id = _opt_str(args, "prospect_id")
+    if not prospect_id:
+        return _error_response("growth_research_prospect needs a `prospect_id`.")
+
+    from pocketpaw_ee.cloud.growth import service
+
+    try:
+        prospect = await service.get(ctx, prospect_id)
+        brand = await _row_in_brand(ctx, prospect.profile_id, "That prospect")
+        if isinstance(brand, dict):
+            return brand
+        prospect = await service.research_prospect(ctx, prospect_id)
+    except Exception as exc:  # noqa: BLE001
+        return _failure(exc, "research that prospect", _RUNNING_HINT)
+
+    return _success_response({"ok": True, "prospect": _prospect_full(prospect)})
+
+
+async def _draft_prospect_handler(args: dict) -> dict:
+    gate = await _gate("growth_draft_prospect", WRITE_ACTION)
+    if isinstance(gate, dict):
+        return gate
+    _ws, _user, ctx = gate
+
+    prospect_id = _opt_str(args, "prospect_id")
+    if not prospect_id:
+        return _error_response("growth_draft_prospect needs a `prospect_id`.")
+    channels = args.get("channels")
+
+    from pocketpaw_ee.cloud.growth import service
+    from pocketpaw_ee.cloud.growth.dto import DraftProspectRequest
+
+    try:
+        prospect = await service.get(ctx, prospect_id)
+        brand = await _row_in_brand(ctx, prospect.profile_id, "That prospect")
+        if isinstance(brand, dict):
+            return brand
+        result = await service.draft_prospect(
+            ctx,
+            prospect_id,
+            DraftProspectRequest(
+                channels=list(channels) if isinstance(channels, list) else None,
+                instructions=(_opt_str(args, "note") or "").strip(),
+                profile_id=brand,
+            ),
+        )
+    except Exception as exc:  # noqa: BLE001
+        return _failure(exc, "draft for that prospect", _RUNNING_HINT)
+
+    return _success_response(
+        {
+            "ok": True,
+            "drafts": [_draft_row(d) for d in result.drafts],
+            "skipped": [s.model_dump() for s in result.skipped],
+            "note": (
+                "Saved as `draft`; nothing is queued. Propose with growth_propose_send "
+                "only when the user asks, and a human approves it in the Tray."
+            ),
+        }
+    )
+
+
+async def _audit_section(what: str, coro: Any) -> Any:
+    """One audit section, or ``{"error": ...}``: a failed read must not hide the rest."""
+    try:
+        return await coro
+    except Exception as exc:  # noqa: BLE001
+        logger.info("growth audit: %s failed: %s", what, exc, exc_info=True)
+        return {"error": f"could not read {what}: {exc}"}
+
+
+def _audit_ok(value: Any) -> bool:
+    return not (isinstance(value, dict) and "error" in value)
+
+
+def _audit_hunt(icp: Any) -> dict[str, Any]:
+    preview = icp.last_preview
+    return {
+        "id": icp.id,
+        "name": icp.name,
+        "cadence": icp.cadence,
+        "status": icp.status,
+        "last_preview_at": icp.last_preview_at,
+        "last_preview": (
+            {
+                "items": len(preview.items),
+                "new": sum(1 for i in preview.items if not i.already_known),
+                "error": preview.error,
+            }
+            if preview is not None
+            else None
+        ),
+    }
+
+
+async def _audit_handler(args: dict) -> dict:
+    gate = await _gate("growth_audit", READ_ACTION)
+    if isinstance(gate, dict):
+        return gate
+    ws, _user, ctx = gate
+
+    from collections import Counter
+
+    from pocketpaw_ee.cloud.growth import service
+    from pocketpaw_ee.cloud.growth.social import blueprint as social_blueprint
+    from pocketpaw_ee.cloud.growth.social import service as social_service
+
+    try:
+        brand = await _profile_brand(ctx)
+    except Exception as exc:  # noqa: BLE001
+        return _service_error(exc, "check the active brand")
+    if isinstance(brand, dict):
+        return brand
+
+    profile = await _audit_section("the brand", social_service.get_profile(ctx, brand))
+    setup = await _audit_section("setup", social_service.setup_status(ctx, brand))
+    units = await _audit_section("the Blueprint", social_blueprint.units(ctx, brand))
+    approved = await _audit_section("the Blueprint", social_blueprint.approved_for(ws, brand))
+    icps = await _audit_section("the hunts", service.list_icps(ctx, profile_id=brand))
+    facets = await _audit_section("the prospects", service.prospect_facets(ctx, profile_id=brand))
+    drafts = await _audit_section(
+        "the drafts", service.list_drafts(ctx, profile_id=brand, limit=_AUDIT_DRAFT_SCAN)
+    )
+
+    body: dict[str, Any] = {
+        "brand": profile,
+        "setup": setup,
+        "blueprint": units,
+        "hunts": icps,
+        "prospects": facets,
+        "drafts": drafts,
+    }
+    if _audit_ok(profile):
+        body["brand"] = {
+            "id": profile.id,
+            "company_name": profile.company_name,
+            "website": profile.website,
+            "analysis_status": profile.analysis_status,
+        }
+    if _audit_ok(setup):
+        body["setup"] = {r.key: r.state for r in setup.rows}
+    if _audit_ok(units):
+        body["blueprint"] = {
+            "approved": (approved is not None) if _audit_ok(approved) else None,
+            "units": [_unit_view(u, body=False) for u in units.units],
+        }
+    if _audit_ok(icps):
+        body["hunts"] = [_audit_hunt(i) for i in icps]
+    if _audit_ok(facets):
+        body["prospects"] = {
+            "total": sum(facets.tier.values()),
+            "tier": facets.tier,
+            "status": facets.status,
+        }
+    if _audit_ok(drafts):
+        counts = Counter(d.status for d in drafts)
+        body["drafts"] = {
+            "by_status": dict(counts),
+            "waiting_in_tray": counts.get("proposed", 0),
+            "approved_not_sent": counts.get("approved", 0),
+            "counted": len(drafts),
+            "capped": len(drafts) >= _AUDIT_DRAFT_SCAN,
+        }
+    body["note"] = (
+        "Read-only. Proposed drafts wait in the Tray for a human; approved ones are "
+        "the delivery queue. Summarise the gaps and ask before fixing any."
+    )
+    return _success_response(body)
+
+
+# ---------------------------------------------------------------------------
 # Server construction
 # ---------------------------------------------------------------------------
 
@@ -1320,7 +1918,225 @@ def _build_tools() -> list[Any] | None:
     async def growth_preview_icp(args):  # type: ignore[no-untyped-def]
         return await _preview_icp_handler(args)
 
+    @tool(
+        "growth_list_brands",
+        (
+            "List the workspace's Growth brands (id, company name, website, "
+            "analysis status) and which one is active in Growth this turn. Every "
+            "other growth tool works on the active brand."
+        ),
+        {"type": "object", "properties": {}, "additionalProperties": False},
+    )
+    async def growth_list_brands(args):  # type: ignore[no-untyped-def]
+        return await _list_brands_handler(args)
+
+    @tool(
+        "growth_create_brand",
+        (
+            "Create a new Growth brand for a project (company name, optional "
+            "website). It is NOT made active: the result says whether this turn "
+            "can keep working on it (only when it is the workspace's first brand) "
+            "or the user must switch Growth to it to continue. Check "
+            "growth_list_brands first so you don't create a duplicate."
+        ),
+        {
+            "type": "object",
+            "properties": {
+                "company_name": {"type": "string", "minLength": 1},
+                "website": {"type": "string", "description": "The project's site URL."},
+            },
+            "required": ["company_name"],
+            "additionalProperties": False,
+        },
+    )
+    async def growth_create_brand(args):  # type: ignore[no-untyped-def]
+        return await _create_brand_handler(args)
+
+    @tool(
+        "growth_analyze_website",
+        (
+            "Scan the active brand's website and run the analyst (20-60 s), the "
+            "same scan as Growth setup. Pass `website` to set or change the URL "
+            "first. Returns the analysis. For the full analyze-a-project flow, "
+            "load the growth-analyze skill."
+        ),
+        {
+            "type": "object",
+            "properties": {"website": {"type": "string"}},
+            "additionalProperties": False,
+        },
+    )
+    async def growth_analyze_website(args):  # type: ignore[no-untyped-def]
+        return await _analyze_website_handler(args)
+
+    @tool(
+        "growth_get_blueprint",
+        (
+            "Read the active brand's Blueprint: each unit (brand, strategy, plan, "
+            "play:<id>) with its open draft or approved body, and the "
+            "`base_version` / `base_rev` to pass when you save it, plus whether "
+            "the Blueprint is approved and the play catalog."
+        ),
+        {"type": "object", "properties": {}, "additionalProperties": False},
+    )
+    async def growth_get_blueprint(args):  # type: ignore[no-untyped-def]
+        return await _get_blueprint_handler(args)
+
+    @tool(
+        "growth_seed_blueprint",
+        (
+            "Write the active brand's first Blueprint drafts (brand, strategy, "
+            "plan, plays) from its analysis. Does nothing when the brand already "
+            "has a Blueprint. Drafts only: the user approves on the Blueprint page."
+        ),
+        {"type": "object", "properties": {}, "additionalProperties": False},
+    )
+    async def growth_seed_blueprint(args):  # type: ignore[no-untyped-def]
+        return await _seed_blueprint_handler(args)
+
+    @tool(
+        "growth_save_blueprint_unit",
+        (
+            "Save changes to one Blueprint unit as a draft. `fields` overlays the "
+            "unit's current body (top-level keys you pass replace those keys). "
+            "Pass the `base_version` and `base_rev` growth_get_blueprint gave you: "
+            "if the user edited the unit in the app since, the save is refused, "
+            "so re-read and re-apply. Nothing here approves; the user does."
+        ),
+        {
+            "type": "object",
+            "properties": {
+                "unit": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "brand, strategy, plan, or play:<id>.",
+                },
+                "fields": {"type": "object", "minProperties": 1},
+                "base_version": {"type": "integer", "minimum": 0},
+                "base_rev": {"type": "integer", "minimum": 0},
+            },
+            "required": ["unit", "fields", "base_version", "base_rev"],
+            "additionalProperties": False,
+        },
+    )
+    async def growth_save_blueprint_unit(args):  # type: ignore[no-untyped-def]
+        return await _save_blueprint_unit_handler(args)
+
+    @tool(
+        "growth_update_icp",
+        (
+            "Reword or resize a hunt: name, criteria, geography, exclusions, "
+            "max_per_run. A criteria change clears its last preview. There is no "
+            "cadence here: the hunt stays switched off until a human turns it on."
+        ),
+        {
+            "type": "object",
+            "properties": {
+                "icp_id": {"type": "string", "minLength": 1},
+                "name": {"type": "string"},
+                "criteria": {"type": "string"},
+                "geography": {"type": "string"},
+                "exclusions": {"type": "string"},
+                "max_per_run": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100,
+                    "description": "Prospects one run may file.",
+                },
+            },
+            "required": ["icp_id"],
+            "additionalProperties": False,
+        },
+    )
+    async def growth_update_icp(args):  # type: ignore[no-untyped-def]
+        return await _update_icp_handler(args)
+
+    @tool(
+        "growth_file_icp_preview",
+        (
+            "File a hunt's last preview as prospects: every row not already in "
+            "the pipeline, with its source links and only the emails seen on a "
+            "page. Runs no new research. Returns {filed, skipped}; running it "
+            "again files nothing new. Run growth_preview_icp first."
+        ),
+        {
+            "type": "object",
+            "properties": {"icp_id": {"type": "string", "minLength": 1}},
+            "required": ["icp_id"],
+            "additionalProperties": False,
+        },
+    )
+    async def growth_file_icp_preview(args):  # type: ignore[no-untyped-def]
+        return await _file_icp_preview_handler(args)
+
+    @tool(
+        "growth_research_prospect",
+        (
+            "Research one prospect with the researcher agent (the app's Research "
+            "button) and return the updated record. If it is already running in "
+            "the app, you get a message saying so: wait and tell the user."
+        ),
+        {
+            "type": "object",
+            "properties": {"prospect_id": {"type": "string", "minLength": 1}},
+            "required": ["prospect_id"],
+            "additionalProperties": False,
+        },
+    )
+    async def growth_research_prospect(args):  # type: ignore[no-untyped-def]
+        return await _research_prospect_handler(args)
+
+    @tool(
+        "growth_draft_prospect",
+        (
+            "Have the writer agent draft first-touch copy for a prospect on the "
+            "channels it can be reached on (all eligible ones when `channels` is "
+            "omitted). `note` is guidance for the writer. Drafts are saved as "
+            "`draft`; nothing is queued or proposed."
+        ),
+        {
+            "type": "object",
+            "properties": {
+                "prospect_id": {"type": "string", "minLength": 1},
+                "channels": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": ["email", "linkedin", "whatsapp"]},
+                },
+                "note": {"type": "string", "maxLength": 1000},
+            },
+            "required": ["prospect_id"],
+            "additionalProperties": False,
+        },
+    )
+    async def growth_draft_prospect(args):  # type: ignore[no-untyped-def]
+        return await _draft_prospect_handler(args)
+
+    @tool(
+        "growth_audit",
+        (
+            "Read-only snapshot of the active brand: setup checklist, Blueprint "
+            "units and approval, hunts with their last preview counts, prospect "
+            "counts by tier and status, and drafts by status (proposed = waiting "
+            "in the Tray). Use it to answer 'audit my growth'; load the "
+            "growth-analyze skill for the procedure."
+        ),
+        {"type": "object", "properties": {}, "additionalProperties": False},
+    )
+    async def growth_audit(args):  # type: ignore[no-untyped-def]
+        return await _audit_handler(args)
+
     return [
+        growth_list_brands,
+        growth_create_brand,
+        growth_analyze_website,
+        growth_get_blueprint,
+        growth_seed_blueprint,
+        growth_save_blueprint_unit,
+        growth_update_icp,
+        growth_file_icp_preview,
+        growth_research_prospect,
+        growth_draft_prospect,
+        growth_audit,
         growth_list_icps,
         growth_get_icp,
         growth_create_icp,
