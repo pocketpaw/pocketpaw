@@ -1515,19 +1515,21 @@ async def _first_touch_channels(workspace_id: str, prospect_id: str) -> set[str]
 async def _sign_off(ctx: RequestContext, brand: str | None) -> str:
     """ "{sender}, {brand}" for the writer's sign-off; "The {brand} team" when the
     sender has no name on file; "" when neither is known. Never raises: a
-    missing user or brand just means a plainer sign-off."""
+    missing user or brand just means a plainer sign-off. Each part is one line of
+    at most 80 characters (``writer.one_line``), so a name cannot add prompt lines."""
     from pocketpaw_ee.cloud.auth import service as auth_service
     from pocketpaw_ee.cloud.growth.social import service as social_service
+    from pocketpaw_ee.cloud.growth.writer import one_line
 
     sender = ""
     try:
-        sender = ((await auth_service.get_profile(ctx)).full_name or "").strip()
+        sender = one_line((await auth_service.get_profile(ctx)).full_name or "")
     except Exception:  # noqa: BLE001 — no user doc (system or test caller)
         sender = ""
     brand_name = ""
     if brand:
         try:
-            brand_name = (await social_service.get_profile(ctx, brand)).company_name.strip()
+            brand_name = one_line((await social_service.get_profile(ctx, brand)).company_name)
         except Exception:  # noqa: BLE001 — a brand we cannot read signs nothing
             brand_name = ""
     if sender and brand_name:

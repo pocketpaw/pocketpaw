@@ -9,8 +9,9 @@
 # characters. Output goes through ``ideas.clean_svg`` (no scripts, handlers or external links).
 # The meme brief asks for labels that fit their box, and ``fit_svg_text`` backs that up: a plain
 # ``<text>`` whose estimated width runs past the viewBox gets ``textLength`` +
-# ``lengthAdjust="spacingAndGlyphs"``. It only touches what it can measure (no tspans, no
-# transforms, a single numeric x), so a drawing it cannot read is left exactly as drawn.
+# ``lengthAdjust="spacingAndGlyphs"`` once the estimate passes 110% of the room. It only
+# touches what it can measure (no tspans, no transform on it or an enclosing group, no quoted
+# ">" in its tag, a single numeric x), so a drawing it cannot read is left exactly as drawn.
 #
 # Both are seams like the ideas / media fns: ``set_production_character_fn`` and
 # ``set_production_meme_fn`` install the agent-backed versions; tests install fakes.
@@ -224,7 +225,8 @@ def build_meme_prompt(
 _GLYPH_EM = 0.6
 _MARGIN = 0.03  # of the drawing's width, kept clear at each edge
 _VIEWBOX_RE = re.compile(r"<svg\s[^>]*?\bviewBox\s*=\s*[\"']([^\"']+)[\"']", re.I)
-_TEXT_RE = re.compile(r"<text(\s[^>]*)?>(.*?)</text>", re.I | re.S)
+_SLACK = 1.1  # the estimate runs high; squeeze only past 110% of the room
+_TOKEN_RE = re.compile(r"<g(\s[^>]*)?>|</g\s*>|<text(\s[^>]*)?>(.*?)</text>", re.I | re.S)
 _NUM = r"(-?\d+(?:\.\d+)?)"
 
 
@@ -244,7 +246,10 @@ def _font_size(attrs: str) -> float | None:
 
 
 def _fit_one(match: re.Match[str], left: float, right: float) -> str:
-    attrs, inner = match.group(1) or "", match.group(2)
+    attrs, inner = match.group(2) or "", match.group(3)
+    # An odd quote count means a quoted ">" cut the tag short: not ours to read.
+    if attrs.count('"') % 2 or attrs.count("'") % 2:
+        return match.group(0)
     if "<" in inner or re.search(r"(?<![\w-])(textLength|transform)\s*=", attrs):
         return match.group(0)
     x_raw = _attr(attrs, "x") or "0"
@@ -258,7 +263,7 @@ def _fit_one(match: re.Match[str], left: float, right: float) -> str:
         "middle": 2 * min(x - left, right - x),
         "end": x - left,
     }.get(anchor, right - x)
-    if room <= 0 or len(label) * size * _GLYPH_EM <= room:
+    if room <= 0 or len(label) * size * _GLYPH_EM <= room * _SLACK:
         return match.group(0)
     fitted = f'{attrs} textLength="{room:.0f}" lengthAdjust="spacingAndGlyphs"'
     return f"<text{fitted}>{inner}</text>"
@@ -275,7 +280,24 @@ def fit_svg_text(svg: str) -> str:
     if width <= 0:
         return svg
     left, right = min_x + width * _MARGIN, min_x + width * (1 - _MARGIN)
-    return _TEXT_RE.sub(lambda m: _fit_one(m, left, right), svg)
+    # One open entry per enclosing <g>: True when it moves its children, which puts
+    # them in a coordinate system the viewBox no longer describes.
+    groups: list[bool] = []
+
+    def visit(m: re.Match[str]) -> str:
+        token = m.group(0)
+        if token.lower().startswith("</g"):
+            if groups:
+                groups.pop()
+            return token
+        if m.group(3) is None:  # an opening <g>
+            attrs = m.group(1) or ""
+            if not attrs.rstrip().endswith("/"):
+                groups.append(bool(re.search(r"(?<![\w-])transform\s*=", attrs)))
+            return token
+        return token if any(groups) else _fit_one(m, left, right)
+
+    return _TOKEN_RE.sub(visit, svg)
 
 
 def parse_meme(text: str) -> MadeMeme | None:

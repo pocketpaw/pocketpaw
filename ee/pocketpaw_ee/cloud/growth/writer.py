@@ -146,9 +146,17 @@ ROLE_INBOXES = frozenset(
 
 
 def only_role_inboxes(emails: list[str] | tuple[str, ...]) -> bool:
-    """True when there is at least one address and every one is a role inbox."""
-    locals_ = [e.split("@", 1)[0].strip().lower() for e in emails if "@" in e]
-    return bool(locals_) and all(local in ROLE_INBOXES for local in locals_)
+    """True when there is at least one entry and every one is a role inbox. An entry
+    with no ``@`` is not a role inbox, so it keeps the named greeting."""
+    return bool(emails) and all(
+        "@" in e and e.split("@", 1)[0].strip().lower() in ROLE_INBOXES for e in emails
+    )
+
+
+def one_line(text: str, cap: int = 80) -> str:
+    """Collapse whitespace and drop control characters, then cut at ``cap``."""
+    cleaned = "".join(c for c in " ".join(text.split()) if c.isprintable())
+    return cleaned[:cap].strip()
 
 
 def build_writer_prompt(
@@ -165,17 +173,25 @@ def build_writer_prompt(
     company = prospect.company.strip()
     if company:
         lines.append(f"Company: {company}")
-    shared = only_role_inboxes(prospect.emails)
-    if prospect.name.strip() and not shared:
-        lines.append(f"Contact: {prospect.name.strip()}")
+    # The shared-inbox rule is about email only: a LinkedIn or WhatsApp message
+    # still reaches the named contact.
+    shared = "email" in channels and only_role_inboxes(prospect.emails)
+    name = prospect.name.strip()
+    others = [c for c in channels if c != "email"]
+    if name and (not shared or others):
+        lines.append(f"Contact: {name}")
     if shared:
-        lines.append(
-            "Every address we have is a shared inbox ("
+        team = f'"Hi {company} team"' if company else '"Hi team"'
+        note = (
+            "Every email address we have is a shared inbox ("
             + ", ".join(prospect.emails)
-            + "). Greet the team, for example "
-            + (f'"Hi {company} team"' if company else '"Hi team"')
-            + ", not a named person."
+            + f"). Greet the team, for example {team}, not a named person."
         )
+        if others:
+            note = "For email: " + note
+            if name:
+                note += f" For {', '.join(others)}: greet {name} by name."
+        lines.append(note)
     research = _research_lines(prospect)
     lines += ["", "What we know about them:"]
     lines += research or ["Nothing beyond the name and domain. Keep the copy general and honest."]
@@ -185,7 +201,7 @@ def build_writer_prompt(
         lines += blueprint_lines(blueprint, ("identity", "audience", "voice"))
     lines += ["", "Write for these channels only: " + ", ".join(channels)]
     if sign_off.strip():
-        lines.append(f"Sign off as: {sign_off.strip()}")
+        lines.append(f"Sign off as: {one_line(sign_off, 200)}")
     if instructions.strip():
         lines += [
             "",

@@ -55,3 +55,26 @@ def test_nothing_changes_without_a_viewbox_or_for_a_list_of_x():
     assert fit_svg_text(no_box) == no_box
     many_x = f'<svg viewBox="0 0 100 100"><text x="1 2 3" font-size="64">{_LONG}</text></svg>'
     assert fit_svg_text(many_x) == many_x
+
+
+def test_text_with_a_quoted_angle_bracket_or_a_transformed_group_is_left_alone():
+    quoted = (
+        '<svg viewBox="0 0 1080 1080"><text x="40" data-x="a>b" font-size="64">'
+        f"{_LONG}</text></svg>"
+    )
+    assert fit_svg_text(quoted) == quoted
+    grouped = (
+        '<svg viewBox="0 0 1080 1080"><g transform="scale(0.5)"><g>'
+        f'<text x="40" font-size="64">{_LONG}</text></g></g>'
+        f'<text x="40" font-size="64">{_LONG}</text></svg>'
+    )
+    fitted = fit_svg_text(grouped)
+    assert fitted.count("textLength") == 1
+    assert fitted.index("textLength") > fitted.index("</g></g>")
+
+
+def test_a_label_just_over_the_width_is_not_stretched():
+    # 80 chars x 20 x 0.6 = 960 against 940 of room: under the 110% slack.
+    label = "a" * 80
+    svg = f'<svg viewBox="0 0 1000 1000"><text x="30" font-size="20">{label}</text></svg>'
+    assert fit_svg_text(svg) == svg

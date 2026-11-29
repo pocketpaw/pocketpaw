@@ -163,6 +163,15 @@ async def test_unbranded_filter_lists_only_rows_with_no_brand(w1):
 
 
 @pytest.mark.asyncio
+async def test_unbranded_never_reads_another_workspace(w1):
+    await _legacy_rows("w2", domain="other.io")
+    resp = await w1.get(f"{API}/prospects", params={"unbranded": "true"})
+    assert resp.json()["total"] == 0
+    facets = (await w1.get(f"{API}/prospects/facets", params={"unbranded": "true"})).json()
+    assert sum(facets["tier"].values()) == 0
+
+
+@pytest.mark.asyncio
 async def test_unbranded_is_zero_when_every_row_has_a_brand(w1):
     a = await _brand("w1", "Brand A")
     await w1.post(f"{API}/prospects", json=_payload(domain="a.io", profile_id=a))

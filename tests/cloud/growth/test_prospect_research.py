@@ -474,6 +474,18 @@ class TestStatusAndTarget:
         assert fake.calls[-1][1] is None
 
 
+@pytest.mark.asyncio
+async def test_a_brandless_legacy_prospect_has_no_target(w1, seam):
+    fake = seam(FakeProspectResearch(_found()))
+    await _brand_with_blueprint("approved")
+    raw = {"workspace": "w1", "domain": "acme.com", "source": "manual"}
+    raw |= {"tier": "unqualified", "status": "new"}
+    pid = str((await ProspectDoc.get_pymongo_collection().insert_one(raw)).inserted_id)
+    body = (await _research(w1, pid)).json()
+    assert body["research"]["target_source"] is None
+    assert fake.calls[-1][1] is None
+
+
 async def _brand_with_blueprint(status: str) -> str:
     from pocketpaw_ee.cloud.models.growth_blueprint import GrowthBlueprint as BlueprintDoc
     from pocketpaw_ee.cloud.models.social_profile import SocialProfile
