@@ -110,7 +110,10 @@ class BulkActionRequest(BaseModel):
     note: str | None = None
     reason: str | None = Field(
         default=None,
-        description="Required for bulk-reject. Ignored on bulk-approve.",
+        description=(
+            "Required for bulk-reject of more than one id. A single-id reject "
+            "without one records 'Rejected without a reason'. Ignored on bulk-approve."
+        ),
     )
 
 
@@ -281,6 +284,23 @@ class CreateCycleRequest(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+class GrowthSendPreview(BaseModel):
+    """What approving a growth send will put on the wire.
+
+    Built from the Action's ``_growth_send`` blob so the tray can show the
+    message before the human approves it. ``recipient`` is the address the
+    dispatch will use (email address, WhatsApp number or LinkedIn url); it is
+    ``None`` for a proposal filed before the blob carried it, or when the
+    prospect has no address on that channel. ``subject`` is email-only.
+    """
+
+    kind: Literal["growth_send"] = "growth_send"
+    channel: str
+    recipient: str | None = None
+    subject: str | None = None
+    body: str = ""
+
+
 class WorkItemResponse(BaseModel):
     """Wire shape for one work item — mirrors :class:`WorkItem` 1:1."""
 
@@ -306,6 +326,8 @@ class WorkItemResponse(BaseModel):
     blocked_by: list[str] = Field(default_factory=list)
     due_at: str | None = None
     belt_change_ready: bool | None = None
+    # Set on growth-send nudges only; ``None`` on every other kind.
+    preview: GrowthSendPreview | None = None
 
 
 def work_item_to_response(item: WorkItem) -> WorkItemResponse:
@@ -333,6 +355,7 @@ def work_item_to_response(item: WorkItem) -> WorkItemResponse:
         blocked_by=list(item.blocked_by),
         due_at=iso_utc(item.due_at),
         belt_change_ready=item.belt_change_ready,
+        preview=GrowthSendPreview.model_validate(item.preview) if item.preview else None,
     )
 
 
@@ -458,6 +481,7 @@ class AnalyticsResponse(BaseModel):
 
 
 __all__ = [
+    "GrowthSendPreview",
     "ActivityEventResponse",
     "AnalyticsResponse",
     "AttachCycleItemsRequest",

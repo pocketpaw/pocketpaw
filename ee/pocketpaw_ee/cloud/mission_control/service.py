@@ -16,10 +16,17 @@
 #     ``?status=pending`` means awaiting approval.
 #   * Bulk ids route by prefix (``task:`` to Tasks, ``nudge:`` or bare to
 #     Instinct). Every bulk-approved Nudge FIRES its parked write: a gated kind
-#     through its own executor (``_execute_gated_bulk_approved_nudge``, the
-#     router's per-kind dispatch), a pocket write through the Instinct bridge,
-#     each with the chain emits from ``instinct.chain_emitters`` and per-item
-#     isolation (``executed`` reports each outcome).
+#     through its own executor (``_execute_gated_bulk_approved_nudge`` ->
+#     ``instinct.closers.execute_approved_gated``), a pocket write through the
+#     Instinct bridge, each with the chain emits from ``instinct.chain_emitters`` and per-item
+#     isolation (``executed`` reports each outcome). Every bulk-rejected Nudge
+#     runs ``instinct.closers.close_rejected_action``. The gated dispatch and the
+#     reject close are the SAME functions the Instinct router runs, so the tray
+#     and the Instinct API can't drift apart.
+#   * Bulk reject needs a reason, except a single-id reject, which falls back to
+#     ``DEFAULT_REJECT_REASON``.
+#   * A growth-send item carries ``preview`` (channel, recipient, subject, body)
+#     so the tray can show the email being approved; ``None`` on other kinds.
 #   * A queued Belt run (``instinct.router._is_queued_station_run``) is never
 #     bulk-approved: it stays pending and is reported in ``missing``. Each Belt
 #     run's item says so up front (``belt_change_ready``; ``None`` off Belt).
@@ -111,6 +118,9 @@ from pocketpaw_ee.cloud.mission_control.dto import (
 from pocketpaw_ee.cloud.pockets import service as pockets_service
 
 logger = logging.getLogger(__name__)
+
+# The reason recorded when the tray rejects a single item without one.
+DEFAULT_REJECT_REASON = "Rejected without a reason"
 
 
 # ---------------------------------------------------------------------------
@@ -291,7 +301,27 @@ def _action_to_work_item(
         belt_change_ready=(
             not _is_queued_station_run(action) if _code_change_blob(action) is not None else None
         ),
+        preview=_growth_send_preview(action),
     )
+
+
+def _growth_send_preview(action: Action) -> dict[str, Any] | None:
+    """The ``preview`` for a growth-send nudge, read off its ``_growth_send``
+    blob; ``None`` for any other kind. Tolerates blobs filed before
+    ``recipient`` existed."""
+    from pocketpaw_ee.instinct.router import _growth_send_blob
+
+    blob = _growth_send_blob(action)
+    if blob is None:
+        return None
+    copy = blob.get("preview") if isinstance(blob.get("preview"), dict) else {}
+    return {
+        "kind": "growth_send",
+        "channel": str(blob.get("channel") or ""),
+        "recipient": blob.get("recipient") or None,
+        "subject": copy.get("subject") or None,
+        "body": str(copy.get("body") or ""),
+    }
 
 
 def _trigger_assignee(action: Action) -> str | None:
@@ -601,110 +631,36 @@ async def agent_list_work_items(
     return [work_item_to_response(it) for it in items[: body.limit]]
 
 
-async def _execute_gated_bulk_approved_nudge(action: Any, *, ctx: RequestContext) -> bool:
+async def _execute_gated_bulk_approved_nudge(
+    action: Any, *, ctx: RequestContext, note: str | None = None
+) -> bool:
     """Fire the apply-on-approve executor for a non-pocket-write gated Nudge.
 
-    The 8 non-pocket-write gated proposal kinds (``_code_change`` /
-    ``_external_action`` / ``_fabric_objects`` / ``_pocket_create`` /
-    ``_instinct_rule`` / ``_belt_plan`` / ``_artifact_change`` /
-    ``_admin_action``) each park a write that only lands when its OWN executor
-    fires. The single-/bulk-approve HTTP path
-    (``ee.instinct.router.bulk_approve_actions``) dispatches these per blob
-    kind; the Mission Control façade must do the same or a bulk-approved
-    admin / external / etc. Nudge flips to ``approved`` and STRANDS the write
-    (no billing checkout url, no connector call, no admin write) — the exact
-    execution gap the pocket-write path already closes.
+    Every gated proposal kind other than ``_pocket_write`` (belt code change,
+    external action, fabric objects, ship action, growth send, pocket create,
+    instinct rule, fabric conflict, belt plan, artifact change, admin action)
+    parks a write that only lands when its OWN executor fires. The dispatch is
+    ``instinct.closers.execute_approved_gated``, the same function the router's
+    ``bulk_approve_actions`` runs, so an approval from the tray does exactly what
+    an approval from the Instinct API does: ``human.corrected(accepted)`` with
+    the ``agent.proposed`` id as causation, then the executor, which owns the
+    chain close. A growth send therefore dispatches its email and its draft
+    leaves ``proposed``.
 
-    We reuse the router's blob accessors + the shared
-    ``_code_change_proposed_event_id`` causation helper (lazy import — no
-    module-top instinct→mission_control coupling) and each kind's own
-    executor, which OWNS its Decision-Graph chain close. This mirrors the
-    router's dispatch, it does not fork the executor logic (the executors are
-    unchanged). Emits the per-item ``human.corrected(accepted)`` first
-    (bulk-approve has no edit surface, so disposition is always ``accepted``),
-    threading the ``agent.proposed`` id as causation, exactly like the router.
-
-    Returns True when a gated (non-pocket-write) executor was dispatched,
-    False when the Action carries no such blob (so the caller can fall through
-    to the pocket-write path). Raising is left to the caller's per-item
-    isolation wrapper.
+    Returns True when a gated executor ran, False when the Action carries no
+    such blob (the caller falls through to the pocket-write path). Executor
+    errors propagate to the caller's per-item isolation wrapper.
     """
-    from pocketpaw_ee.instinct.chain_emitters import _code_change_proposed_event_id
-    from pocketpaw_ee.instinct.router import (
-        _admin_action_blob,
-        _artifact_change_blob,
-        _belt_plan_blob,
-        _code_change_blob,
-        _emit_human_corrected,
-        _external_action_blob,
-        _fabric_objects_blob,
-        _instinct_rule_blob,
-        _pocket_create_blob,
+    from pocketpaw_ee.instinct import closers
+
+    return await closers.execute_approved_gated(
+        action, user_id=ctx.user_id, workspace_id=ctx.workspace_id or "", note=note
     )
 
-    workspace_id = ctx.workspace_id or ""
 
-    # (blob-accessor, "module path", "executor attr") — same order + executors
-    # the router's bulk_approve_actions dispatch uses. Lazy-imported per hit so
-    # the façade keeps no module-top dependency on the executor packages.
-    dispatch: list[tuple[Any, str, str]] = [
-        (_code_change_blob, "pocketpaw_ee.cloud.belt.executor", "execute_approved_change"),
-        (
-            _external_action_blob,
-            "pocketpaw_ee.cloud.external_actions.executor",
-            "execute_approved_external_action",
-        ),
-        (
-            _fabric_objects_blob,
-            "pocketpaw_ee.cloud.fabric_proposals.executor",
-            "execute_approved_fabric_objects",
-        ),
-        (
-            _pocket_create_blob,
-            "pocketpaw_ee.cloud.pocket_proposals.executor",
-            "execute_approved_pocket_create",
-        ),
-        (
-            _instinct_rule_blob,
-            "pocketpaw_ee.cloud.instinct_rule_proposals.executor",
-            "execute_approved_instinct_rule",
-        ),
-        (_belt_plan_blob, "pocketpaw_ee.cloud.mandates.executor", "execute_approved_plan"),
-        (
-            _artifact_change_blob,
-            "pocketpaw_ee.versions.instinct_executor",
-            "execute_approved_change",
-        ),
-        (
-            _admin_action_blob,
-            "pocketpaw_ee.cloud.admin_proposals.executor",
-            "execute_approved_admin_action",
-        ),
-    ]
-
-    for blob_of, module_path, executor_attr in dispatch:
-        blob = blob_of(action)
-        if blob is None:
-            continue
-        import importlib
-
-        human_event_id = _emit_human_corrected(
-            blob=blob,
-            action=action,
-            user_id=ctx.user_id,
-            workspace_id=workspace_id,
-            disposition="accepted",
-            note=None,
-            causation_override=_code_change_proposed_event_id(blob),
-        )
-        executor = getattr(importlib.import_module(module_path), executor_attr)
-        await executor(action, human_event_id=human_event_id)
-        return True
-
-    return False
-
-
-async def _execute_bulk_approved_nudge(action: Any, *, ctx: RequestContext) -> dict[str, Any]:
+async def _execute_bulk_approved_nudge(
+    action: Any, *, ctx: RequestContext, note: str | None = None
+) -> dict[str, Any]:
     """Execute one bulk-approved Nudge's parked write + emit chain.
 
     Mirrors the single-/bulk-approve HTTP path
@@ -757,7 +713,7 @@ async def _execute_bulk_approved_nudge(action: Any, *, ctx: RequestContext) -> d
     # exactly like the router's bulk-approve dispatch. On a hit the executor
     # ran (and owns its chain close) — report executed and stop.
     try:
-        if await _execute_gated_bulk_approved_nudge(action, ctx=ctx):
+        if await _execute_gated_bulk_approved_nudge(action, ctx=ctx, note=note):
             return {"id": action_id, "executed": True, "error": None}
     except Exception as exc:  # noqa: BLE001 — per-item isolation
         logger.exception(
@@ -781,7 +737,7 @@ async def _execute_bulk_approved_nudge(action: Any, *, ctx: RequestContext) -> d
             user_id=ctx.user_id,
             workspace_id=workspace_id,
             disposition="accepted",
-            note=None,
+            note=note,
         )
         _emit_policy_evaluated_approved(
             blob=blob,
@@ -916,7 +872,7 @@ async def agent_bulk_approve(
         # W0c — execute each approved Nudge's parked write + emit its chain,
         # preserving the bulk_approve ordering and isolating per-item errors.
         for action in nudge_approved:
-            executed.append(await _execute_bulk_approved_nudge(action, ctx=ctx))
+            executed.append(await _execute_bulk_approved_nudge(action, ctx=ctx, note=body.note))
 
     _record_deep_work_audit(
         workspace_id=ctx.workspace_id,
@@ -941,7 +897,11 @@ async def agent_bulk_approve(
 async def agent_bulk_reject(
     ctx: RequestContext, body: BulkActionRequest | dict[str, Any]
 ) -> dict[str, Any]:
-    """Reject N pending items in one call. ``reason`` is required.
+    """Reject N pending items in one call.
+
+    ``reason`` is required when more than one id is given. A single-id reject
+    (the tray's per-card reject, where the reason is optional) with no reason
+    records ``DEFAULT_REJECT_REASON`` instead of failing.
 
     Handles both Tasks (``task:`` prefix) and Instinct Nudges (bare or
     ``nudge:`` prefix) — mirrors the same split that ``agent_bulk_approve``
@@ -953,13 +913,21 @@ async def agent_bulk_reject(
     on every audit row's ``context.reason`` so the soul-bridge correction
     pipeline can learn from bulk rejects the same way it learns from
     single-item rejects.
+
+    Each rejected Nudge then runs ``instinct.closers.close_rejected_action``, the
+    same per-kind close the router's ``bulk_reject_actions`` runs: the
+    ``human.corrected`` + ``decision.completed(rejected)`` chain emits and the
+    kind's reject hook (a growth send flips its draft to ``rejected``).
     """
     body = BulkActionRequest.model_validate(body)
-    if not body.reason:
-        raise ValidationError(
-            "mission_control.reason_required",
-            "bulk-reject requires a reason — pass a non-empty string in ``reason``.",
-        )
+    reason = body.reason or ""
+    if not reason.strip():
+        if len(body.ids) != 1:
+            raise ValidationError(
+                "mission_control.reason_required",
+                "bulk-reject requires a reason — pass a non-empty string in ``reason``.",
+            )
+        reason = DEFAULT_REJECT_REASON
     workspace_id = _require_workspace(ctx)
 
     from uuid import uuid4
@@ -994,7 +962,7 @@ async def agent_bulk_reject(
                 result = await tasks_service.agent_block_task(
                     ctx,
                     task_id,
-                    BlockTaskRequest(reason=body.reason),
+                    BlockTaskRequest(reason=reason),
                 )
                 rejected.append(result.model_dump(mode="json"))
             except Exception as e:
@@ -1010,13 +978,25 @@ async def agent_bulk_reject(
             store, nudge_store_ids, visible, workspace_id
         )
         nudge_rejected, nudge_missing, _ = await store.bulk_reject(
-            eligible, reason=body.reason, rejector=ctx.user_id
+            eligible, reason=reason, rejector=ctx.user_id
         )
         rejected.extend(a.model_dump(mode="json") for a in nudge_rejected)
         missing.extend(nudge_id_map.get(mid, mid) for mid in nudge_missing)
         missing.extend(nudge_id_map.get(bid, bid) for bid in blocked)
 
-    # no-event: per-item block/reject inside the loops already emit events
+        from pocketpaw_ee.instinct import closers
+
+        for action in nudge_rejected:
+            try:
+                await closers.close_rejected_action(
+                    action, user_id=ctx.user_id, workspace_id=workspace_id, reason=reason
+                )
+            except Exception:  # noqa: BLE001 — per-item isolation
+                logger.exception(
+                    "mission_control.bulk_reject: reject close failed for %s", action.id
+                )
+
+    # no-event: the per-kind closers above emit the Decision-Graph chain events
     _record_deep_work_audit(
         workspace_id=ctx.workspace_id,
         actor_id=ctx.user_id or "system",

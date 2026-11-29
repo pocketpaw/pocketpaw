@@ -708,14 +708,168 @@ class TestBulkApproveService:
         assert hidden.id in result["missing"]
 
     @pytest.mark.asyncio
-    async def test_bulk_reject_requires_reason(self, store: InstinctStore) -> None:
+    async def test_multi_reject_without_reason_is_still_422(self, store: InstinctStore) -> None:
         a = await store.propose("p1", "A", "", "", _trigger())
-        with pytest.raises(ValidationError) as exc:
-            await mc_service.agent_bulk_reject(
-                _ctx(),
-                BulkActionRequest(ids=[a.id], reason=None),
+        b = await store.propose("p1", "B", "", "", _trigger())
+        for reason in (None, ""):
+            with pytest.raises(ValidationError) as exc:
+                await mc_service.agent_bulk_reject(
+                    _ctx(),
+                    BulkActionRequest(ids=[a.id, b.id], reason=reason),
+                )
+            assert exc.value.code == "mission_control.reason_required"
+        assert (await store.get_action(a.id)).status.value == "pending"
+
+    @pytest.mark.asyncio
+    async def test_single_reject_without_reason_succeeds(self, store: InstinctStore) -> None:
+        """The tray's per-card reject labels the reason optional: one id with no
+        reason rejects with a default reason instead of a 422."""
+        a = await store.propose("p1", "A", "", "", _trigger())
+        for reason in (None, "", "   "):
+            b = await store.propose("p1", "B", "", "", _trigger())
+            result = await mc_service.agent_bulk_reject(
+                _ctx(), BulkActionRequest(ids=[b.id], reason=reason)
             )
-        assert exc.value.code == "mission_control.reason_required"
+            assert [row["id"] for row in result["rejected"]] == [b.id]
+            assert result["rejected"][0]["rejected_reason"] == "Rejected without a reason"
+        assert (await store.get_action(a.id)).status.value == "pending"
+
+
+def _growth_send_params(workspace_id: str = "w1", **overrides) -> dict:
+    """The ``_growth_send`` blob ``growth.propose.propose_growth_send`` stores."""
+    blob = {
+        "kind": "growth_send",
+        "schema": 1,
+        "workspace_id": workspace_id,
+        "draft_id": "d-1",
+        "prospect_id": "p-1",
+        "channel": "email",
+        "prospect_name": "Ada",
+        "prospect_company": "Acme",
+        "recipient": "ada@acme.com",
+        "preview": {"subject": "Hi Ada", "body": "Line one\nLine two"},
+        "idempotency_key": f"{workspace_id}:growth_send:d-1",
+        "requested_by": "u1",
+        "summary": "Send email outreach to Ada (Acme).",
+        "correlation_id": None,
+        "proposed_event_id": None,
+        "outcome": None,
+    }
+    blob.update(overrides)
+    return {"_growth_send": blob}
+
+
+class TestGrowthSendThroughTheTray:
+    """The Approvals tray drives the façade. A growth send approved there must
+    dispatch (the router's ``execute_approved_growth_send`` hook), and one
+    rejected there must flip its draft (``mark_growth_send_rejected``)."""
+
+    @pytest.mark.asyncio
+    async def test_bulk_approve_dispatches_the_growth_send(
+        self, monkeypatch, store: InstinctStore
+    ) -> None:
+        fired: list[str] = []
+
+        async def _spy(action, *, human_event_id=None):
+            fired.append(str(action.id))
+
+        monkeypatch.setattr("pocketpaw_ee.cloud.growth.executor.execute_approved_growth_send", _spy)
+        a = await store.propose(
+            "w1",
+            "Outreach",
+            "",
+            "",
+            _trigger(),
+            parameters=_growth_send_params(),
+            workspace_id="w1",
+        )
+
+        result = await mc_service.agent_bulk_approve(
+            _ctx(workspace_id="w1"), BulkActionRequest(ids=[f"nudge:{a.id}"])
+        )
+
+        assert [row["id"] for row in result["approved"]] == [a.id]
+        assert fired == [a.id]
+        assert result["executed"] == [{"id": a.id, "executed": True, "error": None}]
+
+    @pytest.mark.asyncio
+    async def test_bulk_reject_marks_the_growth_draft_rejected(
+        self, monkeypatch, store: InstinctStore
+    ) -> None:
+        marked: list[tuple[str, str]] = []
+
+        async def _spy(action, reason):
+            marked.append((str(action.id), reason))
+
+        monkeypatch.setattr("pocketpaw_ee.cloud.growth.executor.mark_growth_send_rejected", _spy)
+        a = await store.propose(
+            "w1",
+            "Outreach",
+            "",
+            "",
+            _trigger(),
+            parameters=_growth_send_params(),
+            workspace_id="w1",
+        )
+
+        result = await mc_service.agent_bulk_reject(
+            _ctx(workspace_id="w1"), BulkActionRequest(ids=[a.id], reason="tone is off")
+        )
+
+        assert [row["id"] for row in result["rejected"]] == [a.id]
+        assert marked == [(a.id, "tone is off")]
+
+    @pytest.mark.asyncio
+    async def test_work_item_carries_the_growth_send_preview(self, store: InstinctStore) -> None:
+        a = await store.propose(
+            "w1",
+            "Outreach",
+            "Send email outreach to Ada (Acme).",
+            "Approve to send",
+            _trigger(),
+            parameters=_growth_send_params(),
+            workspace_id="w1",
+        )
+        plain = await store.propose("p1", "Plain", "", "", _trigger())
+
+        items = await mc_service.agent_list_work_items(
+            _ctx(workspace_id="w1"), ListWorkItemsRequest()
+        )
+        by_id = {it.source_id: it for it in items}
+
+        assert by_id[a.id].preview.model_dump() == {
+            "kind": "growth_send",
+            "channel": "email",
+            "recipient": "ada@acme.com",
+            "subject": "Hi Ada",
+            "body": "Line one\nLine two",
+        }
+        assert by_id[plain.id].preview is None
+
+    @pytest.mark.asyncio
+    async def test_preview_tolerates_a_blob_from_before_the_recipient(
+        self, store: InstinctStore
+    ) -> None:
+        params = _growth_send_params()
+        del params["_growth_send"]["recipient"]
+        params["_growth_send"]["channel"] = "linkedin"
+        params["_growth_send"]["preview"] = {"subject": None, "body": "Hello"}
+        a = await store.propose(
+            "w1", "Outreach", "", "", _trigger(), parameters=params, workspace_id="w1"
+        )
+
+        items = await mc_service.agent_list_work_items(
+            _ctx(workspace_id="w1"), ListWorkItemsRequest()
+        )
+        item = next(it for it in items if it.source_id == a.id)
+
+        assert item.preview.model_dump() == {
+            "kind": "growth_send",
+            "channel": "linkedin",
+            "recipient": None,
+            "subject": None,
+            "body": "Hello",
+        }
 
 
 # ---------------------------------------------------------------------------

@@ -47,7 +47,7 @@ from datetime import UTC, datetime
 
 from pocketpaw_ee.cloud.growth import connector as growth_connector
 from pocketpaw_ee.cloud.growth import service as growth_service
-from pocketpaw_ee.cloud.growth.domain import Draft
+from pocketpaw_ee.cloud.growth.domain import Draft, dispatch_recipient
 
 logger = logging.getLogger(__name__)
 
@@ -83,7 +83,7 @@ async def dispatch_email(draft_id: str) -> None:
 
     workspace_id = draft.workspace_id
     prospect = await growth_service.get_prospect_for_dispatch(workspace_id, draft.prospect_id)
-    to_address = next((e for e in (prospect.emails if prospect else ()) if e and "@" in e), "")
+    to_address = dispatch_recipient(EMAIL_CHANNEL, prospect)
 
     try:
         sent = await growth_connector.send_email(

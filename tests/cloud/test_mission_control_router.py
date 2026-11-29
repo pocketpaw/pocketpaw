@@ -167,16 +167,29 @@ class TestBulkApproveEndpoint:
 
 class TestBulkRejectEndpoint:
     @pytest.mark.asyncio
-    async def test_reason_required_in_body(self, store: InstinctStore) -> None:
+    async def test_multi_reject_without_reason_is_422(self, store: InstinctStore) -> None:
         a = await store.propose("p1", "A", "", "", _trigger())
+        b = await store.propose("p1", "B", "", "", _trigger())
         with TestClient(_build_app()) as client:
             resp = client.post(
                 "/api/v1/mission-control/items/bulk-reject",
-                json={"ids": [a.id]},
+                json={"ids": [a.id, b.id]},
             )
         # Service raises a ValidationError -> CloudError 422.
         assert resp.status_code == 422
         assert resp.json()["error"]["code"] == "mission_control.reason_required"
+
+    @pytest.mark.asyncio
+    async def test_single_reject_without_reason_succeeds(self, store: InstinctStore) -> None:
+        a = await store.propose("p1", "A", "", "", _trigger())
+        with TestClient(_build_app()) as client:
+            resp = client.post(
+                "/api/v1/mission-control/items/bulk-reject",
+                json={"ids": [a.id], "reason": ""},
+            )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["rejected"][0]["rejected_reason"] == "Rejected without a reason"
 
     @pytest.mark.asyncio
     async def test_bulk_reject_writes_reason_through(self, store: InstinctStore) -> None:
