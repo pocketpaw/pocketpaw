@@ -6,7 +6,8 @@
 # Covers: each row done and todo; skip persists and is idempotent; un-skip; done
 # beats skipped; an unknown key is a 422; the blueprint row reads the approved
 # version only; the accounts row goes through ``list_accounts``, counts only
-# enabled accounts and reads todo on any error or a slow read; tenancy on
+# enabled accounts and reads todo on any error or a slow read; daily drafts need
+# the active switch, an approved plan and an account; tenancy on
 # workspace and on profile; a member can read and skip; the mapper round trip.
 
 from __future__ import annotations
@@ -172,7 +173,8 @@ async def test_accounts_row_reads_todo_on_any_error(w1, monkeypatch):
 
     monkeypatch.setattr(fake, "list_integrations", _boom)
     states = await _states(w1, pid)
-    assert (states["accounts"], states["daily_drafts"]) == ("todo", "done")
+    # Daily drafts need a connected account, so a failed read keeps both todo.
+    assert (states["accounts"], states["daily_drafts"]) == ("todo", "todo")
 
 
 async def test_accounts_row_reads_todo_when_the_lookup_is_slow(w1, monkeypatch):
@@ -217,6 +219,21 @@ async def test_accounts_row_goes_through_the_accounts_list_lookup(w1, monkeypatc
     assert calls == [pid]
 
 
+async def test_daily_drafts_need_an_approved_plan_and_an_account(w1):
+    # The switch alone drafts nothing: the worker needs an approved plan to write
+    # from and an account to post to.
+    pid = await _profile(active=True)
+    assert (await _states(w1, pid))["daily_drafts"] == "todo"
+    await _blueprint(pid, "approved")
+    assert (await _states(w1, pid))["daily_drafts"] == "todo"
+    await _connect(pid)
+    assert (await _states(w1, pid))["daily_drafts"] == "done"
+    await ProfileDoc.find_one({"_id": (await ProfileDoc.get(pid)).id}).update(
+        {"$set": {"active": False}}
+    )
+    assert (await _states(w1, pid))["daily_drafts"] == "todo"
+
+
 # --- skip ----------------------------------------------------------------------------
 
 
@@ -239,6 +256,8 @@ async def test_skip_persists_is_idempotent_and_un_skips(w1):
 
 async def test_done_beats_skipped(w1):
     pid = await _profile(github_repos=["acme/web"], active=True)
+    await _blueprint(pid, "approved")
+    await _connect(pid)
     await _skip(w1, pid, "repos")
     await _skip(w1, pid, "daily_drafts")
     states = await _states(w1, pid)
@@ -254,8 +273,8 @@ async def test_an_unknown_key_is_422(w1, key):
 
 
 async def test_an_archived_brand_is_still_read_by_id(w1):
-    pid = await _profile(archived_at=datetime(2030, 1, 1, tzinfo=UTC), active=True)
-    assert (await _states(w1, pid))["daily_drafts"] == "done"
+    pid = await _profile(archived_at=datetime(2030, 1, 1, tzinfo=UTC), github_repos=["a/b"])
+    assert (await _states(w1, pid))["repos"] == "done"
     assert (await _skip(w1, pid, "scan")).status_code == 200
 
 
