@@ -651,13 +651,16 @@ class TestDraftingClaim:
         )
         seam(FakeWriter(EMAIL))
         assert (await _draft(w1, p["id"])).status_code in (200, 201)
+        assert await _drafting_claim(p["id"]) is None
 
     @pytest.mark.asyncio
-    async def test_the_claim_is_cleared_after_a_failed_run(self, w1, seam):
+    async def test_the_claim_is_cleared_after_a_failed_run(self, w1, seam, recording_bus):
         p = await _create(w1, emails=["dana@acme.com"])
         seam(FakeWriter(exc=RuntimeError("boom")))
         assert (await _draft(w1, p["id"])).status_code == 502
         assert await _drafting_claim(p["id"]) is None
+        events = [e for e in recording_bus.events if e.type == "growth.prospect.updated"]
+        assert [e.data["reason"] for e in events] == ["draft_failed"]
 
     @pytest.mark.asyncio
     async def test_finished_drafts_are_announced(self, w1, seam, recording_bus):

@@ -646,3 +646,30 @@ class TestResearchClaim:
         ]
         assert all(e.data["workspace_id"] == "w1" for e in events)
         assert all(e.data["prospect_id"] == p["id"] for e in events)
+
+
+class TestRunTimeout:
+    @pytest.mark.asyncio
+    async def test_a_run_past_the_timeout_fails_and_releases(self, w1, seam, monkeypatch):
+        import asyncio
+
+        from pocketpaw_ee.cloud.growth import service as growth_service
+
+        monkeypatch.setattr(growth_service, "RUN_TIMEOUT", timedelta(milliseconds=50))
+        p = await _create(w1)
+
+        class Slow(FakeProspectResearch):
+            async def __call__(self, prospect, icp):
+                await asyncio.sleep(5)
+                return await super().__call__(prospect, icp)
+
+        seam(Slow(_found()))
+        resp = await _research(w1, p["id"])
+        assert resp.status_code == 502, resp.text
+        assert "prospect.research_failed" in resp.text
+        assert await _claim_of(p["id"]) is None
+
+    def test_the_timeout_is_below_the_claim_ttl(self):
+        from pocketpaw_ee.cloud.growth import service as growth_service
+
+        assert growth_service.RUN_TIMEOUT < growth_service.RUN_CLAIM_TTL

@@ -42,12 +42,14 @@
 # ``drafting_started_at``, 409 ``prospect.research_in_progress`` /
 # ``prospect.drafting_in_progress``), and the ICP preview and discovery sweep
 # share a per-ICP ``run_started_at`` claim (409 ``icp.run_in_progress``). Claims
-# live on the raw row, off the models, and go stale after ``RUN_CLAIM_TTL``.
-# Research and drafting emit ``growth.prospect.updated``; other writes carry
+# live on the raw row, off the models, and go stale after ``RUN_CLAIM_TTL``;
+# every claimed agent run is cut off at ``RUN_TIMEOUT`` (below the TTL).
+# Research and drafting emit ``growth.prospect.updated`` (failures too); others carry
 # ``# no-event:`` markers (their views poll).
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
 import re
@@ -1206,7 +1208,9 @@ async def preview_icp(ctx: RequestContext, icp_id: str) -> IcpPreviewResponse:
             "icp.run_in_progress", "This hunt is already running, try again shortly"
         )
     try:
-        preview = await growth_discovery.preview_discovery(workspace_id, icp_id, research_fn)
+        preview = await growth_discovery.preview_discovery(
+            workspace_id, icp_id, bounded_research_fn(research_fn)
+        )
     finally:
         await release_icp_run(workspace_id, icp_id, stamp)
     response = IcpPreviewResponse(
@@ -1300,6 +1304,24 @@ _LIVE_DRAFT_STATUSES = ("draft", "proposed", "approved", "sent")
 # matches its own stamp exactly and never clears a newer claim.
 
 RUN_CLAIM_TTL = timedelta(minutes=10)
+# Every claimed agent run is cut off below the TTL, so a claim never goes stale
+# (and gets reclaimed) under a run that is still going.
+RUN_TIMEOUT = RUN_CLAIM_TTL - timedelta(minutes=1)
+
+
+async def _bounded(awaitable: Any) -> Any:
+    """Await a claimed agent run; ``TimeoutError`` past ``RUN_TIMEOUT``."""
+    return await asyncio.wait_for(awaitable, RUN_TIMEOUT.total_seconds())
+
+
+def bounded_research_fn(fn: Any) -> Any:
+    """``fn`` cut off at ``RUN_TIMEOUT``: the discovery preview and sweep pass this,
+    so a timeout is an ordinary research failure there (an ``error`` result)."""
+
+    async def run(request: Any) -> Any:
+        return await _bounded(fn(request))
+
+    return run
 
 
 def _claim_stamp() -> datetime:
@@ -1581,16 +1603,18 @@ async def research_prospect(ctx: RequestContext, prospect_id: str) -> ProspectRe
         "prospect.research_in_progress",
         "This prospect is already being researched",
     )
-    await _emit_prospect(doc, "research_started", research_running=True)
     reason = "research_failed"
     try:
+        await _emit_prospect(doc, "research_started", research_running=True)
         icp, target_source = await _research_target(workspace_id, doc)
         try:
-            outcome = await research_fn(_to_domain(doc), icp)
+            outcome = await _bounded(research_fn(_to_domain(doc), icp))
         except CloudError:
             raise
         except growth_researcher.ResearchUnavailable as exc:
             raise CloudError(502, "prospect.research_failed", f"Research failed: {exc}") from exc
+        except TimeoutError as exc:
+            raise CloudError(502, "prospect.research_failed", "The research run timed out") from exc
         except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "growth: research run failed for prospect=%s", prospect_id, exc_info=True
@@ -1725,6 +1749,7 @@ async def draft_prospect(
         "prospect.drafting_in_progress",
         "First-touch drafts are already being written for this prospect",
     )
+    reason = "draft_failed"
     try:
         # Re-checked under the claim: a run that finished between the read
         # above and the claim has already drafted these channels.
@@ -1741,9 +1766,10 @@ async def draft_prospect(
         response = await _write_first_touches(
             ctx, workspace_id, doc, body, writer_fn, eligible, skipped
         )
+        reason = "drafted"
     finally:
         await _release_prospect(doc, "drafting_started_at", stamp)
-    await _emit_prospect(doc, "drafted")
+        await _emit_prospect(doc, reason)
     return response
 
 
@@ -1770,11 +1796,15 @@ async def _write_first_touches(
     if sign_off:
         extra["sign_off"] = sign_off
     try:
-        written = await writer_fn(_to_domain(doc), icp, list(eligible), body.instructions, **extra)
+        written = await _bounded(
+            writer_fn(_to_domain(doc), icp, list(eligible), body.instructions, **extra)
+        )
     except CloudError:
         raise
     except ResearchUnavailable as exc:
         raise CloudError(502, "prospect.draft_failed", f"Drafting failed: {exc}") from exc
+    except TimeoutError as exc:
+        raise CloudError(502, "prospect.draft_failed", "The writer run timed out") from exc
     except Exception as exc:  # noqa: BLE001
         logger.warning("growth: writer run failed for prospect=%s", prospect_id, exc_info=True)
         raise CloudError(502, "prospect.draft_failed", "The writer run failed") from exc

@@ -650,7 +650,7 @@ async def discovery_sweep(ctx: dict[str, Any], *, now: datetime | None = None) -
             logger.info("growth discovery: icp=%s is already running, skipped", icp.id)
             continue
         try:
-            await _sweep_one(icp, research_fn, now, counters)
+            await _sweep_one(icp, growth_service.bounded_research_fn(research_fn), now, counters)
         finally:
             await growth_service.release_icp_run(icp.workspace_id, icp.id, stamp)
 

@@ -727,3 +727,24 @@ class TestRunClaim:
         await w1.post(f"{ICPS_URL}/{icp['id']}/preview")
         wired(FakeResearch(_company("acme-dental.com")))
         assert (await discovery_sweep({}))["ran"] == 1
+
+    @pytest.mark.asyncio
+    async def test_a_late_release_never_clears_a_newer_claim(self, w1):
+        from datetime import UTC, datetime, timedelta
+
+        from beanie import PydanticObjectId
+        from pocketpaw_ee.cloud.growth import service as growth_service
+        from pocketpaw_ee.cloud.models.icp import Icp as IcpDoc
+
+        icp = await _create_icp(w1)
+        rows = IcpDoc.get_pymongo_collection()
+        oid = PydanticObjectId(icp["id"])
+        # Run A claimed long ago and its claim has gone stale.
+        now = datetime.now(UTC).replace(tzinfo=None)
+        stamp_a = now.replace(microsecond=now.microsecond // 1000 * 1000) - timedelta(minutes=30)
+        await rows.update_one({"_id": oid}, {"$set": {"run_started_at": stamp_a}})
+        stamp_b = await growth_service.claim_icp_run("w1", icp["id"])
+        assert stamp_b is not None
+        await growth_service.release_icp_run("w1", icp["id"], stamp_a)
+        assert (await rows.find_one({"_id": oid}))["run_started_at"] == stamp_b
+        assert await growth_service.claim_icp_run("w1", icp["id"]) is None
