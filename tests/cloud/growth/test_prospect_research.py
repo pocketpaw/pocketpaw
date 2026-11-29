@@ -4,7 +4,10 @@
 # company and folds what comes back into the row. The write rules are the point:
 # fill gaps and never overwrite what a person typed, take emails only through
 # ``recordable_emails``, accept a LinkedIn URL only on linkedin.com, suggest a
-# tier only to an unqualified row, and never move status backwards.
+# tier only to an unqualified row, move to ``qualified`` only once there is a
+# tier, and never move status backwards. The target is the prospect's hunt,
+# else the brand's approved Blueprint audience, recorded as
+# ``research.target_source``.
 #
 # The agent is a fake installed on the ``ProspectResearchFn`` seam; one test
 # drives ``agent_prospect_research`` through a fake agent pool. No real run.
@@ -192,6 +195,17 @@ class TestPrompt:
             assert needle in text
         assert "never construct an address" in text
         assert "{" not in text and "}" not in text
+
+    def test_locations_are_asked_for_only_for_a_place_people_visit(self):
+        from pocketpaw_ee.cloud.growth.domain import Prospect
+
+        prospect = Prospect(
+            id="p1", workspace_id="w1", name="", company="", domain="acme.com", source="manual"
+        )
+        text = build_prospect_research_prompt(prospect)
+        line = next(x for x in text.splitlines() if x.strip().startswith("locations"))
+        assert "only" in line and "visit" in line
+        assert "leave it out" in text.split("locations", 1)[1].split("people", 1)[0]
 
 
 # ---------------------------------------------------------------------------
@@ -406,6 +420,86 @@ class TestWriteRules:
         body = (await _research(w1, p["id"])).json()
         assert body["whatsapp_number"] == "+15550001111"
         assert body["research"] is not None
+
+
+# ---------------------------------------------------------------------------
+# Status follows the tier; the target the run judged against
+# ---------------------------------------------------------------------------
+
+
+class TestStatusAndTarget:
+    @pytest.mark.asyncio
+    async def test_no_tier_leaves_the_row_new_but_researched(self, w1, seam):
+        seam(FakeProspectResearch(_found(profile={"summary": "S", "suggested_tier": ""})))
+        p = await _create(w1)
+        body = (await _research(w1, p["id"])).json()
+        assert (body["tier"], body["status"]) == ("unqualified", "new")
+        assert body["researched_at"] and body["research"]["summary"] == "S"
+
+    @pytest.mark.asyncio
+    async def test_a_human_set_tier_still_qualifies(self, w1, seam):
+        seam(FakeProspectResearch(_found(profile={"summary": "S"})))
+        p = await _create(w1, tier="b")
+        body = (await _research(w1, p["id"])).json()
+        assert (body["tier"], body["status"]) == ("b", "qualified")
+
+    @pytest.mark.asyncio
+    async def test_target_source_is_the_icp(self, w1, seam):
+        seam(FakeProspectResearch(_found()))
+        icp = await _create_icp(w1)
+        p = await _create(w1)
+        await _set(p["id"], icp_id=icp["id"])
+        assert (await _research(w1, p["id"])).json()["research"]["target_source"] == "icp"
+
+    @pytest.mark.asyncio
+    async def test_no_hunt_falls_back_to_the_brands_approved_blueprint(self, w1, seam):
+        fake = seam(FakeProspectResearch(_found()))
+        brand = await _brand_with_blueprint("approved")
+        p = await _create(w1, profile_id=brand)
+        body = (await _research(w1, p["id"])).json()
+        assert body["research"]["target_source"] == "blueprint"
+        target = fake.calls[-1][1]
+        assert "design studios" in target.criteria
+        assert "agencies over 50 people" in target.exclusions
+        text = build_prospect_research_prompt(fake.calls[-1][0], target)
+        assert "design studios" in text and "agencies over 50 people" in text
+
+    @pytest.mark.asyncio
+    async def test_no_hunt_and_no_approved_blueprint_has_no_target(self, w1, seam):
+        fake = seam(FakeProspectResearch(_found()))
+        brand = await _brand_with_blueprint("draft")
+        p = await _create(w1, profile_id=brand)
+        body = (await _research(w1, p["id"])).json()
+        assert body["research"]["target_source"] is None
+        assert fake.calls[-1][1] is None
+
+
+@pytest.mark.asyncio
+async def test_a_brandless_legacy_prospect_has_no_target(w1, seam):
+    fake = seam(FakeProspectResearch(_found()))
+    await _brand_with_blueprint("approved")
+    raw = {"workspace": "w1", "domain": "acme.com", "source": "manual"}
+    raw |= {"tier": "unqualified", "status": "new"}
+    pid = str((await ProspectDoc.get_pymongo_collection().insert_one(raw)).inserted_id)
+    body = (await _research(w1, pid)).json()
+    assert body["research"]["target_source"] is None
+    assert fake.calls[-1][1] is None
+
+
+async def _brand_with_blueprint(status: str) -> str:
+    from pocketpaw_ee.cloud.models.growth_blueprint import GrowthBlueprint as BlueprintDoc
+    from pocketpaw_ee.cloud.models.social_profile import SocialProfile
+
+    brand = SocialProfile(workspace="w1", company_name="Brand A")
+    await brand.insert()
+    await BlueprintDoc(
+        workspace="w1",
+        profile_id=str(brand.id),
+        version=1,
+        status=status,
+        audience={"target": "design studios", "not_for": ["agencies over 50 people"]},
+    ).insert()
+    return str(brand.id)
 
 
 # ---------------------------------------------------------------------------

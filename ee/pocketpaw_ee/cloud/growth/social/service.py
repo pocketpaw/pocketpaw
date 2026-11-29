@@ -42,7 +42,9 @@
 # Learning loop: one running experiment per profile; daily drafts alternate its
 # arms and are stamped. Learnings reach the ideas prompt only once approved.
 # ``setup_status`` derives the setup checklist (done beats a skip; the accounts
-# read is bounded at 4 s and never fatal); ``skip_setup`` edits ``setup_skipped``.
+# read is bounded at 4 s and never fatal; daily drafts count as done only when
+# the brand is active with an approved plan and an account); ``skip_setup``
+# edits ``setup_skipped``.
 # A profile upsert may set ``growth_branches`` (catalog branch ids, checked in dto);
 # ``growth_branches()`` is the read the approved Blueprint uses to pause plays.
 # ``scheduled_ideas`` / ``waiting_ideas`` are the weekly Plan's idea reads.
@@ -3857,8 +3859,10 @@ async def setup_status(ctx: RequestContext, profile_id: str | None = None) -> Se
         "blueprint": await social_blueprint.approved_for(workspace_id, profile.id) is not None,
         "accounts": await _has_accounts(ctx, profile.id),
         "repos": bool(profile.github_repos),
-        "daily_drafts": profile.active,
     }
+    # The switch alone drafts nothing: the worker needs an approved plan to write
+    # from and an account to post to.
+    done["daily_drafts"] = profile.active and done["blueprint"] and done["accounts"]
     skipped = set(profile.setup_skipped)
     return SetupStatusResponse(
         rows=[

@@ -137,6 +137,7 @@ async def list_prospects(
     source: ProspectSource | None = Query(default=None),
     project_id: str | None = Query(default=None, max_length=64),
     profile_id: str | None = Query(default=None, max_length=64),
+    unbranded: bool = Query(default=False),
     q: str | None = Query(default=None, max_length=200),
     sort: ProspectSort = Query(default="newest"),
     cursor: str | None = Query(default=None, max_length=200),
@@ -156,7 +157,9 @@ async def list_prospects(
     ``project_id`` scopes to one client's pipeline. Omitted means every
     project, which is the whole view for a workspace not using them; an empty
     string means the rows with no client assigned. ``profile_id`` scopes to
-    one brand; omitted or blank means every brand."""
+    one brand; omitted or blank means every brand. ``unbranded=true`` keeps
+    only the rows with no brand (null or missing ``profile_id``) and wins over
+    ``profile_id``."""
     return await growth_service.list_prospects(
         ctx,
         tier=tier,
@@ -164,6 +167,7 @@ async def list_prospects(
         source=source,
         project_id=project_id,
         profile_id=profile_id,
+        unbranded=unbranded,
         q=q,
         sort=sort,
         cursor=cursor,
@@ -185,6 +189,7 @@ async def prospect_facets(
     source: ProspectSource | None = Query(default=None),
     project_id: str | None = Query(default=None, max_length=64),
     profile_id: str | None = Query(default=None, max_length=64),
+    unbranded: bool = Query(default=False),
     q: str | None = Query(default=None, max_length=200),
     ctx: RequestContext = Depends(request_context),
 ) -> ProspectFacetsResponse:
@@ -201,6 +206,7 @@ async def prospect_facets(
         source=source,
         project_id=project_id,
         profile_id=profile_id,
+        unbranded=unbranded,
         q=q,
     )
 

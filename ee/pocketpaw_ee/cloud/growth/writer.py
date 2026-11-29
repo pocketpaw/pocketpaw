@@ -14,7 +14,10 @@
 #
 # With the brand's approved Blueprint (``blueprint``), the prompt carries its
 # identity, audience and voice as a fenced data block (``analyst.blueprint_lines``);
-# without one it is the prospect and ICP alone.
+# without one it is the prospect and ICP alone. When every address on file is a
+# shared role inbox (``ROLE_INBOXES``), the prompt drops the contact name and asks
+# for a team greeting. ``sign_off`` (the sender and brand, from the draft service)
+# becomes a "Sign off as" line.
 #
 # The parser never raises: an unreadable answer is zero drafts, which the
 # service turns into a 502.
@@ -136,19 +139,59 @@ def _research_lines(prospect: Prospect) -> list[str]:
     return lines
 
 
+# Local parts of a shared inbox nobody in particular reads as themselves.
+ROLE_INBOXES = frozenset(
+    ("sales", "info", "hello", "contact", "support", "team", "hi", "admin", "office")
+)
+
+
+def only_role_inboxes(emails: list[str] | tuple[str, ...]) -> bool:
+    """True when there is at least one entry and every one is a role inbox. An entry
+    with no ``@`` is not a role inbox, so it keeps the named greeting."""
+    return bool(emails) and all(
+        "@" in e and e.split("@", 1)[0].strip().lower() in ROLE_INBOXES for e in emails
+    )
+
+
+def one_line(text: str, cap: int = 80) -> str:
+    """Collapse whitespace and drop control characters, then cut at ``cap``."""
+    cleaned = "".join(c for c in " ".join(text.split()) if c.isprintable())
+    return cleaned[:cap].strip()
+
+
 def build_writer_prompt(
     prospect: Prospect,
     icp: Icp | None,
     channels: list[str],
     instructions: str = "",
     blueprint: GrowthBlueprint | None = None,
+    *,
+    sign_off: str = "",
 ) -> str:
     lines = ["Write first-touch outreach for this company.", ""]
     lines.append(f"Domain: {prospect.domain}")
-    if prospect.company.strip():
-        lines.append(f"Company: {prospect.company.strip()}")
-    if prospect.name.strip():
-        lines.append(f"Contact: {prospect.name.strip()}")
+    company = prospect.company.strip()
+    if company:
+        lines.append(f"Company: {company}")
+    # The shared-inbox rule is about email only: a LinkedIn or WhatsApp message
+    # still reaches the named contact.
+    shared = "email" in channels and only_role_inboxes(prospect.emails)
+    name = prospect.name.strip()
+    others = [c for c in channels if c != "email"]
+    if name and (not shared or others):
+        lines.append(f"Contact: {name}")
+    if shared:
+        team = f'"Hi {company} team"' if company else '"Hi team"'
+        note = (
+            "Every email address we have is a shared inbox ("
+            + ", ".join(prospect.emails)
+            + f"). Greet the team, for example {team}, not a named person."
+        )
+        if others:
+            note = "For email: " + note
+            if name:
+                note += f" For {', '.join(others)}: greet {name} by name."
+        lines.append(note)
     research = _research_lines(prospect)
     lines += ["", "What we know about them:"]
     lines += research or ["Nothing beyond the name and domain. Keep the copy general and honest."]
@@ -157,6 +200,8 @@ def build_writer_prompt(
     if blueprint is not None:
         lines += blueprint_lines(blueprint, ("identity", "audience", "voice"))
     lines += ["", "Write for these channels only: " + ", ".join(channels)]
+    if sign_off.strip():
+        lines.append(f"Sign off as: {one_line(sign_off, 200)}")
     if instructions.strip():
         lines += [
             "",
@@ -224,6 +269,7 @@ class WriterFn(Protocol):
         instructions: str,
         *,
         blueprint: GrowthBlueprint | None = None,
+        sign_off: str = "",
     ) -> tuple[WrittenDraft, ...]: ...
 
 
@@ -246,6 +292,7 @@ async def agent_write_drafts(
     instructions: str = "",
     *,
     blueprint: GrowthBlueprint | None = None,
+    sign_off: str = "",
 ) -> tuple[WrittenDraft, ...]:
     """The production ``WriterFn``. Raises ``ResearchUnavailable`` when the
     agent cannot be set up or the run errors."""
@@ -260,7 +307,9 @@ async def agent_write_drafts(
         raise ResearchUnavailable("the writer agent could not be set up in this workspace")
 
     session_key = f"growth-writer:{prospect.workspace_id}:{prospect.id}:{_run_stamp()}"
-    prompt = build_writer_prompt(prospect, icp, channels, instructions, blueprint)
+    prompt = build_writer_prompt(
+        prospect, icp, channels, instructions, blueprint, sign_off=sign_off
+    )
     try:
         text = await run_agent_text(agent_id, prompt, session_key)
     except Exception:

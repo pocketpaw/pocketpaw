@@ -22,13 +22,15 @@
 # prospect's; anything else gets the workspace's oldest brand, created on first
 # use. Legacy rows may still hold null (the backfill script fixes them). Every
 # list / queue read takes an optional ``profile_id`` filter (``_with_profile``);
-# absent or blank means every row.
+# absent or blank means every row. The prospect list and facets also take
+# ``unbranded`` for the rows with no brand at all.
 # ``draft_prospect`` hands the writer the brand's approved Blueprint and stamps
 # its version on each draft (``blueprint_version``, server-set, never sent in).
 # ``propose_send`` / ``propose_send_batch`` file one gated Instinct proposal
 # per draft. Queues: the LinkedIn manual queue + markdown export, and
 # ``delivery_queue`` (per channel, latest MessageLog row attached).
-# ``deliver_approved`` and the growth settings drive mock delivery.
+# ``deliver_approved`` and the growth settings drive mock delivery; the settings
+# read also reports ``social_provider`` (the social data key is configured).
 #
 # MessageLog is the delivery audit and WhatsApp compliance record, one row per
 # ATTEMPT (``record_message_log``, ``record_delivery_attempt`` /
@@ -389,9 +391,15 @@ def _prospect_filters(
     source: str | None = None,
     project_id: str | None = None,
     profile_id: str | None = None,
+    unbranded: bool = False,
     q: str | None = None,
 ) -> dict[str, Any]:
     """Build the tenant-scoped Mongo filter shared by list / facets / count.
+
+    ``unbranded`` keeps only the legacy rows with no brand (``profile_id``
+    null or missing) and wins over ``profile_id``. A blank ``profile_id``
+    still means every brand, so the explicit flag is the only way to ask for
+    the unbranded bucket.
 
     ``project_id`` scopes to one client's pipeline. It is three-valued like
     ``tasks``: ``None`` is "every project" (the default — a workspace not using
@@ -419,7 +427,12 @@ def _prospect_filters(
         filters["source"] = source
     if project_id is not None:
         filters["project_id"] = project_id or None
-    _with_profile(filters, profile_id)
+    if unbranded:
+        # Mongo's ``{field: None}`` matches both an explicit null and a
+        # missing key, which is how pre-brand rows really sit.
+        filters["profile_id"] = None
+    else:
+        _with_profile(filters, profile_id)
     if q is not None and q.strip():
         pattern = _escape_regex(q)
         filters["$or"] = [
@@ -573,6 +586,7 @@ async def list_prospects(
     source: str | None = None,
     project_id: str | None = None,
     profile_id: str | None = None,
+    unbranded: bool = False,
     q: str | None = None,
     sort: str = "newest",
     cursor: str | None = None,
@@ -600,6 +614,7 @@ async def list_prospects(
         source=source,
         project_id=project_id,
         profile_id=profile_id,
+        unbranded=unbranded,
         q=q,
     )
 
@@ -659,6 +674,7 @@ async def prospect_facets(
     source: str | None = None,
     project_id: str | None = None,
     profile_id: str | None = None,
+    unbranded: bool = False,
     q: str | None = None,
 ) -> ProspectFacetsResponse:
     """Counts per tier / status / source for the filter chips.
@@ -682,7 +698,9 @@ async def prospect_facets(
     # own: it is not a chip the user toggles inside the list, it is which
     # client's list they are looking at. Counts for the other three must be
     # scoped to that client or the chips describe a pipeline nobody is viewing.
-    outer = _prospect_filters(workspace_id, project_id=project_id, profile_id=profile_id, q=q)
+    outer = _prospect_filters(
+        workspace_id, project_id=project_id, profile_id=profile_id, unbranded=unbranded, q=q
+    )
 
     branches: dict[str, list[dict[str, Any]]] = {}
     for block, (field, _order) in _PROSPECT_FACETS.items():
@@ -1303,16 +1321,22 @@ def _research_brief_from(profile: ProspectResearch) -> str:
     return "\n\n".join(p for p in parts if p)
 
 
-def _apply_research(doc: _ProspectDoc, company: Any, now: datetime) -> None:
+def _apply_research(
+    doc: _ProspectDoc, company: Any, now: datetime, target_source: str | None = None
+) -> None:
     """Fold one research result into the prospect.
 
     Fills gaps and never overwrites what a person typed: name and company only
     when blank, emails and sources merged, LinkedIn only when blank. Emails
     come from the evidence through ``recordable_emails`` and nowhere else.
-    Tier is suggested only to an unqualified prospect, and status moves
-    new → qualified and never backwards.
+    Tier is suggested only to an unqualified prospect. Status moves
+    new → qualified only once the row has a tier, and never backwards; a run
+    that could not tier leaves it ``new`` (``researched_at`` says it ran).
+    ``target_source`` is what the fit was judged against, stored on ``research``.
     """
-    profile = ProspectResearch.model_validate(company.profile or {})
+    profile = ProspectResearch.model_validate(
+        {**(company.profile or {}), "target_source": target_source}
+    )
 
     if not doc.name.strip() and company.name:
         doc.name = company.name[:200]
@@ -1346,7 +1370,7 @@ def _apply_research(doc: _ProspectDoc, company: Any, now: datetime) -> None:
 
     if doc.tier == "unqualified" and profile.suggested_tier:
         doc.tier = profile.suggested_tier
-    if doc.status == "new":
+    if doc.status == "new" and doc.tier != "unqualified":
         doc.status = "qualified"
 
     kept = {k: v for k, v in (doc.research or {}).items() if k in ("signals", "first_touch") and v}
@@ -1389,8 +1413,37 @@ async def refresh_signals(ctx: RequestContext, prospect_id: str) -> ProspectResp
     return _to_response(_to_domain(doc))
 
 
+async def _research_target(workspace_id: str, doc: _ProspectDoc) -> tuple[Icp | None, str | None]:
+    """Who a single-prospect run judges fit against, and where that came from.
+
+    The prospect's hunt first. With none (a hand-added or imported row), the
+    brand's approved Blueprint audience, the same plan a branded hunt runs
+    under in discovery, shaped as an unsaved ICP so the researcher reads it the
+    same way. Neither is ``(None, None)``: the run can describe the company but
+    not tier it against anything."""
+    icp = await _icp_for(workspace_id, doc)
+    if icp is not None:
+        return icp, "icp"
+    profile_id = getattr(doc, "profile_id", None)
+    bp = await approved_blueprint(workspace_id, profile_id)
+    if bp is None or not bp.audience.target.strip():
+        return None, None
+    target = Icp(
+        id="",
+        workspace_id=workspace_id,
+        name="Approved plan audience",
+        criteria=bp.audience.target.strip(),
+        profile_id=profile_id,
+        exclusions="; ".join(s for s in bp.audience.not_for if s.strip()),
+    )
+    return target, "blueprint"
+
+
 async def research_prospect(ctx: RequestContext, prospect_id: str) -> ProspectResponse:
     """Research one prospect with the researcher agent and fold the result in.
+
+    The target is the prospect's hunt, else the brand's approved Blueprint
+    audience (``_research_target``); ``research.target_source`` records which.
 
     503 when no backend is wired (nothing went looking is not the same answer
     as found nothing); 502 when the run fails or returns no entry for this
@@ -1409,7 +1462,7 @@ async def research_prospect(ctx: RequestContext, prospect_id: str) -> ProspectRe
         )
 
     doc = await _fetch_in_workspace(workspace_id, prospect_id)
-    icp = await _icp_for(workspace_id, doc)
+    icp, target_source = await _research_target(workspace_id, doc)
     try:
         outcome = await research_fn(_to_domain(doc), icp)
     except CloudError:
@@ -1428,7 +1481,7 @@ async def research_prospect(ctx: RequestContext, prospect_id: str) -> ProspectRe
         )
 
     doc = await _fetch_in_workspace(workspace_id, prospect_id)
-    _apply_research(doc, outcome.company, datetime.now(UTC))
+    _apply_research(doc, outcome.company, datetime.now(UTC), target_source)
     await doc.save()  # bumps updatedAt
     # no-event: growth has no realtime subscriber in v1; the prospect view polls.
     return _to_response(_to_domain(doc))
@@ -1457,6 +1510,33 @@ async def _first_touch_channels(workspace_id: str, prospect_id: str) -> set[str]
         }
     ).to_list()
     return {d.channel for d in docs}
+
+
+async def _sign_off(ctx: RequestContext, brand: str | None) -> str:
+    """ "{sender}, {brand}" for the writer's sign-off; "The {brand} team" when the
+    sender has no name on file; "" when neither is known. Never raises: a
+    missing user or brand just means a plainer sign-off. Each part is one line of
+    at most 80 characters (``writer.one_line``), so a name cannot add prompt lines."""
+    from pocketpaw_ee.cloud.auth import service as auth_service
+    from pocketpaw_ee.cloud.growth.social import service as social_service
+    from pocketpaw_ee.cloud.growth.writer import one_line
+
+    sender = ""
+    try:
+        sender = one_line((await auth_service.get_profile(ctx)).full_name or "")
+    except Exception:  # noqa: BLE001 — no user doc (system or test caller)
+        sender = ""
+    brand_name = ""
+    if brand:
+        try:
+            brand_name = one_line((await social_service.get_profile(ctx, brand)).company_name)
+        except Exception:  # noqa: BLE001 — a brand we cannot read signs nothing
+            brand_name = ""
+    if sender and brand_name:
+        return f"{sender}, {brand_name}"
+    if brand_name:
+        return f"The {brand_name} team"
+    return sender
 
 
 async def draft_prospect(
@@ -1519,6 +1599,9 @@ async def draft_prospect(
     brand = body.profile_id or doc.profile_id or await resolve_brand(workspace_id, None)
     bp = await approved_blueprint(workspace_id, brand)
     extra: dict[str, Any] = {"blueprint": bp} if bp is not None else {}
+    sign_off = await _sign_off(ctx, brand)
+    if sign_off:
+        extra["sign_off"] = sign_off
     try:
         written = await writer_fn(_to_domain(doc), icp, list(eligible), body.instructions, **extra)
     except CloudError:
@@ -2132,7 +2215,7 @@ async def get_growth_settings(ctx: RequestContext) -> GrowthSettingsResponse:
     from pocketpaw_ee.cloud.workspace import service as workspace_service
 
     settings = await workspace_service.get_settings(_require_workspace(ctx))
-    return GrowthSettingsResponse(mock_delivery=settings.growth_mock_delivery)
+    return _settings_response(settings.growth_mock_delivery)
 
 
 async def update_growth_settings(
@@ -2146,7 +2229,15 @@ async def update_growth_settings(
     settings = await workspace_service.patch_settings(
         ctx, _require_workspace(ctx), {"growth_mock_delivery": body.mock_delivery}
     )
-    return GrowthSettingsResponse(mock_delivery=settings.growth_mock_delivery)
+    return _settings_response(settings.growth_mock_delivery)
+
+
+def _settings_response(mock_delivery: bool) -> GrowthSettingsResponse:
+    from pocketpaw_ee.cloud.growth.social import pulse
+
+    return GrowthSettingsResponse(
+        mock_delivery=mock_delivery, social_provider=pulse.provider_configured()
+    )
 
 
 async def mock_delivery_enabled(workspace_id: str) -> bool:

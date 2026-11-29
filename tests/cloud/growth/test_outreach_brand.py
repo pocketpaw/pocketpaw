@@ -3,7 +3,8 @@
 #
 # Covers: the optional ``profile_id`` filter on every outreach list / queue
 # route, an absent or blank param returning every row (legacy null-brand rows
-# included, and they still load); every create stamping a brand (named and
+# included, and they still load), and ``unbranded=true`` returning only the
+# rows with no brand; every create stamping a brand (named and
 # validated, else inherited by a draft from its prospect, else the workspace's
 # oldest brand, else a new one named after the workspace), on the router and
 # the system seams (discovery, follow-ups); a foreign brand refused on create;
@@ -136,6 +137,48 @@ async def test_facets_count_only_the_brand(w1):
     everything = (await w1.get(f"{API}/prospects/facets")).json()
     assert sum(scoped["tier"].values()) == 1
     assert sum(everything["tier"].values()) == 3
+
+
+@pytest.mark.asyncio
+async def test_unbranded_filter_lists_only_rows_with_no_brand(w1):
+    await _seed_branded(w1)
+    # A row stored with an explicit null counts as unbranded too.
+    await ProspectDoc.get_pymongo_collection().insert_one(
+        {
+            "workspace": "w1",
+            "domain": "null.io",
+            "source": "manual",
+            "tier": "unqualified",
+            "status": "new",
+            "profile_id": None,
+        }
+    )
+    resp = await w1.get(f"{API}/prospects", params={"unbranded": "true"})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert {r["domain"] for r in body["items"]} == {"none.io", "null.io"}
+    assert body["total"] == 2
+    facets = (await w1.get(f"{API}/prospects/facets", params={"unbranded": "true"})).json()
+    assert sum(facets["tier"].values()) == 2
+
+
+@pytest.mark.asyncio
+async def test_unbranded_never_reads_another_workspace(w1):
+    await _legacy_rows("w2", domain="other.io")
+    resp = await w1.get(f"{API}/prospects", params={"unbranded": "true"})
+    assert resp.json()["total"] == 0
+    facets = (await w1.get(f"{API}/prospects/facets", params={"unbranded": "true"})).json()
+    assert sum(facets["tier"].values()) == 0
+
+
+@pytest.mark.asyncio
+async def test_unbranded_is_zero_when_every_row_has_a_brand(w1):
+    a = await _brand("w1", "Brand A")
+    await w1.post(f"{API}/prospects", json=_payload(domain="a.io", profile_id=a))
+    resp = await w1.get(f"{API}/prospects", params={"unbranded": "true"})
+    assert resp.json()["total"] == 0
+    # The blank param still means every brand for the callers that rely on it.
+    assert (await w1.get(f"{API}/prospects", params={"profile_id": ""})).json()["total"] == 1
 
 
 # ---------------------------------------------------------------------------

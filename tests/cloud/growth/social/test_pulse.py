@@ -1,6 +1,7 @@
 # tests/cloud/growth/social/test_pulse.py — Growth › Social Pulse plumbing with no network and no
 # model: source cleaning, the provider-response mappers, comment ranking, evidence gathering
-# through a fake provider, and the themes parser (drops themes with no why or no evidence).
+# through a fake provider, the themes parser (drops themes with no why or no evidence), and the
+# production fns resolving to None without the provider key.
 
 from __future__ import annotations
 
@@ -108,3 +109,39 @@ def test_parsers_tolerate_junk_and_drop_unsupported_themes():
     assert themes[0]["evidence"][0]["id"] == "r_1"
     assert themes[0]["suggestions"][0]["subreddit"] == "smallbiz"
     assert parse_themes("nothing", ev) == ()
+
+
+@pytest.mark.parametrize("key", ["", "  "])
+def test_production_fns_resolve_to_none_without_the_provider_key(monkeypatch, key):
+    from pocketpaw_ee.cloud.growth.social import pulse
+
+    monkeypatch.setenv(pulse.PROVIDER_KEY_ENV, key)
+    try:
+        pulse.set_production_pulse_fn(pulse.agent_build_pulse)
+        pulse.set_production_signals_fn(pulse.agent_prospect_signals)
+        assert pulse.resolve_pulse_fn() is None
+        assert pulse.resolve_signals_fn() is None
+        assert pulse.provider_configured() is False
+
+        monkeypatch.setenv(pulse.PROVIDER_KEY_ENV, "sc-key")
+        assert pulse.resolve_pulse_fn() is pulse.agent_build_pulse
+        assert pulse.resolve_signals_fn() is pulse.agent_prospect_signals
+        assert pulse.provider_configured() is True
+    finally:
+        pulse.set_production_pulse_fn(None)
+        pulse.set_production_signals_fn(None)
+
+
+def test_an_installed_fake_needs_no_provider_key(monkeypatch):
+    from pocketpaw_ee.cloud.growth.social import pulse
+
+    monkeypatch.delenv(pulse.PROVIDER_KEY_ENV, raising=False)
+
+    async def fake(*_a, **_k):
+        return None
+
+    try:
+        pulse.set_production_pulse_fn(fake)  # type: ignore[arg-type]
+        assert pulse.resolve_pulse_fn() is fake
+    finally:
+        pulse.set_production_pulse_fn(None)

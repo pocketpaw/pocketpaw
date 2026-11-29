@@ -336,6 +336,10 @@ class ProspectResearch(BaseModel):
     sources: list[str] = Field(default_factory=list)
     signals: list[ResearchSignal] = Field(default_factory=list)
     first_touch: str = ""
+    # What the run judged fit against: the prospect's hunt, the brand's approved
+    # Blueprint audience, or nothing (then a tier is a guess; the UI warns).
+    # Server-set by ``research_prospect``, never read from the model's answer.
+    target_source: Literal["icp", "blueprint"] | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -356,6 +360,9 @@ class ProspectResearch(BaseModel):
             "facts": _rows(d.get("facts")),
             "signals": _rows(d.get("signals")),
             "first_touch": _text(d.get("first_touch"), RESEARCH_PROSE_CAP),
+            "target_source": (
+                d.get("target_source") if d.get("target_source") in ("icp", "blueprint") else None
+            ),
             "sources": [
                 u
                 for u in _texts(d.get("sources"), 2048)
@@ -770,6 +777,9 @@ class DeliverApprovedResponse(BaseModel):
 
 class GrowthSettingsResponse(BaseModel):
     mock_delivery: bool
+    # Deployment capability, not a workspace setting: the social data provider key
+    # is configured, so signals and Listen can run. Read-only.
+    social_provider: bool = False
 
 
 class UpdateGrowthSettingsRequest(BaseModel):

@@ -87,7 +87,6 @@ from pocketpaw_ee.cloud.growth.social.domain import (
     BLUEPRINT_SECTIONS,
     MAX_BLUEPRINT_ITEMS,
     MAX_BLUEPRINT_PILLARS,
-    MAX_ICP_SENTENCES,
     AnalysisRequest,
     BlueprintAudience,
     BlueprintChannel,
@@ -821,14 +820,6 @@ def _pillars(
     return pillars
 
 
-async def _icp_sentences(ctx: RequestContext, profile_id: str) -> list[str]:
-    """Active ICPs of this brand (legacy unbranded ones get a brand from the backfill)."""
-    from pocketpaw_ee.cloud.growth import service as growth_service
-
-    icps = await growth_service.list_icps(ctx, profile_id=profile_id, status="active")
-    return _items([icp.criteria for icp in icps], MAX_ICP_SENTENCES)
-
-
 def _analysis_or_typed(profile: SocialProfile) -> SocialAnalysis:
     return social_analyst.apply_typed_fields(
         profile.analysis or SocialAnalysis(), dict(profile.description)
@@ -888,12 +879,11 @@ async def _seed_sections(ctx: RequestContext, profile: SocialProfile) -> dict[st
 
     sections = {
         "identity": {name: text(getattr(a, name)) for name in ("summary", "product", "problem")},
-        # Generated text, not the owner's: past the cap it is cut.
+        # Generated text, not the owner's: past the cap it is cut. The target
+        # is the analyst's audience only; a hunt's criteria are search filters,
+        # never the brand's one target.
         "audience": fold_icp(
-            {
-                "segments": _checked(_segments(a.audience), source),
-                "icp_sentences": await _icp_sentences(ctx, profile.id),
-            },
+            {"segments": _checked(_segments(a.audience), source)},
             truncate=True,
         ),
         "voice": {"tone": text(a.tone), "avoid": _checked(a.avoid, source)},
