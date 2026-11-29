@@ -1511,6 +1511,31 @@ async def _first_touch_channels(workspace_id: str, prospect_id: str) -> set[str]
     return {d.channel for d in docs}
 
 
+async def _sign_off(ctx: RequestContext, brand: str | None) -> str:
+    """ "{sender}, {brand}" for the writer's sign-off; "The {brand} team" when the
+    sender has no name on file; "" when neither is known. Never raises: a
+    missing user or brand just means a plainer sign-off."""
+    from pocketpaw_ee.cloud.auth import service as auth_service
+    from pocketpaw_ee.cloud.growth.social import service as social_service
+
+    sender = ""
+    try:
+        sender = ((await auth_service.get_profile(ctx)).full_name or "").strip()
+    except Exception:  # noqa: BLE001 — no user doc (system or test caller)
+        sender = ""
+    brand_name = ""
+    if brand:
+        try:
+            brand_name = (await social_service.get_profile(ctx, brand)).company_name.strip()
+        except Exception:  # noqa: BLE001 — a brand we cannot read signs nothing
+            brand_name = ""
+    if sender and brand_name:
+        return f"{sender}, {brand_name}"
+    if brand_name:
+        return f"The {brand_name} team"
+    return sender
+
+
 async def draft_prospect(
     ctx: RequestContext, prospect_id: str, body: DraftProspectRequest
 ) -> DraftProspectResponse:
@@ -1571,6 +1596,9 @@ async def draft_prospect(
     brand = body.profile_id or doc.profile_id or await resolve_brand(workspace_id, None)
     bp = await approved_blueprint(workspace_id, brand)
     extra: dict[str, Any] = {"blueprint": bp} if bp is not None else {}
+    sign_off = await _sign_off(ctx, brand)
+    if sign_off:
+        extra["sign_off"] = sign_off
     try:
         written = await writer_fn(_to_domain(doc), icp, list(eligible), body.instructions, **extra)
     except CloudError:
