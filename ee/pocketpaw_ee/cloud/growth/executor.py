@@ -23,15 +23,15 @@
 #      whose role gets checked.
 #   3a. Refuse when the blob's ``recipient`` (the address the human saw in
 #      the tray) no longer matches ``domain.dispatch_recipient`` for the live
-#      prospect: nobody approved the new address. The draft stays ``proposed``.
+#      prospect: nobody approved the new address.
 #   3b. Refuse when no growth worker consumes the ``growth`` queue. The
 #      deployed worker container runs only the chat and site-build lanes
 #      (``cloud/worker_supervisor.py``), so an enqueued dispatch would wait in
 #      Redis forever while the Action reads "executed". Unless
 #      ``POCKETPAW_GROWTH_WORKER_ENABLED`` says a growth worker is deployed
 #      (``arq pocketpaw_ee.cloud.growth.worker.WorkerSettings``), the Action is
-#      failed with that reason and the draft stays ``proposed``. A send that
-#      step 5 will mock-deliver skips this check: it never touches the queue.
+#      failed with that reason. A send that step 5 will mock-deliver skips this
+#      check: it never touches the queue.
 #   4. Flip the draft proposed→approved through the service's gate seam
 #      (``gate_transition`` — the only caller allowed onto a gate-owned edge).
 #      A draft that moved meanwhile (rejected / already approved) fails the
@@ -41,11 +41,16 @@
 #      send; nothing is enqueued). Otherwise enqueue ``growth.dispatch``
 #      ``{draft_id, channel}`` on the dedicated ``growth`` arq queue, through
 #      the process-wide pool from ``_core.redis_client.get_arq_pool``; enqueue
-#      failure → ``store.mark_failed(error=...)`` (the draft stays
-#      ``approved`` — the approval stands; the failure is recorded on the
-#      Action for the operator).
+#      failure → ``store.mark_failed(error=...)``.
 #   6. Back-write the outcome (``InstinctStore.update_parameters``), mark the
 #      Action executed/failed, close the Decision-Graph chain exactly once.
+#
+# A FAILED SEND MOVES THE DRAFT. The refusals a user can fix (proposer no
+# longer authorized, recipient changed, no growth worker, enqueue error) send
+# the draft back to ``draft`` with the reason as ``send_error``
+# (``service.gate_send_failed``), so it never sits ``proposed`` behind a dead
+# Action and can be proposed again. Tamper / malformed-blob refusals leave the
+# draft alone: that blob is not trusted to name a draft.
 #
 # CONCURRENCY: same per-action ``asyncio.Lock`` as ship — two concurrent
 # invocations on ONE approved action must not double-flip / double-enqueue.
@@ -326,8 +331,19 @@ async def execute_approved_growth_send(
 
     store = get_instinct_store(workspace_id=workspace_id or None)
 
-    async def _fail(reason: str) -> None:
-        """The single failure chokepoint: outcome + terminal + chain close."""
+    async def _fail(reason: str, *, release_draft: bool = False) -> None:
+        """The single failure chokepoint: outcome + terminal + chain close.
+        ``release_draft`` also sends the draft back to ``draft`` with
+        ``send_error`` (only for blobs already checked as trustworthy)."""
+        if release_draft:
+            try:
+                from pocketpaw_ee.cloud.growth import service as growth_service
+
+                await growth_service.gate_send_failed(
+                    workspace_id, draft_id, reason, proposal_id=action_id
+                )
+            except Exception:  # noqa: BLE001 — the Action's failure is authoritative
+                logger.warning("growth: draft %s release failed", draft_id, exc_info=True)
         await _persist_outcome(
             store=store, action_id=action_id, blob=blob, status="failed", detail=reason
         )
@@ -371,14 +387,13 @@ async def execute_approved_growth_send(
             await _fail("growth send has no trustworthy proposer — refusing to dispatch")
             return
         if not await _proposer_still_authorized(workspace_id, proposer_id):
-            await _fail("proposer is no longer authorized in this workspace")
+            await _fail("proposer is no longer authorized in this workspace", release_draft=True)
             return
 
         # (4b) The address the human approved must still be the one the send
-        # would use. Checked before the draft flips, so a refused send leaves
-        # it proposed and nothing is queued.
+        # would use. Checked before the draft flips, so nothing is queued.
         if await _recipient_changed(workspace_id, blob, channel):
-            await _fail(RECIPIENT_CHANGED_REASON)
+            await _fail(RECIPIENT_CHANGED_REASON, release_draft=True)
             return
 
         # A mock-delivered send runs in this process and needs no worker.
@@ -389,7 +404,7 @@ async def execute_approved_growth_send(
         )
 
         # Nothing consumes the growth queue unless a growth worker is deployed.
-        # Checked before the draft flips, so a refused send leaves it proposed.
+        # Checked before the draft flips, so nothing is queued.
         if not mock and not _growth_worker_enabled():
             logger.warning(
                 "growth: refusing to enqueue draft %s: %s is not set, and the deployed "
@@ -397,7 +412,7 @@ async def execute_approved_growth_send(
                 draft_id,
                 GROWTH_WORKER_ENV,
             )
-            await _fail(NO_GROWTH_WORKER_REASON)
+            await _fail(NO_GROWTH_WORKER_REASON, release_draft=True)
             return
 
         # (5) Flip the draft proposed→approved through the gate seam. A draft
@@ -433,7 +448,10 @@ async def execute_approved_growth_send(
                 )
             except Exception:  # noqa: BLE001 — enqueue failure is a failed outcome
                 logger.exception("growth: dispatch enqueue failed for draft %s", draft_id)
-                await _fail("dispatch enqueue failed — draft approved but not queued")
+                await _fail(
+                    "the send could not be queued; nothing was sent. Propose again",
+                    release_draft=True,
+                )
                 return
             detail = f"growth.dispatch enqueued for draft {draft_id} ({channel})"
 

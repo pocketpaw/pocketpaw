@@ -375,13 +375,15 @@ class Draft:
     demo_url: str | None = None
     profile_id: str | None = None  # the brand, inherited from the prospect
     blueprint_version: int | None = None  # the approved Blueprint the writer followed
+    proposal_id: str | None = None  # Instinct Action of the latest send proposal
+    send_error: str | None = None  # why the last send failed; cleared on propose
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
 
 # G-5 — outcome of one outbound delivery ATTEMPT. ``sent`` means the provider
-# accepted the message; ``failed`` means it did not, and the draft deliberately
-# stays ``approved`` so the attempt is retryable without a second approval.
+# accepted the message; ``failed`` means it did not, and the draft goes back to
+# ``draft`` with ``send_error`` set, so the user can fix it and propose again.
 #
 # Integration (growth-v1) — ``sending`` and ``blocked`` come from G-6's
 # unified-in WhatsApp path. ``sending`` is the row written BEFORE the provider

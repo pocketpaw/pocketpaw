@@ -251,13 +251,17 @@ async def _propose(client: AsyncClient, draft_id: str) -> dict:
     return resp.json()
 
 
-async def _draft_status(client: AsyncClient, draft_id: str) -> str:
+async def _draft_row(client: AsyncClient, draft_id: str) -> dict:
     resp = await client.get("/api/v1/growth/drafts")
     assert resp.status_code == 200
     for draft in resp.json():
         if draft["id"] == draft_id:
-            return draft["status"]
+            return draft
     raise AssertionError(f"draft {draft_id} not found")
+
+
+async def _draft_status(client: AsyncClient, draft_id: str) -> str:
+    return (await _draft_row(client, draft_id))["status"]
 
 
 # ---------------------------------------------------------------------------
@@ -351,8 +355,8 @@ async def test_public_status_route_cannot_mark_sent(w1, tray_w1, gate_store, poo
 
 @pytest.mark.asyncio
 async def test_dispatch_stub_sends_and_marks_nothing(w1, tray_w1, gate_store, pool, authorized):
-    """G-4's job body is a STUB: running it flips no status and touches no
-    provider — the draft stays ``approved`` until G-5/G-6 implement delivery."""
+    """Running the job for an email draft with no configured sender never
+    marks it sent: the failed attempt sends it back to ``draft``."""
     from pocketpaw_ee.cloud.growth import worker as growth_worker
 
     _, draft = await _drafted_prospect(w1)
@@ -363,7 +367,7 @@ async def test_dispatch_stub_sends_and_marks_nothing(w1, tray_w1, gate_store, po
     job_name, args, _kwargs = pool.calls[0]
     await growth_worker.dispatch({}, *args)  # run the stub the worker would run
 
-    assert await _draft_status(w1, draft["id"]) == "approved"  # NOT sent
+    assert await _draft_status(w1, draft["id"]) == "draft"  # NOT sent
 
 
 # ---------------------------------------------------------------------------
@@ -534,9 +538,11 @@ async def test_enqueue_failure_marks_action_failed(
 
     action = await gate_store.get_action(body["proposal_id"])
     assert str(getattr(action.status, "value", action.status)) == "failed"
-    assert "enqueue failed" in (action.error or "")
-    # The approval stands on the draft; the failure is recorded on the Action.
-    assert await _draft_status(w1, draft["id"]) == "approved"
+    assert "could not be queued" in (action.error or "")
+    # Nothing was queued, so the draft goes back to draft with the reason.
+    row = await _draft_row(w1, draft["id"])
+    assert row["status"] == "draft"
+    assert "could not be queued" in (row["send_error"] or "")
 
 
 @pytest.mark.asyncio
@@ -546,7 +552,8 @@ async def test_no_growth_worker_refuses_to_enqueue(
     """The deployed worker container runs no growth lane, so an enqueued send
     would sit in Redis forever while the Action read "executed". Without the
     opt-in env the approve fails the Action with a clear reason, enqueues
-    nothing, and leaves the draft ``proposed`` rather than approved-and-stuck.
+    nothing, and sends the draft back to ``draft`` with the reason as
+    ``send_error`` rather than leaving it ``proposed`` behind a dead Action.
 
     Mutation: delete the ``_growth_worker_enabled`` guard and this fails on
     ``pool.calls``."""
@@ -562,7 +569,84 @@ async def test_no_growth_worker_refuses_to_enqueue(
     action = await gate_store.get_action(body["proposal_id"])
     assert str(getattr(action.status, "value", action.status)) == "failed"
     assert "no growth worker" in (action.error or "")
-    assert await _draft_status(w1, draft["id"]) == "proposed"
+    row = await _draft_row(w1, draft["id"])
+    assert row["status"] == "draft"
+    assert row["send_error"] == growth_executor.NO_GROWTH_WORKER_REASON
+
+
+@pytest.mark.asyncio
+async def test_repropose_after_a_failed_send_clears_send_error(
+    w1, tray_w1, gate_store, pool, authorized, monkeypatch
+):
+    """A failed send leaves the draft proposable; the next propose links the
+    new Action and clears ``send_error``."""
+    monkeypatch.delenv(growth_executor.GROWTH_WORKER_ENV, raising=False)
+    _, draft = await _drafted_prospect(w1)
+    first = await _propose(w1, draft["id"])
+    await tray_w1.post(f"/instinct/actions/{first['proposal_id']}/approve")
+    assert (await _draft_row(w1, draft["id"]))["send_error"]
+
+    again = await _propose(w1, draft["id"])
+    assert again["proposal_id"] != first["proposal_id"]
+    assert again["draft"]["status"] == "proposed"
+    assert again["draft"]["send_error"] is None
+    assert again["draft"]["proposal_id"] == again["proposal_id"]
+    row = await _draft_row(w1, draft["id"])
+    assert (row["status"], row["send_error"]) == ("proposed", None)
+
+
+async def _unlink(draft_id: str) -> None:
+    """Make a draft look like one proposed before ``proposal_id`` existed."""
+    from beanie import PydanticObjectId
+    from pocketpaw_ee.cloud.models.draft import Draft as DraftDoc
+
+    await DraftDoc.find_one({"_id": PydanticObjectId(draft_id)}).update(
+        {"$unset": {"proposal_id": ""}}
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("linked", [True, False])
+async def test_list_heals_a_proposed_draft_whose_action_was_rejected(w1, gate_store, linked):
+    """A rejection that never reached the draft (filed before the reject hook,
+    or the hook failed) heals on the next read, linked or legacy."""
+    _, draft = await _drafted_prospect(w1)
+    body = await _propose(w1, draft["id"])
+    if not linked:
+        await _unlink(draft["id"])
+    await gate_store.reject(body["proposal_id"], reason="not now")
+
+    row = await _draft_row(w1, draft["id"])
+    assert row["status"] == "rejected"
+    assert row["proposal_id"] == body["proposal_id"]
+    # Idempotent: a second read writes nothing more.
+    again = await _draft_row(w1, draft["id"])
+    assert (again["status"], again["proposal_id"]) == (row["status"], row["proposal_id"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("linked", [True, False])
+async def test_list_heals_a_proposed_draft_whose_action_failed(w1, gate_store, linked):
+    _, draft = await _drafted_prospect(w1)
+    body = await _propose(w1, draft["id"])
+    if not linked:
+        await _unlink(draft["id"])
+    await gate_store.approve(body["proposal_id"])
+    await gate_store.mark_failed(body["proposal_id"], error="worker gone")
+
+    row = await _draft_row(w1, draft["id"])
+    assert (row["status"], row["send_error"]) == ("draft", "worker gone")
+    # The status filter sees the healed status.
+    resp = await w1.get("/api/v1/growth/drafts", params={"status": "proposed"})
+    assert resp.json() == []
+
+
+@pytest.mark.asyncio
+async def test_list_leaves_a_pending_proposal_alone(w1, gate_store):
+    _, draft = await _drafted_prospect(w1)
+    await _propose(w1, draft["id"])
+    row = await _draft_row(w1, draft["id"])
+    assert (row["status"], row["send_error"]) == ("proposed", None)
 
 
 @pytest.mark.asyncio
@@ -587,8 +671,11 @@ async def test_demoted_proposer_fails_closed_and_enqueues_nothing(
     action = await gate_store.get_action(body["proposal_id"])
     assert str(getattr(action.status, "value", action.status)) == "failed"
     assert "no longer authorized" in (action.error or "")
-    # The RBAC guard runs BEFORE the draft flip — the draft never approved.
-    assert await _draft_status(w1, draft["id"]) == "proposed"
+    # The RBAC guard runs BEFORE the draft flip — the draft never approved,
+    # and it goes back to draft with the reason.
+    row = await _draft_row(w1, draft["id"])
+    assert row["status"] == "draft"
+    assert "no longer authorized" in (row["send_error"] or "")
 
 
 # ---------------------------------------------------------------------------
@@ -1359,7 +1446,7 @@ class TestRecipientDrift:
         action = await gate_store.get_action(prop["proposal_id"])
         assert str(getattr(action.status, "value", action.status)) == "failed"
         assert "address changed since this was proposed" in (action.error or "")
-        assert await _draft_status(w1, draft["id"]) == "proposed"
+        assert await _draft_status(w1, draft["id"]) == "draft"
 
     @pytest.mark.asyncio
     async def test_unchanged_email_still_sends(self, w1, tray_w1, gate_store, pool, authorized):

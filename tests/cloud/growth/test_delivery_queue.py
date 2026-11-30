@@ -134,8 +134,17 @@ async def _attempt(ws_id: str, draft: dict, status: str, provider: str = "mock")
 @pytest.mark.asyncio
 async def test_settings_default_off_and_patch_persists(admin, ws_id, monkeypatch):
     monkeypatch.delenv("SCRAPECREATORS_API_KEY", raising=False)
-    off = {"mock_delivery": False, "social_provider": False}
-    on = {"mock_delivery": True, "social_provider": False}
+    monkeypatch.delenv(growth_executor.GROWTH_WORKER_ENV, raising=False)
+    monkeypatch.delenv("GROWTH_SENDING_DOMAIN", raising=False)
+    blockers = ["no_worker", "no_sending_domain", "no_mailtrap"]
+    off = {
+        "mock_delivery": False,
+        "social_provider": False,
+        "can_send": False,
+        "send_blockers": blockers,
+    }
+    # Mock delivery can always "send", so it clears the blockers.
+    on = {"mock_delivery": True, "social_provider": False, "can_send": True, "send_blockers": []}
     assert (await admin.get("/api/v1/growth/settings")).json() == off
 
     resp = await admin.patch("/api/v1/growth/settings", json={"mock_delivery": True})
@@ -152,6 +161,62 @@ async def test_settings_default_off_and_patch_persists(admin, ws_id, monkeypatch
 async def test_settings_report_the_social_data_provider(admin, monkeypatch, key, expected):
     monkeypatch.setenv("SCRAPECREATORS_API_KEY", key)
     assert (await admin.get("/api/v1/growth/settings")).json()["social_provider"] is expected
+
+
+async def _seed_mailtrap(ws_id: str, token: str) -> None:
+    from pocketpaw_ee.cloud.growth import connector as growth_connector
+    from pocketpaw_ee.cloud.models.connector import WorkspaceConnector
+
+    await WorkspaceConnector(
+        workspace=ws_id,
+        name=growth_connector.MAILTRAP_CONNECTOR_NAME,
+        enabled=True,
+        scope="workspace",
+        config={growth_connector.TOKEN_KEY: token},
+    ).insert()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("worker", "domain", "token", "blockers"),
+    [
+        (True, "outbound-paw.dev", "mt-secret", []),
+        (False, "outbound-paw.dev", "mt-secret", ["no_worker"]),
+        (True, "", "mt-secret", ["no_sending_domain"]),
+        (True, "outbound-paw.dev", "", ["no_mailtrap"]),
+        (True, "outbound-paw.dev", None, ["no_mailtrap"]),
+        (False, "", None, ["no_worker", "no_sending_domain", "no_mailtrap"]),
+    ],
+)
+async def test_settings_report_whether_email_can_send(
+    admin, ws_id, monkeypatch, worker, domain, token, blockers
+):
+    """``can_send`` needs a growth worker, a sending domain and a Mailtrap
+    token; ``send_blockers`` names each missing piece. The token never
+    appears in the response."""
+    if worker:
+        monkeypatch.setenv(growth_executor.GROWTH_WORKER_ENV, "true")
+    else:
+        monkeypatch.delenv(growth_executor.GROWTH_WORKER_ENV, raising=False)
+    monkeypatch.setenv("GROWTH_SENDING_DOMAIN", domain)
+    if token is not None:
+        await _seed_mailtrap(ws_id, token)
+
+    resp = await admin.get("/api/v1/growth/settings")
+    body = resp.json()
+    assert body["send_blockers"] == blockers
+    assert body["can_send"] is (not blockers)
+    assert "mt-secret" not in resp.text
+
+
+@pytest.mark.asyncio
+async def test_mock_delivery_overrides_every_send_blocker(admin, monkeypatch):
+    monkeypatch.delenv(growth_executor.GROWTH_WORKER_ENV, raising=False)
+    monkeypatch.delenv("GROWTH_SENDING_DOMAIN", raising=False)
+    resp = await admin.patch("/api/v1/growth/settings", json={"mock_delivery": True})
+    assert (resp.json()["can_send"], resp.json()["send_blockers"]) == (True, [])
+    body = (await admin.get("/api/v1/growth/settings")).json()
+    assert (body["can_send"], body["send_blockers"]) == (True, [])
 
 
 @pytest.mark.asyncio

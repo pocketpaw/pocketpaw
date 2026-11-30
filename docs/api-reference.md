@@ -9754,13 +9754,28 @@ its first draft; later prospect statuses are never regressed.
 Returns the draft envelope: the fields above plus `id`, `workspace_id`,
 `prospect_id`, `status`, `profile_id`, `blueprint_version` (the approved Brand
 Blueprint version the writer followed; always `null` here and on follow-ups,
-and the server ignores it on the request), and ISO `created_at` / `updated_at`.
+and the server ignores it on the request), `proposal_id` (the Instinct Action of
+the latest send proposal, `null` before the first), `send_error` (why the last
+send did not go out, `null` otherwise) and ISO `created_at` / `updated_at`.
+
+**A failed send moves the draft back to `draft`.** When an approved send fails
+(the executor refuses it: no growth worker, recipient changed, proposer no
+longer authorized; the enqueue fails; or the worker's email send fails), the
+draft returns from `proposed` / `approved` to `draft` with the reason in
+`send_error`, so it can be edited and proposed again. There is no `failed`
+draft status. The next propose clears `send_error`.
 
 ### `GET /api/v1/growth/drafts`
 
 List the workspace's drafts, newest first. Optional query filters:
 `prospect_id`, `channel`, `status` (enum-validated — an unknown value is a
 422) and `limit` (default 100, max 500).
+
+Reads heal stuck rows: a `proposed` draft whose send Action is already
+`rejected` becomes `rejected`, and one whose Action `failed` becomes `draft`
+with the Action's error as `send_error`. Drafts proposed before `proposal_id`
+existed are matched by their Action's blob and get the link backfilled. The
+heal is idempotent and the `status` filter applies to the healed status.
 
 ### `PATCH /api/v1/growth/drafts/{draft_id}`
 
@@ -10012,7 +10027,15 @@ changed. The LinkedIn manual queue below is unchanged.
 ### `GET /api/v1/growth/settings` / `PATCH /api/v1/growth/settings`
 
 The active workspace's growth settings:
-`{"mock_delivery": false, "social_provider": false}`. `social_provider` is a
+`{"mock_delivery": false, "social_provider": false, "can_send": false,
+"send_blockers": ["no_worker", "no_sending_domain", "no_mailtrap"]}`.
+`can_send` says whether an approved EMAIL send can go out here: `true` when
+mock delivery is on, or when a growth worker runs
+(`POCKETPAW_GROWTH_WORKER_ENABLED`), `GROWTH_SENDING_DOMAIN` is set and usable,
+and the workspace's Mailtrap connector carries a token (presence only; the
+token is never returned). `send_blockers` lists the missing pieces (`no_worker`,
+`no_sending_domain`, `no_mailtrap`) and is empty when `can_send`. WhatsApp and
+LinkedIn are not covered by it. `social_provider` is a
 read-only deployment capability: `true` when `SCRAPECREATORS_API_KEY` is set,
 so prospect signals and Pulse (Listen) can run. Without it those routes answer
 `503 prospect.signals_unavailable` / `503 social.pulse_unavailable` before any
@@ -10353,7 +10376,10 @@ known, are in the pipeline now, have no domain, were refused by the upsert, or
 fell past the ceiling (`capped: true`). It is idempotent: a repeat files nothing
 and skips every row. A hunt with no stored preview returns
 `{filed: 0, skipped: 0, capped: false}`. The preview is read under the hunt's
-run claim.
+run claim. Afterwards every row that was filed, or found already in the
+pipeline, is marked `already_known: true` on the stored `last_preview` (only if
+that preview is still the one filed), so re-fetching the hunt shows them as
+known.
 
 | Status | Code | When |
 |---|---|---|
@@ -11512,7 +11538,7 @@ procedure it follows for "analyze my project" and "audit my growth".
 | `growth_save_blueprint_unit` | `growth.manage` | Overlay `fields` on a unit's body and save it as a draft; a stale `base_version` / `base_rev` is the 409 `social.blueprint_stale` |
 | `growth_research_prospect` | `growth.write` | Run research on one prospect |
 | `growth_draft_prospect` | `growth.write` | Writer-agent first-touch drafts (`channels`, `note`); born `draft` |
-| `growth_audit` | `growth.read` | Read-only snapshot of the active brand: setup rows, Blueprint units, hunts with last-preview counts, prospect tier/status counts, drafts by status |
+| `growth_audit` | `growth.read` | Read-only snapshot of the active brand: setup rows, Blueprint units, hunts with last-preview counts (`known` / `new` and a `summary` such as "filed 12"), prospect tier/status counts (no tier reads "not tiered"), drafts by status with `waiting_in_tray` (proposed drafts whose Action is still pending) and `send_failed` |
 
 The agent's surface is deliberately **narrower than the HTTP one**:
 

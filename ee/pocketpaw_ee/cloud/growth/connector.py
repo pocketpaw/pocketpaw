@@ -182,6 +182,29 @@ async def load_workspace_config(workspace_id: str) -> dict[str, Any]:
     return dict(result or {})
 
 
+def sending_domain_configured() -> bool:
+    """True when ``resolve_sending_domain`` would accept the deployment's config."""
+    try:
+        resolve_sending_domain()
+    except EmailSendError:
+        return False
+    return True
+
+
+async def has_sending_token(workspace_id: str) -> bool:
+    """True when the workspace's enabled Mailtrap connector carries a token.
+
+    The same read ``send_email`` makes; only presence leaves this function,
+    never the token. Any read failure counts as no token.
+    """
+    try:
+        config = await load_workspace_config(workspace_id)
+    except Exception:  # noqa: BLE001 — unreadable connector state == not usable
+        logger.warning("growth: could not read the mailtrap connector for a capability check")
+        return False
+    return bool(str(config.get(TOKEN_KEY) or "").strip())
+
+
 def _http_client() -> Any:
     """Build the HTTPS client. A seam so tests inject a MockTransport.
 
@@ -281,7 +304,7 @@ async def send_email(
     """Send one outreach email through Mailtrap. Raises ``EmailSendError``.
 
     The caller (``email_dispatch``) turns any raise into a ``failed``
-    MessageLog row and leaves the draft ``approved`` so the send is retryable.
+    MessageLog row and sends the draft back to ``draft`` with ``send_error``.
 
     ``project_id`` selects the SENDER identity — an agency sending for a client
     sends as that client. It does not select the credential: the token is still

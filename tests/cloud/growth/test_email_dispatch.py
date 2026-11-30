@@ -13,8 +13,8 @@
 #      rejected) makes NO send call and changes no state. Parametrized; this is
 #      the dispatcher's half of the send gate.
 #   3. FAILURE — a connector error writes ``MessageLog(outcome="failed")``,
-#      leaves the draft ``approved`` (retryable — the human approval stands),
-#      and lets NO exception escape the job.
+#      sends the draft back to ``draft`` with ``send_error`` set (the user
+#      proposes it again), and lets NO exception escape the job.
 #   4. CREDENTIAL HYGIENE — the workspace's Mailtrap token never appears in
 #      logs, in the MessageLog row, or in any value the dispatch path returns,
 #      even when the provider echoes it back in an error body (grep-style
@@ -262,7 +262,7 @@ async def test_non_email_channel_draft_is_refused(mongo_db, sending_env, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_provider_rejection_logs_failed_and_leaves_the_draft_approved(
+async def test_provider_rejection_logs_failed_and_moves_the_draft_back(
     mongo_db, sending_env, monkeypatch
 ):
     recorder = _Recorder(lambda _r: httpx.Response(422, json={"errors": ["sender not verified"]}))
@@ -274,7 +274,10 @@ async def test_provider_rejection_logs_failed_and_leaves_the_draft_approved(
     await email_dispatch.dispatch_email(draft_id)
 
     assert len(recorder.requests) == 1
-    assert (await _DraftDoc.get(draft_id)).status == "approved"  # retryable
+    # Back to draft with the reason, so the user can fix it and propose again.
+    doc = await _DraftDoc.get(draft_id)
+    assert doc.status == "draft"
+    assert "422" in (doc.send_error or "")
     logs = await _logs()
     assert len(logs) == 1
     assert logs[0].outcome == "failed"
@@ -295,7 +298,7 @@ async def test_transport_error_logs_failed_without_raising(mongo_db, sending_env
 
     await email_dispatch.dispatch_email(draft_id)
 
-    assert (await _DraftDoc.get(draft_id)).status == "approved"
+    assert (await _DraftDoc.get(draft_id)).status == "draft"
     logs = await _logs()
     assert len(logs) == 1
     assert logs[0].outcome == "failed"
@@ -314,7 +317,7 @@ async def test_unconfigured_connector_fails_closed_with_no_http_call(
     await email_dispatch.dispatch_email(draft_id)
 
     assert recorder.requests == []
-    assert (await _DraftDoc.get(draft_id)).status == "approved"
+    assert (await _DraftDoc.get(draft_id)).status == "draft"
     logs = await _logs()
     assert len(logs) == 1
     assert logs[0].outcome == "failed"
@@ -339,7 +342,7 @@ async def test_disabled_connector_revokes_sending(mongo_db, sending_env, monkeyp
     await email_dispatch.dispatch_email(draft_id)
 
     assert recorder.requests == []
-    assert (await _DraftDoc.get(draft_id)).status == "approved"
+    assert (await _DraftDoc.get(draft_id)).status == "draft"
 
 
 @pytest.mark.asyncio
@@ -460,7 +463,7 @@ async def test_unset_sending_domain_refuses_to_send(mongo_db, monkeypatch):
     await email_dispatch.dispatch_email(draft_id)
 
     assert recorder.requests == []
-    assert (await _DraftDoc.get(draft_id)).status == "approved"
+    assert (await _DraftDoc.get(draft_id)).status == "draft"
     assert growth_connector.SENDING_DOMAIN_ENV in ((await _logs())[0].error or "")
 
 
@@ -481,7 +484,7 @@ async def test_from_address_off_the_sending_domain_refuses_to_send(
     await email_dispatch.dispatch_email(draft_id)
 
     assert recorder.requests == []
-    assert (await _DraftDoc.get(draft_id)).status == "approved"
+    assert (await _DraftDoc.get(draft_id)).status == "draft"
     assert "sending domain" in ((await _logs())[0].error or "")
 
 

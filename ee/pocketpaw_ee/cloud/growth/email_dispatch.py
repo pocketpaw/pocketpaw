@@ -30,9 +30,9 @@
 #      gate seam that owns that edge. No second path is added here.
 #
 # FAILURE PATH: a connector error writes ``MessageLog(outcome="failed",
-# error=...)`` and leaves the draft ``approved``, which is exactly the
-# retryable state (the human's approval still stands; only delivery failed).
-# Nothing raises out of this module — the growth worker runs ``max_tries=1``
+# error=...)`` and sends the draft back to ``draft`` with the reason as
+# ``send_error`` (``service.gate_send_failed``), so the user sees why and can
+# propose it again. Nothing raises out of this module — the growth worker runs ``max_tries=1``
 # specifically so outbound work can never be auto-retried into a double-send,
 # so an escaping exception would buy nothing and lose the audit row. The
 # durable failure record IS the MessageLog row, mirroring how the executor's
@@ -111,6 +111,10 @@ async def dispatch_email(draft_id: str) -> None:
             outcome="failed",
             error=reason,
         )
+        try:
+            await growth_service.gate_send_failed(workspace_id, draft_id, reason)
+        except Exception:  # noqa: BLE001 — the MessageLog row already records it
+            logger.warning("growth email dispatch: draft %s release failed", draft_id)
         return
 
     await _record(
