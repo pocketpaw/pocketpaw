@@ -33,10 +33,12 @@
 #      live" is gated on the publish result's ``is_live``.
 #
 # Design guidance is short and positive: ``_design_research_step`` (Refero when
-# configured, else the bundled Inspo archive) or, on a create where the user picked
-# Refero styles in the rail (``meta.style_ids``, Refero configured),
-# ``_picked_styles_step`` (``get_style`` each and blend, no style search),
-# ``_ART_DIRECTION``, ``_CRAFT_FLOOR``,
+# configured, else the bundled Inspo archive). A NEW site with Refero configured
+# runs in two turns: research, then ``_propose_styles_step`` (``propose_styles``
+# with 3-4 picks and end the turn, no pocket or file first; skipped when research
+# fails or finds fewer than 2 styles); the pick comes back with ``meta.style_ids``
+# and ``_picked_styles_step`` replaces the research (``get_style`` each and blend,
+# no style search). Then ``_ART_DIRECTION``, ``_CRAFT_FLOOR``,
 # ``_LOOK_RULE`` and ``_VERIFY_RULE``. The design skills are installed and named in
 # ``<design-skills>`` for on-demand loading, not embedded. ``_CONCIERGE_NOTE`` and
 # ``_WHATSAPP_ORDERS_RULE`` state platform facts the agent would otherwise guess.
@@ -672,6 +674,7 @@ _REFERO_STYLES_TOOL = "mcp__pocketpaw_refero__search_styles"
 _REFERO_STYLE_TOOL = "mcp__pocketpaw_refero__get_style"
 _REFERO_SCREENS_TOOL = "mcp__pocketpaw_refero__search_screens"
 _REFERO_VIEW_TOOL = "mcp__pocketpaw_refero__view_reference"
+_REFERO_PROPOSE_TOOL = "mcp__pocketpaw_refero__propose_styles"
 
 
 def _refero_configured() -> bool:
@@ -834,7 +837,7 @@ def _refine_research_step() -> str:
 
 
 def _picked_style_ids(meta: SurfaceMeta) -> tuple[str, ...]:
-    """The Refero styles the user picked in the create rail that this preamble
+    """The Refero styles the user picked from the proposal grid that this preamble
     honours: only on create (no pocket, no site), only with Refero configured
     (``get_style`` answers nothing without a token), at most three. Anything else
     is ``()`` and the ordinary research step runs."""
@@ -845,11 +848,38 @@ def _picked_style_ids(meta: SurfaceMeta) -> tuple[str, ...]:
     return tuple(meta.style_ids[:3])
 
 
+def _propose_styles_step() -> str:
+    """The end of turn 1 of a NEW site when Refero is configured and the user has
+    not picked yet: show the 3-4 recommended styles through ``propose_styles`` and
+    STOP, before any template, pocket or file. run_core renders the call as the
+    pick grid; the pick comes back as the next message with ``style_ids`` (the
+    picked-styles step) or as "You choose" (no ids, so this step renders again and
+    has to recognise its own earlier proposal). Every failure mode builds as
+    before rather than blocking the create."""
+    return (
+        "PROPOSE, THEN WAIT. This is a NEW site, so the user picks the look. After "
+        "the style searches and opening the strongest previews above, and INSTEAD "
+        "of locking a direction yourself: call "
+        f"`{_REFERO_PROPOSE_TOOL}` with the 3-4 styles you recommend, each with its "
+        "uuid from the search as `id`, its `title`, its `preview_url`, and a `why` "
+        "of one line on why it fits this business, plus an optional one-line "
+        "`message`. Then END YOUR TURN: no template, no site, no pocket and no file "
+        "before the user picks. Their pick arrives as the next message, with the "
+        "chosen style ids (then the picked-styles rules apply) or as 'You choose' "
+        "(then lock the strongest style from your own proposal and build).\n"
+        "SKIP THE PROPOSAL and lock the direction yourself as above when the style "
+        "search errored or came back empty, when fewer than 2 usable styles came "
+        f"back, or when `{_REFERO_PROPOSE_TOOL}` returns an error. If you already "
+        "proposed styles earlier in this conversation, never propose again: the "
+        "user's reply to it is the answer.\n"
+    )
+
+
 def _picked_styles_step(style_ids: tuple[str, ...]) -> str:
-    """PHASE 1b when the user already chose the look in the create rail's style
-    picker. Replaces the style SEARCH (the choice is made, and a search would
+    """PHASE 1b when the user already picked from the ``propose_styles``
+    grid. Replaces the style SEARCH (the choice is made, and a search would
     second-guess it) but keeps screen research for structure, the one-line locked
-    direction and the floors. Every id goes through ``get_style``: the picker only
+    direction and the floors. Every id goes through ``get_style``: the pick only
     sent ids, and a search hit is only a summary anyway."""
     ids = ", ".join(f"`{style_id}`" for style_id in style_ids)
     if len(style_ids) == 1:
@@ -867,7 +897,7 @@ def _picked_styles_step(style_ids: tuple[str, ...]) -> str:
     return (
         "\n"
         "THE USER PICKED THE LOOK (before you choose anything).\n"
-        f"In the create screen the user chose {len(style_ids)} Refero "
+        f"From your proposal the user chose {len(style_ids)} Refero "
         f"style{'s' if len(style_ids) > 1 else ''} for this site: {ids}. That choice "
         "is the art direction: do NOT search styles yourself (no "
         f"`{_REFERO_STYLES_TOOL}`), and do not swap their pick for one you like "
@@ -1087,7 +1117,12 @@ def _create_preamble(meta: SurfaceMeta) -> str:
     """
     route = meta.route_path or "/sites"
     picked = _picked_style_ids(meta)
-    research = _picked_styles_step(picked) if picked else _design_research_step()
+    if picked:
+        research = _picked_styles_step(picked)
+    elif _refero_configured():
+        research = _design_research_step() + _propose_styles_step()
+    else:
+        research = _design_research_step()
     template = create_template_hint(meta.engine)
     template_attr = f' template="{template}"' if template else ""
     engine_note = (

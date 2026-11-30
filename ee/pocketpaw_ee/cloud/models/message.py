@@ -11,6 +11,9 @@ Agent replies carry extras beyond their text:
 - ``ask_user`` (display only): the question the reply asked through the ``ask_user`` tool
   (``MessageAskUser``), so the option chips survive a reload. The user's next
   message in the scope marks it answered.
+- ``style_proposal`` (display only): the Refero styles a new-site reply proposed
+  through ``propose_styles`` (``MessageStyleProposal``), so the pick grid survives
+  a reload. The user's next message marks it answered, like ``ask_user``.
 
 A forwarded room message carries ``forwarded_from`` (the immediate source
 message id) and ``forwarded_from_name`` (the original author's display name,
@@ -107,6 +110,47 @@ class MessageAskUser(BaseModel):
         }
 
 
+class MessageProposedStyle(BaseModel):
+    """One style in a ``style_proposal``: a Refero style UUID, its title, its preview
+    on Refero's image host (allow-listed by ``style_proposal_payload``) and the
+    agent's one line on why it fits."""
+
+    id: str
+    title: str
+    preview_url: str
+    why: str = ""
+
+
+class MessageStyleProposal(BaseModel):
+    """The Refero styles a new-site reply proposed (``propose_styles``).
+
+    ``id`` is the run that proposed. ``styles`` passed ``style_proposal_payload``;
+    the user may pick up to ``max_pick`` to blend. ``answered`` flips, and
+    ``answer`` takes the reply's text, when the user's next message in the same
+    scope lands; the client marks the chosen styles from that reply.
+    """
+
+    id: str
+    message: str | None = None
+    styles: list[MessageProposedStyle] = Field(default_factory=list)
+    max_pick: int = 3
+    answered: bool = False
+    answer: str | None = None
+
+    def to_wire(self) -> dict[str, Any]:
+        """The ``styleProposal`` value the history wire dicts carry. Top-level keys
+        are camelCase like ``askUser``; each style keeps the frame's keys so the
+        client parses one style shape for the live frame and for history."""
+        return {
+            "id": self.id,
+            "message": self.message,
+            "styles": [s.model_dump() for s in self.styles],
+            "maxPick": self.max_pick,
+            "answered": self.answered,
+            "answer": self.answer,
+        }
+
+
 class Message(TimestampedDocument):
     """Single message, tagged by ``context_type``.
 
@@ -178,6 +222,8 @@ class Message(TimestampedDocument):
     # --- Interactive question ---------------------------------------------
     # Set when the reply called ``ask_user``; ``None`` everywhere else.
     ask_user: MessageAskUser | None = None
+    # Set when the reply called ``propose_styles``; ``None`` everywhere else.
+    style_proposal: MessageStyleProposal | None = None
 
     @model_validator(mode="after")
     def _enforce_context(self) -> Message:

@@ -126,6 +126,7 @@ def test_event_names_cover_spec():
         "pocket_mutation",
         "pocket_execution",
         "ask_user_question",
+        "style_proposal",
         "token_usage",
         "stream_end",
         "error",

@@ -1,12 +1,15 @@
-# tests/cloud/surface/test_sites_picked_styles.py — the /sites create preamble when
-# the user picked Refero styles in the create rail (``SurfaceMeta.style_ids``).
+# tests/cloud/surface/test_sites_picked_styles.py — the /sites create preamble's
+# two-turn style flow: research then ``propose_styles`` and stop, then build from
+# the styles the user picked (``SurfaceMeta.style_ids``).
 #
-# Pins: with Refero configured, a create names every picked id for ``get_style``,
+# Pins: with Refero configured and no picks, a create researches, proposes 3-4
+# styles and ends the turn before any template or file, skipping the proposal on
+# any failure. With picks, it names every picked id for ``get_style``,
 # asks for one blended direction when there are several, and forbids its own style
-# search while still allowing screen research; with no token, or no picks, the
-# ordinary research step runs unchanged. Refine, chat and an unresolved site never
-# honour the ids, and the honoured ids move the create cache key while ignored ids
-# leave every key alone.
+# search while still allowing screen research. With no token there is neither a
+# proposal nor a picked step: the ordinary research step runs unchanged. Refine,
+# chat and an unresolved site never honour the ids, and the honoured ids move the
+# create cache key while ignored ids leave every key alone.
 
 from __future__ import annotations
 
@@ -28,7 +31,9 @@ C = "00000000-0000-4000-8000-00000000000c"
 _STYLES = "mcp__pocketpaw_refero__search_styles"
 _STYLE = "mcp__pocketpaw_refero__get_style"
 _SCREENS = "mcp__pocketpaw_refero__search_screens"
+_PROPOSE = "mcp__pocketpaw_refero__propose_styles"
 _PICKED_HEADING = "THE USER PICKED THE LOOK"
+_PROPOSE_HEADING = "PROPOSE, THEN WAIT"
 _RESEARCH_HEADING = "RESEARCH REAL SITES, AND LOOK AT THEM"
 
 
@@ -85,12 +90,45 @@ async def test_without_a_refero_token_the_picks_are_ignored(refero_token) -> Non
     assert _RESEARCH_HEADING in text
 
 
-async def test_no_picks_keep_the_ordinary_research_step(refero_token) -> None:
+async def test_no_picks_research_then_propose_and_end_the_turn(refero_token) -> None:
     text = await _create()
 
     assert _PICKED_HEADING not in text
     assert _RESEARCH_HEADING in text
     assert _STYLES in text
+    assert _PROPOSE_HEADING in text
+    assert f"call `{_PROPOSE}` with the 3-4 styles you recommend" in text
+    assert "Then END YOUR TURN: no template, no site, no pocket and no file" in text
+    # The proposal comes after the research, not instead of it.
+    assert text.index(_RESEARCH_HEADING) < text.index(_PROPOSE_HEADING)
+    # Never blocks create: every failure mode builds as before.
+    assert "SKIP THE PROPOSAL" in text
+    assert "fewer than 2 usable styles" in text
+    assert "never propose again" in text
+
+
+async def test_without_a_token_there_is_no_proposal(refero_token) -> None:
+    refero_token(None)
+
+    text = await _create()
+
+    assert _PROPOSE not in text
+    assert _PROPOSE_HEADING not in text
+    assert _RESEARCH_HEADING in text
+
+
+async def test_with_picks_there_is_no_proposal(refero_token) -> None:
+    text = await _create(A)
+
+    assert _PROPOSE not in text
+    assert _PROPOSE_HEADING not in text
+
+
+async def test_the_propose_tool_is_reachable_on_sites() -> None:
+    from pocketpaw_ee.agent.mcp_servers.refero import PROPOSE_STYLES_TOOL_ID, REFERO_TOOL_IDS
+
+    assert _PROPOSE == PROPOSE_STYLES_TOOL_ID
+    assert _PROPOSE in REFERO_TOOL_IDS
 
 
 async def test_refine_and_chat_ignore_style_ids(refero_token, monkeypatch) -> None:

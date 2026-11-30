@@ -19,6 +19,8 @@ Invariants a reader must not break:
 - ``ask_user`` holds the question an agent reply asked through the ``ask_user``
   tool; ``persist_user_message_for_scope`` marks it answered on the user's next
   message in that scope. The ``askUser`` wire key appears only when set.
+  ``style_proposal`` (``propose_styles``) is stored, wired (``styleProposal``)
+  and answered the same way.
   ``ask_states_for_messages`` is the batched read of which replies asked, and answered.
 - Per-member fan-out on send is batched or bounded: notifications (message and
   mention kinds) go through ``notifications_service.create_many`` (one
@@ -445,6 +447,8 @@ def _message_response(msg: _MessageDoc, *, parent: _MessageDoc | None = None) ->
     )
     if getattr(msg, "ask_user", None) is not None:
         out["askUser"] = msg.ask_user.to_wire()
+    if getattr(msg, "style_proposal", None) is not None:
+        out["styleProposal"] = msg.style_proposal.to_wire()
     return out
 
 
@@ -1530,7 +1534,8 @@ async def persist_user_message_for_scope(
 
 
 async def _answer_pending_ask(kind: str, scope_id: str, session_key: str, content: str) -> None:
-    """Mark the scope's pending ``ask_user`` question answered by ``content``.
+    """Mark the scope's pending ``ask_user`` question, and a pending
+    ``style_proposal``, answered by ``content``.
 
     Only the newest agent reply can hold a pending ask (the client offers chips
     on the latest reply alone), so this reads that one row through the
@@ -1544,12 +1549,18 @@ async def _answer_pending_ask(kind: str, scope_id: str, session_key: str, conten
         query = {"group": scope_id, "sender_type": "agent"}
     try:
         latest = await _MessageDoc.find(query).sort("-createdAt").limit(1).to_list()
-        ask = latest[0].ask_user if latest else None
-        if ask is None or ask.answered:
+        if not latest:
+            return
+        updates: dict = {}
+        for field in ("ask_user", "style_proposal"):
+            pending = getattr(latest[0], field, None)
+            if pending is not None and not pending.answered:
+                updates[f"{field}.answered"] = True
+                updates[f"{field}.answer"] = content
+        if not updates:
             return
         await _MessageDoc.get_pymongo_collection().update_one(
-            {"_id": latest[0].id},
-            {"$set": {"ask_user.answered": True, "ask_user.answer": content}},
+            {"_id": latest[0].id}, {"$set": updates}
         )
     except Exception:
         logger.warning("marking the pending ask answered failed for %s", scope_id, exc_info=True)
@@ -1594,6 +1605,7 @@ async def persist_assistant_message_for_scope(
     steps: list[dict] | None = None,
     steps_omitted: int = 0,
     ask_user: dict | None = None,
+    style_proposal: dict | None = None,
 ) -> _MessageDoc:
     """Persist an agent's reply in an agent-stream context.
 
@@ -1608,7 +1620,8 @@ async def persist_assistant_message_for_scope(
     reply streamed (see ``chat/runs/steps.py``); display-only.
 
     ``ask_user`` is the ``MessageAskUser`` dict when the reply asked the user a
-    question through the ``ask_user`` tool; display-only.
+    question through the ``ask_user`` tool; display-only. ``style_proposal`` is
+    the ``MessageStyleProposal`` dict when it proposed styles; display-only.
     """
     att_models = [_AttachmentDoc(**a) if isinstance(a, dict) else a for a in (attachments or [])]
     if kind == "concierge":
@@ -1656,6 +1669,7 @@ async def persist_assistant_message_for_scope(
             steps=steps or [],
             steps_omitted=steps_omitted,
             ask_user=ask_user,
+            style_proposal=style_proposal,
         )
     else:
         msg = _MessageDoc(
@@ -1671,6 +1685,7 @@ async def persist_assistant_message_for_scope(
             steps=steps or [],
             steps_omitted=steps_omitted,
             ask_user=ask_user,
+            style_proposal=style_proposal,
         )
     await msg.insert()
     return msg

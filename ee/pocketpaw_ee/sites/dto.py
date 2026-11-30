@@ -456,27 +456,6 @@ class SlugAvailability(BaseModel):
     suggestion: str | None = None
 
 
-class SiteStyleOut(BaseModel):
-    """One Refero style tile in the create picker. ``id`` is the style's UUID (what
-    the client sends back in ``surface_meta.style_ids``); ``preview_url`` is always
-    an https URL on Refero's image host; ``url`` is the style's Refero page."""
-
-    id: str
-    title: str
-    description: str
-    preview_url: str
-    url: str | None = None
-
-
-class SiteStylesResponse(BaseModel):
-    """``GET /sites/styles``: ``configured`` is False when this deploy has no Refero
-    token (the client skips the picker). ``styles`` is empty on an upstream failure
-    or no matches, never a 5xx."""
-
-    configured: bool
-    styles: list[SiteStyleOut] = Field(default_factory=list)
-
-
 class SlugRenameRequest(BaseModel):
     """``PUT /sites/{id}/slug``: the address to move this site to on its next publish.
     Raw input; the service normalizes it exactly as the availability check does."""

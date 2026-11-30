@@ -1,0 +1,47 @@
+[
+  {
+    "label": "style_proposal: run_core never emits the frame, so the grid never shows",
+    "file": "ee/pocketpaw_ee/cloud/chat/runs/run_core.py",
+    "find": "                        yield (\"style_proposal\", proposal_frame)\n",
+    "replace": "                        pass\n",
+    "tests": [
+      "tests/ee/agent/test_refero_propose_styles.py"
+    ]
+  },
+  {
+    "label": "style_proposal: a proposal-only turn writes no Message",
+    "file": "ee/pocketpaw_ee/cloud/chat/runs/run_core.py",
+    "find": "        and ask_record is None\n        and proposal_record is None\n    ):",
+    "replace": "        and ask_record is None\n    ):",
+    "tests": [
+      "tests/cloud/runs/test_run_style_proposal_persist.py"
+    ]
+  },
+  {
+    "label": "style_proposal: the completed reply drops the proposal",
+    "file": "ee/pocketpaw_ee/cloud/chat/runs/run_core.py",
+    "find": "        persist_fields[\"style_proposal\"] = proposal_record\n",
+    "replace": "        pass\n",
+    "tests": [
+      "tests/cloud/runs/test_run_style_proposal_persist.py"
+    ]
+  },
+  {
+    "label": "style_proposal: a preview off Refero's image host reaches the grid",
+    "file": "ee/pocketpaw_ee/agent/mcp_servers/refero.py",
+    "find": "        preview_url = clean_https_url(item.get(\"preview_url\"), IMAGE_HOSTS)\n",
+    "replace": "        preview_url = item.get(\"preview_url\") or None\n",
+    "tests": [
+      "tests/ee/agent/test_refero_propose_styles.py"
+    ]
+  },
+  {
+    "label": "sites: a new site builds without proposing styles first",
+    "file": "ee/pocketpaw_ee/cloud/surface/handlers/sites.py",
+    "find": "        research = _design_research_step() + _propose_styles_step()\r\n",
+    "replace": "        research = _design_research_step()\r\n",
+    "tests": [
+      "tests/cloud/surface/test_sites_picked_styles.py"
+    ]
+  }
+]

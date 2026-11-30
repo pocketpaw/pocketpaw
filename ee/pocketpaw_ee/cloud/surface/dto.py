@@ -59,8 +59,8 @@ class SurfaceMetaRequest(BaseModel):
     # create-site authoring skill the preamble prefers. Optional.
     engine: str | None = None
     brief_id: str | None = None
-    # Sites create hint — mirror SurfaceMeta. The Refero style ids picked in the
-    # create rail. Lenient on purpose: anything that is not a UUID string is
+    # Sites create hint — mirror SurfaceMeta. The Refero style ids picked from
+    # the agent's style proposal. Lenient on purpose: anything that is not a UUID string is
     # dropped (never a validation error, which would turn the whole surface
     # GENERIC), duplicates collapse, and only the first 3 survive.
     style_ids: list[str] = Field(default_factory=list)

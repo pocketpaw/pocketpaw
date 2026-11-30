@@ -38,6 +38,13 @@
 # user what the agent is looking at. The backend strips it before the model
 # reads the result. A ``screen_id`` view has no public image URL and adds none.
 #
+# PROPOSE: ``propose_styles`` is the one tool here that is not a read. On a NEW
+# site the agent researches, then shows the user its 3-4 recommended styles; the
+# handler only validates (``style_proposal_payload``) and acks "end your turn".
+# run_core turns the CALL into a ``style_proposal`` stream frame and stores it on
+# the reply Message (``style_proposal``), exactly like ``ask.py``'s ``ask_user``.
+# Without a Refero token it refuses, and the /sites preamble never names it.
+#
 # EE→OSS boundary: imports the helpers from src/pocketpaw (allowed — EE depends
 # on OSS core), and the surface service loads REFERO_TOOL_IDS as a plain
 # frozenset[str] inside a try/except.
@@ -59,13 +66,30 @@ SEARCH_STYLES_TOOL_ID = f"mcp__{SERVER_NAME}__search_styles"
 GET_STYLE_TOOL_ID = f"mcp__{SERVER_NAME}__get_style"
 SEARCH_SCREENS_TOOL_ID = f"mcp__{SERVER_NAME}__search_screens"
 VIEW_REFERENCE_TOOL_ID = f"mcp__{SERVER_NAME}__view_reference"
+PROPOSE_STYLES_TOOL_ID = f"mcp__{SERVER_NAME}__propose_styles"
 
 REFERO_TOOL_IDS = (
     SEARCH_STYLES_TOOL_ID,
     GET_STYLE_TOOL_ID,
     SEARCH_SCREENS_TOOL_ID,
     VIEW_REFERENCE_TOOL_ID,
+    PROPOSE_STYLES_TOOL_ID,
 )
+
+# Every name a backend reports for a ``propose_styles`` call: the SDK id, and
+# pydantic_ai's bridged ``<server>_<tool>`` (``tool_bridge`` PrefixedToolset).
+# run_core matches on this set so both backends emit the same frame.
+PROPOSE_STYLES_TOOL_NAMES = frozenset({PROPOSE_STYLES_TOOL_ID, f"{SERVER_NAME}_propose_styles"})
+
+# Bounds on a proposal: enough for a real choice, few enough to compare at a
+# glance. The user may pick up to ``MAX_PICK`` to blend (``SurfaceMeta.style_ids``
+# carries the same cap).
+_MIN_PROPOSED = 2
+_MAX_PROPOSED = 4
+MAX_PICK = 3
+_MAX_TITLE = 80
+_MAX_WHY = 200
+_MAX_MESSAGE = 300
 
 
 def _error_response(message: str) -> dict[str, Any]:
@@ -222,6 +246,90 @@ async def _view_reference_handler(args: dict) -> dict:
     )
 
 
+def _clip(value: Any, cap: int) -> str:
+    """``value`` with whitespace collapsed and cut to ``cap`` chars; "" if not text."""
+    return " ".join(value.split())[:cap].strip() if isinstance(value, str) else ""
+
+
+def style_proposal_payload(args: Any) -> dict[str, Any] | None:
+    """The ``{message?, styles, max_pick}`` a ``propose_styles`` call renders, or
+    ``None`` when the call is unusable. The single validation rule: the handler
+    acks exactly this and run_core emits it as the ``style_proposal`` frame.
+
+    Each style needs a UUID ``id``, a non-empty ``title`` (cut to 80) and a
+    ``preview_url`` that passes ``clean_https_url`` against Refero's
+    ``IMAGE_HOSTS``; ``why`` is cut to 200. Items that fail are dropped, repeated
+    ids collapse, at most 4 survive, and fewer than 2 is ``None``.
+    """
+    if not isinstance(args, dict) or not isinstance(args.get("styles"), list):
+        return None
+    from pocketpaw.tools.builtin.reference_images import clean_https_url
+    from pocketpaw.tools.builtin.refero import IMAGE_HOSTS
+    from pocketpaw_ee.cloud.surface.dto import normalize_style_id
+
+    styles: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in args["styles"]:
+        if not isinstance(item, dict):
+            continue
+        style_id = normalize_style_id(item.get("id"))
+        title = _clip(item.get("title"), _MAX_TITLE)
+        preview_url = clean_https_url(item.get("preview_url"), IMAGE_HOSTS)
+        if style_id is None or style_id in seen or not title or preview_url is None:
+            continue
+        seen.add(style_id)
+        styles.append(
+            {
+                "id": style_id,
+                "title": title,
+                "preview_url": preview_url,
+                "why": _clip(item.get("why"), _MAX_WHY),
+            }
+        )
+        if len(styles) == _MAX_PROPOSED:
+            break
+    if len(styles) < _MIN_PROPOSED:
+        return None
+    payload: dict[str, Any] = {"styles": styles, "max_pick": MAX_PICK}
+    message = _clip(args.get("message"), _MAX_MESSAGE)
+    if message:
+        payload = {"message": message, **payload}
+    return payload
+
+
+async def _propose_styles_handler(args: dict) -> dict:
+    """Ack a style proposal. The grid itself is rendered by run_core from the tool
+    CALL (``style_proposal`` frame); this only validates and tells the agent to
+    stop. Refuses without a Refero token, and when fewer than two styles are
+    usable, with an error that says to build without proposing."""
+    from pocketpaw.tools.builtin.refero import is_configured
+
+    if not is_configured():
+        return _error_response(
+            "Refero is not configured on this deploy, so there is nothing to propose. "
+            "Do not propose styles: choose the direction yourself and build."
+        )
+    payload = style_proposal_payload(args)
+    if payload is None:
+        return _error_response(
+            f"propose_styles needs {_MIN_PROPOSED}-{_MAX_PROPOSED} styles, each with a "
+            "uuid `id` from search_styles, a `title` and its Refero `preview_url`. "
+            "Fewer than two were usable: do not propose; choose the direction "
+            "yourself and build."
+        )
+    return _success_response(
+        {
+            "ok": True,
+            "shown": True,
+            **payload,
+            "note": (
+                "Shown to the user. END your turn now and wait for their pick. Do not "
+                "start a template, create a site or write any file before it arrives."
+            ),
+        }
+    )
+
+
 def build_refero_server() -> tuple[str, Any] | None:
     """Build the in-process SDK MCP server for design research, or ``None`` if
     the Claude Agent SDK isn't installed. Matches the ``(name, server)`` / ``None``
@@ -364,20 +472,72 @@ def build_refero_server() -> tuple[str, Any] | None:
     async def view_reference_tool(args):  # type: ignore[no-untyped-def]
         return await _view_reference_handler(args)
 
+    @tool(
+        "propose_styles",
+        (
+            "Show the user the 3-4 Refero styles you recommend for a NEW site, as a "
+            "picture grid they pick from (up to 3, blended), instead of choosing the "
+            "look for them. Call it AFTER researching with `search_styles` (and "
+            "opening the strongest with `view_reference`), BEFORE starting a "
+            "template, creating anything or writing any file. Args: `styles` "
+            "(required, 2-4 items: `id` = the style's uuid from search_styles, "
+            "`title`, `preview_url` = its preview_url from search_styles, `why` = "
+            "one line on why it fits this business) and optional `message` (one "
+            "short line above the grid). After calling it, END your turn: the "
+            "user's pick comes back as the next message. An error means build "
+            "without proposing."
+        ),
+        {
+            "type": "object",
+            "properties": {
+                "styles": {
+                    "type": "array",
+                    "minItems": _MIN_PROPOSED,
+                    "maxItems": _MAX_PROPOSED,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "string", "description": "Style uuid."},
+                            "title": {"type": "string", "maxLength": _MAX_TITLE},
+                            "preview_url": {"type": "string"},
+                            "why": {"type": "string", "maxLength": _MAX_WHY},
+                        },
+                        "required": ["id", "title", "preview_url", "why"],
+                    },
+                },
+                "message": {"type": "string", "maxLength": _MAX_MESSAGE},
+            },
+            "required": ["styles"],
+            "additionalProperties": False,
+        },
+    )
+    async def propose_styles_tool(args):  # type: ignore[no-untyped-def]
+        return await _propose_styles_handler(args)
+
     server = create_sdk_mcp_server(
         name=SERVER_NAME,
         version="1.0.0",
-        tools=[search_styles_tool, get_style_tool, search_screens_tool, view_reference_tool],
+        tools=[
+            search_styles_tool,
+            get_style_tool,
+            search_screens_tool,
+            view_reference_tool,
+            propose_styles_tool,
+        ],
     )
     return SERVER_NAME, server
 
 
 __all__ = [
     "GET_STYLE_TOOL_ID",
+    "MAX_PICK",
+    "PROPOSE_STYLES_TOOL_ID",
+    "PROPOSE_STYLES_TOOL_NAMES",
     "REFERO_TOOL_IDS",
     "SEARCH_SCREENS_TOOL_ID",
     "SEARCH_STYLES_TOOL_ID",
     "VIEW_REFERENCE_TOOL_ID",
     "SERVER_NAME",
     "build_refero_server",
+    "style_proposal_payload",
 ]

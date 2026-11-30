@@ -11,8 +11,8 @@
   {
     "label": "ask_user: an ask-only turn writes no Message",
     "file": "ee/pocketpaw_ee/cloud/chat/runs/run_core.py",
-    "find": "and not delivered_artifacts and ask_record is None):",
-    "replace": "and not delivered_artifacts):",
+    "find": "        and ask_record is None\n        and proposal_record is None\n    ):",
+    "replace": "        and proposal_record is None\n    ):",
     "tests": [
       "tests/cloud/runs/test_run_ask_user_persist.py"
     ]
