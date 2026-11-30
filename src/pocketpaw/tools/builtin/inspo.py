@@ -68,9 +68,12 @@ _UPSTREAM = {
     "view_reference_screenshot": "get_screen",
 }
 
-#: Where the archive stores its captures. ``view_reference_screenshot`` fetches
-#: only from here.
-IMAGE_HOSTS = ("public.blob.vercel-storage.com",)
+#: Where the archive stores its captures: its own Vercel Blob store, pinned.
+#: ``public.blob.vercel-storage.com`` alone would admit every Vercel customer's
+#: store (any account can mint ``<store>.public.blob.vercel-storage.com``).
+#: ``view_reference_screenshot`` fetches only from here, and the chat shows
+#: Inspo images only from here.
+IMAGE_HOSTS = ("0nme3pk5am3urwa9.public.blob.vercel-storage.com",)
 
 # The capture a caller asks for -> the ``get_screen`` field that holds its URL.
 _VIEW_FIELDS = {"hero": "image", "full": "fullPage", "mobile": "mobileFull"}

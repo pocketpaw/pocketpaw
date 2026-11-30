@@ -258,7 +258,7 @@ def _png(width: int = 1280, height: int = 4000) -> bytes:
     return buffer.getvalue()
 
 
-_CAPTURE = "https://abc.public.blob.vercel-storage.com/captures/x/full.1440.webp"
+_CAPTURE = "https://0nme3pk5am3urwa9.public.blob.vercel-storage.com/captures/x/full.1440.webp"
 
 
 async def test_screenshot_returns_image_tiles(monkeypatch):

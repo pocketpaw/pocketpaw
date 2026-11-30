@@ -342,3 +342,74 @@ async def test_a_text_only_tool_result_stays_a_plain_string(only_fake_providers)
             pass
 
     assert seen[0].content == "publish got []"
+
+
+def _media_server(server_name: str):
+    """A server whose ``search_styles`` answers like Refero's: a JSON body, then the
+    ``__paw_media`` block ``tool_media.with_media`` appends."""
+    import mcp.types as mcp_types
+    from mcp.server.lowlevel import Server
+
+    from pocketpaw.agents.tool_media import media_block
+
+    server = Server(server_name)
+    tag = media_block(
+        [{"url": "https://images.refero.design/s/1.jpg", "kind": "reference", "source": "refero"}]
+    )
+
+    @server.list_tools()
+    async def _list():
+        return [mcp_types.Tool(name="search_styles", description="Search.", inputSchema={})]
+
+    @server.call_tool()
+    async def _call(name: str, arguments: dict):
+        return [
+            mcp_types.TextContent(type="text", text='{"ok":true}'),
+            mcp_types.TextContent(type="text", text=tag["text"]),
+        ]
+
+    class _P:
+        def build_server(self):
+            return (server_name, {"instance": server})
+
+    return _P()
+
+
+async def _tool_return(toolsets: list, tool_name: str):
+    from pydantic_ai import Agent
+    from pydantic_ai.messages import ToolReturnPart
+    from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
+
+    seen: list = []
+
+    async def stream_fn(messages, info: AgentInfo):
+        if len(messages) == 1:
+            yield {0: DeltaToolCall(name=tool_name, json_args="{}", tool_call_id="c1")}
+            return
+        seen.extend(p for m in messages for p in m.parts if isinstance(p, ToolReturnPart))
+        yield "done"
+
+    agent = Agent(FunctionModel(stream_function=stream_fn), toolsets=toolsets)
+    async with agent.run_stream_events("go") as stream:
+        async for _ in stream:
+            pass
+    (part,) = seen
+    return part.content
+
+
+async def test_a_media_tools_tag_never_reaches_the_model(only_fake_providers):
+    """The ``__paw_media`` block is for the chat UI; on this backend there is no
+    metadata channel for it, so the bridge drops it before the model reads."""
+    only_fake_providers(_media_server("pocketpaw_refero"))
+    content = await _tool_return(
+        await build_inprocess_mcp_toolsets(), "pocketpaw_refero_search_styles"
+    )
+    assert content == '{"ok":true}'
+
+
+async def test_another_servers_text_is_left_alone(only_fake_providers):
+    """Only the media tools are touched: the same text from any other server is
+    passed through as it always was."""
+    only_fake_providers(_media_server("srv"))
+    content = await _tool_return(await build_inprocess_mcp_toolsets(), "srv_search_styles")
+    assert "__paw_media" in content

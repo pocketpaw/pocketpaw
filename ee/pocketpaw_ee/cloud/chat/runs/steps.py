@@ -18,8 +18,9 @@ per-recorder step and byte budget: the chat defaults below, larger for a develop
 feed) and passed through the same scrub/redact the audit log uses, string values
 of tool inputs included, because tool I/O is where secrets leak. A result's
 ``media`` (image URLs the user sees, ``pocketpaw.agents.tool_media``) is stored
-on its step beside the output, allow-listed and never cut by the output cap; a
-step without media has no ``media`` key.
+on its step beside the output, allow-listed and never cut by the output cap; it
+counts against its own run budget (``MAX_MEDIA_BYTES``), not the step byte budget,
+so images never push steps out. A step without media has no ``media`` key.
 
 ``steps_wire_fields`` is the one step -> wire conversion, shared by every UI
 history mapper and the belt feed route. ``agent_event_frame`` is the one
@@ -43,6 +44,11 @@ from pocketpaw_ee.cloud._core.time import iso_utc
 
 MAX_STEPS = 50
 MAX_TOTAL_BYTES = 64_000
+# Media has its own budget, outside MAX_TOTAL_BYTES: a research-heavy Sites run
+# (a dozen searches of up to 12 images each) would otherwise spend the step budget
+# on URLs and drop the run's trailing steps. Past this, later steps keep their
+# record and lose only their images. ~120 items at ~300 bytes each.
+MAX_MEDIA_BYTES = 36_000
 MAX_INPUT_CHARS = 2048
 MAX_OUTPUT_CHARS = 4096
 MAX_THINKING_CHARS = 8192
@@ -300,8 +306,14 @@ class StepRecorder:
         # The byte budget. Checked here, not per event, because a
         # step's size is only known once its result has landed.
         total = 0
+        media_total = 0
         for index, step in enumerate(self._steps):
-            total += len(json.dumps(step, default=str))
+            media = step.pop("media", None)
+            if media:
+                media_total += len(json.dumps(media))
+                if media_total <= MAX_MEDIA_BYTES:
+                    step["media"] = media
+            total += len(json.dumps({k: v for k, v in step.items() if k != "media"}, default=str))
             if total > self._max_total_bytes:
                 self._omitted += len(self._steps) - index
                 del self._steps[index:]

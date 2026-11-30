@@ -225,3 +225,29 @@ async def test_media_survives_persist_and_reload(monkeypatch, mongo_db):  # noqa
     wire = sessions_service._message_to_dict(msg, "assistant")
     assert wire["steps"][0]["media"] == [_REF, _SHOT]
     assert "media" not in wire["steps"][1]
+
+
+def test_media_does_not_spend_the_step_budget():
+    """A research-heavy run (many searches of 12 images) must keep its trailing
+    steps; past the media budget, later steps keep their record and lose only
+    their images."""
+    from pocketpaw_ee.cloud.chat.runs.steps import MAX_MEDIA_BYTES
+
+    long_title = "t" * 190
+    item = {**_REF, "title": long_title, "page_url": "https://depot.dev/" + "p" * 60}
+    rec = StepRecorder()
+    for _ in range(30):
+        rec.observe("tool_start", {"tool": _STYLES, "input": {"query": "q"}})
+        rec.observe("tool_result", {"tool": _STYLES, "output": "ok", "media": [item] * 12})
+    rec.observe("tool_start", {"tool": "grep", "input": {}})
+    rec.observe("tool_result", {"tool": "grep", "output": "last"})
+    rec.finalize()
+
+    assert rec.steps_omitted == 0 and len(rec.steps) == 31
+    assert rec.steps[-1]["output"] == "last"
+    with_media = [s for s in rec.steps if s.get("media")]
+    assert 0 < len(with_media) < 30
+    assert with_media == rec.steps[: len(with_media)], "the earliest steps keep their images"
+    import json
+
+    assert sum(len(json.dumps(s["media"])) for s in with_media) <= MAX_MEDIA_BYTES

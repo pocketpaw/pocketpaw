@@ -3528,7 +3528,6 @@ async def _preview_site_handler(args: dict) -> dict:
         workspace_id=workspace_id,
         device=device,
         title=path or "/",
-        page_url=_join_preview_url(url, path) if url else "",
     )
     return with_media(
         {"content": [*reference_images.image_blocks(tiles), {"type": "text", "text": note}]},
@@ -3537,15 +3536,17 @@ async def _preview_site_handler(args: dict) -> dict:
 
 
 async def _store_preview_capture(
-    image: bytes, *, workspace_id: str, device: str, title: str, page_url: str
+    image: bytes, *, workspace_id: str, device: str, title: str
 ) -> list[dict[str, Any]]:
     """Save a draft capture as one JPEG the user can see, and return its media item.
 
     Stored through the same media storage as a /browser screenshot
     (``save_generated(..., capture=True)``): the name carries the workspace's owner
     token, so ``serve_media`` refuses it to any other workspace, and it is never
-    listed in the gallery. Never raises: on any failure the model still gets its
-    images and the result simply has no media.
+    listed in the gallery. No ``page_url``: a project draft's address is its
+    preview capability URL, and it must not be persisted on a chat step. Never
+    raises: on any failure the model still gets its images and the result simply
+    has no media.
     """
     try:
         import asyncio
@@ -3560,16 +3561,15 @@ async def _store_preview_capture(
     except Exception:  # noqa: BLE001 — storing the picture is never a gate on the preview
         logger.warning("sites.preview_site: storing the capture failed", exc_info=True)
         return []
-    item: dict[str, Any] = {
-        "url": stored,
-        "kind": "screenshot",
-        "source": "preview",
-        "viewport": device,
-        "title": title,
-    }
-    if page_url.startswith("https://"):
-        item["page_url"] = page_url
-    return [item]
+    return [
+        {
+            "url": stored,
+            "kind": "screenshot",
+            "source": "preview",
+            "viewport": device,
+            "title": title,
+        }
+    ]
 
 
 def make_preview_site_tool(tool: Any) -> Any:

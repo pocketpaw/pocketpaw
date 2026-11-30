@@ -450,20 +450,23 @@ async def test_the_capture_is_stored_for_the_user(ctx, saved) -> None:
     assert any(part["type"] == "image" for part in out["content"])
 
 
-async def test_a_project_capture_links_the_draft_page(ctx) -> None:
+async def test_a_project_capture_never_carries_the_draft_address(ctx) -> None:
+    """A project draft's address is its preview capability URL (a secret token in
+    the host); it must not be persisted on a chat step."""
     from pocketpaw_ee.agent.mcp_servers import sites_create as mcp
 
-    live = {
-        "build_status": "none",
-        "preview_url": "https://bakery.paw.site",
-        "preview_mode": "published",
+    draft = {
+        "build_status": "built",
+        "preview_url": "https://feedfacecafebeeffeedfacecafebeef.preview.paw.site",
+        "preview_mode": "static",
     }
-    with _project(live, _FakeCF()):
+    with _project(draft, _FakeCF()):
         out = await mcp._preview_site_handler({"pocket_id": "p1", "path": "/menu"})
 
     (item,) = _media(out)
-    assert item["page_url"] == "https://bakery.paw.site/menu"
+    assert "page_url" not in item
     assert item["title"] == "/menu" and item["viewport"] == "desktop"
+    assert "feedfacecafebeef" not in json.dumps(item)
 
 
 async def test_a_storage_failure_never_fails_the_preview(ctx, saved) -> None:
