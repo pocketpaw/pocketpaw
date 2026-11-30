@@ -248,6 +248,34 @@ AgentEvent(type="done", content="")
 
 All backends use the same `AgentEvent` format, defined in `agents/backend.py`.
 
+### Tool-result media
+
+Some in-process tools return images the user should see as well as the model:
+Refero and Inspo design references, and `preview_site` screenshots. These tools
+append one extra text block, `{"__paw_media": [...]}`, to their MCP result. A
+`PostToolUse` hook registered on exactly those tools
+(`pocketpaw.agents.tool_media.MEDIA_TOOL_IDS`) removes that block before the
+model reads the result (`updatedMCPToolOutput`) and keeps the list, and the
+backend puts it on the result event:
+
+```python
+AgentEvent(
+    type="tool_result",
+    content='{"ok":true,...}',
+    metadata={
+        "name": "mcp__pocketpaw_refero__search_styles",
+        "media": [{"url": "https://images.refero.design/...", "kind": "reference",
+                   "source": "refero", "title": "...", "page_url": "https://..."}],
+    },
+)
+```
+
+Each item is `{url, kind: "reference" | "screenshot", source: "refero" | "inspo" |
+"preview", title?, page_url?, viewport?}`, at most 12 per result. URLs only:
+`https://` on the reference image hosts, or a backend-relative
+`/api/v1/media/<name>`; anything else is dropped. A tag found in any other tool's
+output (a web page, a file) is ignored.
+
 ## Native session resume
 
 This backend can continue a conversation by resuming the SDK's **native session**

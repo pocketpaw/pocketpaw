@@ -206,3 +206,114 @@ async def test_a_missing_screenshot_is_an_error_that_says_carry_on(monkeypatch):
     out = await refero_mcp._view_reference_handler({"screen_id": "gone"})
     assert out.get("is_error") is True
     assert "carry on" in out["content"][0]["text"].lower()
+
+
+# ── media for the user (``__paw_media``) ────────────────────────────────────
+
+_PREVIEW = "https://images.refero.design/styles/u1.jpg"
+
+
+def _media(out) -> list[dict]:
+    tags = [
+        json.loads(p["text"])
+        for p in out["content"]
+        if p["type"] == "text" and p["text"].startswith('{"__paw_media"')
+    ]
+    return [item for tag in tags for item in tag["__paw_media"]]
+
+
+@pytest.mark.asyncio
+async def test_styles_search_names_each_preview_for_the_user(monkeypatch):
+    monkeypatch.setattr(
+        "pocketpaw.tools.builtin.refero.search_styles",
+        lambda q, n: [
+            {"uuid": "u1", "title": "Depot", "url": "https://depot.dev", "preview_url": _PREVIEW},
+            # Off the image host: never shown.
+            {"uuid": "u2", "title": "Evil", "preview_url": "https://evil.com/x.jpg"},
+        ],
+    )
+    out = await refero_mcp._search_styles_handler({"query": "developer tool"})
+
+    # The body the model reads is unchanged and still first.
+    assert json.loads(out["content"][0]["text"])["count"] == 2
+    assert _media(out) == [
+        {
+            "url": _PREVIEW,
+            "kind": "reference",
+            "source": "refero",
+            "title": "Depot",
+            "page_url": "https://depot.dev",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_screens_search_names_each_thumbnail_for_the_user(monkeypatch):
+    thumb = "https://images.refero.design/screens/s1.webp"
+    monkeypatch.setattr(
+        "pocketpaw.tools.builtin.refero.search_screens",
+        lambda q, p, n: [
+            {
+                "uuid": "s1",
+                "source": "Linear",
+                "page_url": "https://linear.app/pricing",
+                "thumbnail_url": thumb,
+            },
+        ],
+    )
+    out = await refero_mcp._search_screens_handler({"query": "pricing page"})
+
+    assert _media(out) == [
+        {
+            "url": thumb,
+            "kind": "reference",
+            "source": "refero",
+            "title": "Linear",
+            "page_url": "https://linear.app/pricing",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_empty_search_adds_no_media_block():
+    out = await refero_mcp._search_styles_handler({"query": "anything"})
+    assert len(out["content"]) == 1 and _media(out) == []
+
+
+@pytest.mark.asyncio
+async def test_view_reference_by_preview_names_the_preview(monkeypatch):
+    from pocketpaw.tools.builtin import reference_images
+
+    async def _fetch(url, hosts):
+        return _png()
+
+    monkeypatch.setattr(reference_images, "fetch_image", _fetch)
+    out = await refero_mcp._view_reference_handler({"preview_url": _PREVIEW})
+
+    assert any(p["type"] == "image" for p in out["content"])
+    assert _media(out) == [{"url": _PREVIEW, "kind": "reference", "source": "refero"}]
+
+
+@pytest.mark.asyncio
+async def test_view_reference_by_screen_id_has_no_media(monkeypatch):
+    """A screen uuid has no public image URL to show."""
+    monkeypatch.setattr("pocketpaw.tools.builtin.refero.get_screen_image", lambda *_a: _png())
+    out = await refero_mcp._view_reference_handler({"screen_id": "s-1"})
+    assert _media(out) == []
+
+
+def test_media_tool_ids_match_the_servers():
+    """``tool_media.MEDIA_TOOL_IDS`` is plain strings (OSS cannot import EE): pin
+    them against the servers' own constants so a rename cannot silently drop the
+    hook matcher."""
+    from pocketpaw_ee.agent.mcp_servers import inspo, sites_create
+
+    from pocketpaw.agents.tool_media import MEDIA_TOOL_IDS
+
+    assert set(MEDIA_TOOL_IDS) == {
+        refero_mcp.SEARCH_STYLES_TOOL_ID,
+        refero_mcp.SEARCH_SCREENS_TOOL_ID,
+        refero_mcp.VIEW_REFERENCE_TOOL_ID,
+        inspo.VIEW_REFERENCE_SCREENSHOT_TOOL_ID,
+        sites_create.PREVIEW_SITE_TOOL_ID,
+    }

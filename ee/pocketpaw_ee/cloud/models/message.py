@@ -59,6 +59,9 @@ class MessageStep(BaseModel):
     scrubbed argument dict, or a truncated JSON string when it was too large;
     ``output`` is redacted and capped (``output_truncated`` says so).
     ``missing_result`` marks a call whose run ended before its result arrived.
+    ``media`` holds the images the result showed the user (reference images, draft
+    screenshots: ``{url, kind, source, title?, page_url?, viewport?}``), stored
+    outside the output cap.
     """
 
     id: str
@@ -69,6 +72,7 @@ class MessageStep(BaseModel):
     input: Any = None
     output: str = ""
     output_truncated: bool = False
+    media: list[dict[str, Any]] = Field(default_factory=list)
     status: Literal["running", "complete", "error", "missing_result"] = "running"
     started_at: datetime | None = None
     ended_at: datetime | None = None

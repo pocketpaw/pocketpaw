@@ -14,7 +14,9 @@
 # Shared by every engine: ``verify_site`` / ``preview_site`` (the three-layer
 # verdict and a screenshot of the draft; ``play_test_site`` in sites_play_test.py
 # reuses the preview target helpers and ``compare_site_to_reference`` in
-# sites_reference.py reuses ``_capture_draft``), ``set_site_dependencies`` (the only writer
+# sites_reference.py reuses ``_capture_draft``; ``preview_site`` also stores each
+# capture as one JPEG, private to the workspace, and names it in a ``__paw_media``
+# block so the chat shows the user the screenshot), ``set_site_dependencies`` (the only writer
 # of ``paw.dependencies.json``), ``list_site_assets``, ``request_site_secret`` /
 # ``list_site_secrets`` (names and status only, never values), and
 # ``list_site_integrations`` / ``connect_site_integration`` (one-click Connect: the
@@ -66,6 +68,7 @@ import time
 from typing import Any
 
 from pocketpaw.agents.mcp_arg_coercion import coerce_json_object_args
+from pocketpaw.agents.tool_media import with_media
 from pocketpaw_ee.sites import dependency_manifest, html_paths, react_paths, svelte_paths
 
 from ._audit import record_tool_call
@@ -3448,7 +3451,9 @@ async def _preview_site_handler(args: dict) -> dict:
 
     Identity -> ``record_tool_call`` -> ``pocket_id`` -> plan gate -> draft document ->
     Browser Rendering screenshot -> tiles. Returns image blocks plus one line of text,
-    or an error that says why there is no picture. Never stores the image.
+    or an error that says why there is no picture. The capture is also stored (one
+    JPEG for the device's viewport, ``_store_preview_capture``) and named in a
+    ``__paw_media`` block for the user; a storage failure only drops that block.
     """
     workspace_id, user_id = _identity()
     if not workspace_id or not user_id:
@@ -3518,7 +3523,53 @@ async def _preview_site_handler(args: dict) -> dict:
             " A blank or half-drawn canvas may only need longer to render: look again "
             "with a higher `wait_ms` before you treat it as a bug."
         )
-    return {"content": [*reference_images.image_blocks(tiles), {"type": "text", "text": note}]}
+    media = await _store_preview_capture(
+        image,
+        workspace_id=workspace_id,
+        device=device,
+        title=path or "/",
+    )
+    return with_media(
+        {"content": [*reference_images.image_blocks(tiles), {"type": "text", "text": note}]},
+        media,
+    )
+
+
+async def _store_preview_capture(
+    image: bytes, *, workspace_id: str, device: str, title: str
+) -> list[dict[str, Any]]:
+    """Save a draft capture as one JPEG the user can see, and return its media item.
+
+    Stored through the same media storage as a /browser screenshot
+    (``save_generated(..., capture=True)``): the name carries the workspace's owner
+    token, so ``serve_media`` refuses it to any other workspace, and it is never
+    listed in the gallery. No ``page_url``: a project draft's address is its
+    preview capability URL, and it must not be persisted on a chat step. Never
+    raises: on any failure the model still gets its images and the result simply
+    has no media.
+    """
+    try:
+        import asyncio
+
+        from pocketpaw.tools.builtin import reference_images
+        from pocketpaw_ee.cloud.media import storage as media_storage
+
+        jpeg = await asyncio.to_thread(reference_images.to_jpeg, image)
+        stored = await media_storage.save_generated(
+            jpeg, mime="image/jpeg", workspace_id=workspace_id, ext="jpg", capture=True
+        )
+    except Exception:  # noqa: BLE001 — storing the picture is never a gate on the preview
+        logger.warning("sites.preview_site: storing the capture failed", exc_info=True)
+        return []
+    return [
+        {
+            "url": stored,
+            "kind": "screenshot",
+            "source": "preview",
+            "viewport": device,
+            "title": title,
+        }
+    ]
 
 
 def make_preview_site_tool(tool: Any) -> Any:

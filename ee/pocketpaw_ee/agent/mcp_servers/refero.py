@@ -32,6 +32,12 @@
 # say so explicitly, because an agent told "search returned nothing" will
 # otherwise retry or invent a citation.
 #
+# USER-VISIBLE MEDIA: ``search_styles`` / ``search_screens`` and the
+# ``preview_url`` path of ``view_reference`` append a ``__paw_media`` block
+# (``pocketpaw.agents.tool_media``) naming the images, so the chat shows the
+# user what the agent is looking at. The backend strips it before the model
+# reads the result. A ``screen_id`` view has no public image URL and adds none.
+#
 # EE→OSS boundary: imports the helpers from src/pocketpaw (allowed — EE depends
 # on OSS core), and the surface service loads REFERO_TOOL_IDS as a plain
 # frozenset[str] inside a try/except.
@@ -42,6 +48,8 @@ from __future__ import annotations
 import json
 import logging
 from typing import Any
+
+from pocketpaw.agents.tool_media import with_media
 
 logger = logging.getLogger(__name__)
 
@@ -104,7 +112,20 @@ async def _search_styles_handler(args: dict) -> dict:
         logger.warning("refero: style search failed", exc_info=True)
         return _error_response(f"design style search failed: {exc}")
 
-    return _success_response({"ok": True, "count": len(results), "results": results})
+    media = [
+        {
+            "url": r.get("preview_url"),
+            "kind": "reference",
+            "source": "refero",
+            "title": r.get("title"),
+            "page_url": r.get("url"),
+        }
+        for r in results
+        if isinstance(r, dict)
+    ]
+    return with_media(
+        _success_response({"ok": True, "count": len(results), "results": results}), media
+    )
 
 
 async def _get_style_handler(args: dict) -> dict:
@@ -139,7 +160,20 @@ async def _search_screens_handler(args: dict) -> dict:
         logger.warning("refero: screen search failed", exc_info=True)
         return _error_response(f"design screen search failed: {exc}")
 
-    return _success_response({"ok": True, "count": len(results), "results": results})
+    media = [
+        {
+            "url": r.get("thumbnail_url"),
+            "kind": "reference",
+            "source": "refero",
+            "title": r.get("source"),
+            "page_url": r.get("page_url"),
+        }
+        for r in results
+        if isinstance(r, dict)
+    ]
+    return with_media(
+        _success_response({"ok": True, "count": len(results), "results": results}), media
+    )
 
 
 async def _view_reference_handler(args: dict) -> dict:
@@ -151,6 +185,7 @@ async def _view_reference_handler(args: dict) -> dict:
 
     screen_id = args.get("screen_id")
     preview_url = args.get("preview_url")
+    media: list[dict[str, Any]] = []
     try:
         if isinstance(screen_id, str) and screen_id.strip():
             data = await _run(get_screen_image, screen_id.strip(), "full")
@@ -163,6 +198,7 @@ async def _view_reference_handler(args: dict) -> dict:
         elif isinstance(preview_url, str) and preview_url.strip():
             data = await reference_images.fetch_image(preview_url.strip(), IMAGE_HOSTS)
             label = "style preview"
+            media = [{"url": preview_url.strip(), "kind": "reference", "source": "refero"}]
         else:
             return _error_response(
                 "view_reference needs a `screen_id` (from search_screens) or a "
@@ -180,7 +216,10 @@ async def _view_reference_handler(args: dict) -> dict:
         "(what carries the fold, where the product visual sits, how much colour is "
         "spent and where), not the copy."
     )
-    return {"content": [*reference_images.image_blocks(tiles), {"type": "text", "text": note}]}
+    return with_media(
+        {"content": [*reference_images.image_blocks(tiles), {"type": "text", "text": note}]},
+        media,
+    )
 
 
 def build_refero_server() -> tuple[str, Any] | None:

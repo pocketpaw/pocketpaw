@@ -13,60 +13,20 @@ Backend-aware exclusion:
 - All other backends: shell/fs/edit tools included via the bridge
 - BrowserTool/DesktopTool: always excluded (need special session state)
 
-Changes:
-- 2026-09-27 (fix/pydantic-ai-tool-images): _make_inprocess_caller no longer
-  drops the MCP ``image`` blocks an in-process tool returns. It joined only each
-  block's ``.text``, so on /sites the preview tool's six screenshots never
-  reached the vision model, which then said it had seen none. When a result
-  carries images, _call now returns a list: the scanned, capped text (if any)
-  followed by one ``BinaryContent`` per image, in order (new helper
-  _mcp_image_contents; undecodable or empty blocks are skipped). pydantic-ai
-  sends a list return natively as multimodal tool-result content. The injection
-  scan and char cap still apply to the text only, error results stay text-only,
-  and a text-only result is still the plain string it always was.
-- 2026-08-15 (fix/bridged-tool-arg-types): _signature_from_json_schema now maps
-  each property's JSON-schema ``type`` to the matching Python annotation and
-  keeps the schema's own ``default``, instead of flattening everything to
-  ``str`` / ``str | None = None``. pydantic-ai builds the schema the MODEL sees
-  from this signature, so an ``{"type": "integer", "default": 5}`` property was
-  advertised as a nullable string and execute() received ``"5"`` or ``None``
-  where it annotated ``int = 5``. web_search crashed on
-  ``min(max(num_results, 1), 10)`` ("'>' not supported between instances of
-  'int' and 'NoneType'/'str'"); every bridged tool with a non-string parameter
-  was affected. Where the schema declares no ``default`` at all,
-  _borrow_defaults_from_execute takes it from ``tool.execute`` instead of
-  falling back to None — 26 parameters across 13 tools document their default
-  only in the Python signature (``connector_*`` has ``pocket_id: str =
-  "default"``, ``drive_list`` has ``max_results: int = 20``), and every one was
-  handed None the moment real arguments started arriving. The numeric ones
-  crash like web_search did; the string ones are quieter and worse, because
-  ``pocket_id=None`` is a wrong scope rather than an error. _run additionally
-  drops an explicit ``null`` for any OPTIONAL parameter, so a model sending
-  ``"num_results": null`` gets the tool's default rather than None. All of it
-  was masked until the pydantic-ai argument drop was fixed — while the backend
-  delivered ``{}``, no argument ever reached a tool.
-- 2026-08-15 (HTN-2, feat/narration-registry-lookup): the ToolRegistry each
-  build_*_tools() constructs is no longer dropped at function exit. It is kept
-  on the ToolPolicy it was built under and reachable through
-  narration_registry_for(backend), so a caller holding an agent can resolve
-  that agent's OWN live tool instances — which is what humanized tool narration
-  reads a tool's declared phrase off. Anchored on the policy because its
-  lifetime is already the agent's; a module-level map would leak, since the
-  registry references its policy and would keep its own weak key alive. The
-  four builders now share _build_tool_registry() instead of repeating the same
-  three lines.
-- 2026-07-29 (feat/pydantic-ai-backend): added build_pydantic_ai_tools() plus the
-  two signature builders it shares. pydantic-ai derives a tool's JSON schema from
-  the wrapper's *signature*, so the wrappers synthesize one instead of emitting
-  schema by hand. Two differences from the LangChain bridge, both deliberate:
-  the JSON-schema path honours ``required`` (optional params become
-  ``str | None = None`` rather than all-required), and every wrapper is asserted
-  async — a sync tool would run on anyio's bounded thread pool and throttle every
-  concurrent run in the in-process backend.
-- 2026-03-12: Added EditFileTool to _CLAUDE_SDK_EXCLUDED (has native Edit)
-- 2026-05-21 (#1160): _scan_tool_output now also caps oversized results via
-  cap_tool_output(), so tool blobs returned through the OpenAI / ADK /
-  LangChain wrappers can't flood agent context.
+In-process MCP servers (``_make_inprocess_caller``): a result's text blocks are
+joined, scanned for prompt injection and capped; its MCP ``image`` blocks go back
+to the model natively as ``BinaryContent`` (a list return), and error results stay
+text-only. A media tool's trailing ``__paw_media`` block
+(``pocketpaw.agents.tool_media``) is dropped first: this backend has no per-result
+metadata channel, so the model must simply never read it.
+
+Bridged builtin tools get a signature synthesized from the tool's JSON schema
+(each property's type mapped to a Python annotation, the schema's ``default``
+kept, else borrowed from ``tool.execute``), because pydantic-ai builds the schema
+the model sees from that signature; an explicit ``null`` for an optional
+parameter becomes the tool's default. Each ``build_*_tools()`` keeps its
+ToolRegistry on the ToolPolicy it was built under (``narration_registry_for``),
+so humanized tool narration can read a tool's declared phrase.
 """
 
 from __future__ import annotations
@@ -1051,7 +1011,9 @@ async def _bridge_inprocess_server(
     for spec in getattr(listed.root, "tools", None) or []:
         tools.append(
             Tool.from_schema(
-                _make_inprocess_caller(spec.name, call_handler, mcp_types, settings),
+                _make_inprocess_caller(
+                    spec.name, call_handler, mcp_types, settings, server_name=name
+                ),
                 name=spec.name,
                 description=spec.description or spec.name,
                 # The server's OWN schema, passed through untouched. Synthesizing
@@ -1064,7 +1026,14 @@ async def _bridge_inprocess_server(
     return tools
 
 
-def _make_inprocess_caller(tool_name: str, call_handler: Any, mcp_types: Any, settings: Any = None):
+def _make_inprocess_caller(
+    tool_name: str,
+    call_handler: Any,
+    mcp_types: Any,
+    settings: Any = None,
+    *,
+    server_name: str = "",
+):
     """Build the coroutine that invokes one in-process MCP tool.
 
     A factory rather than a closure written inline in the loop: the latter
@@ -1079,6 +1048,9 @@ def _make_inprocess_caller(tool_name: str, call_handler: Any, mcp_types: Any, se
     exists for.
     """
     limit = int(getattr(settings, "pydantic_ai_max_tool_output_chars", 0) or 0)
+    from pocketpaw.agents.tool_media import MEDIA_TOOL_IDS, split_media
+
+    is_media_tool = f"mcp__{server_name}__{tool_name}" in MEDIA_TOOL_IDS
 
     async def _call(**kwargs: Any) -> str | list[Any]:
         # Drop unset optionals — MCP handlers check presence, and an explicit
@@ -1092,6 +1064,10 @@ def _make_inprocess_caller(tool_name: str, call_handler: Any, mcp_types: Any, se
         )
         root = result.root
         blocks = getattr(root, "content", None) or []
+        if is_media_tool and not getattr(root, "isError", False):
+            # The user-facing media tag feeds the claude_sdk path's event metadata;
+            # this backend has nowhere to put it, so the model must not read it.
+            blocks, _media = split_media(list(blocks))
         text = "\n".join(getattr(block, "text", "") or "" for block in blocks).strip()
         if getattr(root, "isError", False):
             # Returned, not raised: the model can read the reason and correct

@@ -1,38 +1,38 @@
 # Reference images — turn a screenshot (a design reference, or a render of the
 # agent's own draft) into image blocks a vision model can actually read.
 #
-# Created: 2026-09-27 (feat/sites-visual-research). Site research used to hand
-# the agent TEXT only: a Refero style write-up, an Inspo DESIGN.md, and image
-# URLs it had no way to open. Reproducing a rejected waitlist page by hand showed
-# the fix was looking at the pictures — the shared pattern across the good
-# references (light page, calm headline, a large product visual in a gradient
-# panel) never appeared in any text description. The same gap closed the loop on
-# the draft: nothing let the agent see its own page before handing it over.
+# Site research hands the agent pictures, not just text: the shared pattern across
+# good references (light page, calm headline, a large product visual) rarely shows
+# up in a written description, and the same goes for the agent's own draft.
 #
 # WHY TILES: a full-page screenshot is ~1280 x 6000-12000px. The model API caps
 # an image's long edge and quietly downsamples anything past ~1568px, so one tall
 # image arrives as an unreadable sliver. Cutting it into a few near-landscape
 # tiles keeps every section legible at a bounded, predictable token cost.
 #
-# FETCHING: only from hosts the caller names. These URLs come back from third-
-# party archives, and a helper that fetched any URL it was handed would be an
-# SSRF primitive on the API host.
+# BUDGET: the Claude Agent SDK reads each CLI message into a 1 MB buffer, so one
+# result's base64 tiles stay under ``MAX_RESULT_BYTES``: quality 72, a tile that
+# would overflow is retried at 55, then tiling stops (the first tile always
+# survives, downscaled if it must be).
 #
-# Updated: 2026-09-27 (feat/sites-visual-research) — a size budget per result.
-# The Claude Agent SDK reads each CLI message into a 1 MB buffer by default, and
-# six tiles at quality 82 of a busy page came to 1-3 MB in one tool result, which
-# killed the turn ("JSON message exceeded maximum buffer size"). ``to_tiles`` now
-# encodes at quality 72 and keeps the base64 total of one result under
-# ``MAX_RESULT_BYTES``: a tile that would overflow is retried at quality 55, then
-# tiling stops (the first tile always survives, downscaled if it must be).
+# ``to_jpeg`` is the untiled counterpart: one width-normalised JPEG of the whole
+# capture, for storing a screenshot the USER sees (preview_site), never sent to
+# the model.
+#
+# FETCHING: only from hosts the caller names (``host_allowed``). These URLs come
+# back from third-party archives, and a helper that fetched any URL it was handed
+# would be an SSRF primitive on the API host. ``clean_https_url`` is the strict
+# parse both the fetch and the chat media allow-list use: no backslash, userinfo,
+# port, whitespace or control characters, re-serialized from the parsed parts.
 
 from __future__ import annotations
 
 import base64
 import io
 import logging
+import re
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
@@ -65,28 +65,61 @@ class ReferenceImageError(RuntimeError):
     """The image could not be fetched or decoded."""
 
 
-def host_allowed(url: str, allowed_hosts: tuple[str, ...]) -> bool:
-    """HTTPS, and a host equal to or under one of ``allowed_hosts``."""
+_MAX_URL = 2048
+_HOST_RE = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+\Z")
+
+
+def clean_https_url(url: Any, allowed_hosts: tuple[str, ...] | None = None) -> str | None:
+    """``url`` re-serialized from its parsed parts, or None when it is not a plain
+    https URL (on ``allowed_hosts``, equal to or under one, when given).
+
+    Strict on purpose, because Python and a browser do not always agree on the
+    host: a backslash (``https://evil.com\\@images.refero.design/``), userinfo,
+    an explicit port, whitespace, control or non-ASCII characters are all refused
+    rather than interpreted. The fragment is dropped.
+    """
+    if not isinstance(url, str) or not url or len(url) > _MAX_URL or not url.isascii():
+        return None
+    if "\\" in url or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url):
+        return None
     try:
-        parsed = urlparse(url)
+        parts = urlsplit(url)
     except ValueError:
-        return False
-    if parsed.scheme != "https" or not parsed.hostname:
-        return False
-    host = parsed.hostname.lower()
-    return any(host == h or host.endswith("." + h) for h in allowed_hosts)
+        return None
+    netloc = parts.netloc
+    if parts.scheme != "https" or "@" in netloc or ":" in netloc:
+        return None
+    host = netloc.lower()
+    if not _HOST_RE.fullmatch(host):
+        return None
+    if allowed_hosts is not None and not any(
+        host == h or host.endswith("." + h) for h in allowed_hosts
+    ):
+        return None
+    return urlunsplit(("https", host, parts.path, parts.query, ""))
+
+
+def host_allowed(url: str, allowed_hosts: tuple[str, ...]) -> bool:
+    """A strict https URL (``clean_https_url``) on a host equal to or under one of
+    ``allowed_hosts``."""
+    return clean_https_url(url, allowed_hosts) is not None
 
 
 async def fetch_image(url: str, allowed_hosts: tuple[str, ...]) -> bytes:
     """Download an image from an allow-listed host. Raises ``ReferenceImageError``."""
-    if not host_allowed(url, allowed_hosts):
-        raise ReferenceImageError(f"refusing to fetch an image from {urlparse(url).hostname!r}")
+    clean = clean_https_url(url, allowed_hosts)
+    if clean is None:
+        try:
+            where = urlsplit(url).hostname
+        except ValueError:
+            where = None
+        raise ReferenceImageError(f"refusing to fetch an image from {where!r}")
     kwargs: dict[str, Any] = {"timeout": _TIMEOUT_SECONDS, "follow_redirects": False}
     if _TRANSPORT is not None:
         kwargs["transport"] = _TRANSPORT
     try:
         async with httpx.AsyncClient(**kwargs) as client:
-            response = await client.get(url)
+            response = await client.get(clean)
     except httpx.HTTPError as exc:
         raise ReferenceImageError(f"image fetch failed: {exc}") from exc
     if response.status_code != 200:
@@ -148,6 +181,38 @@ def to_tiles(data: bytes, *, max_tiles: int = 4, tile_ratio: float = 1.25) -> li
     return tiles
 
 
+# A stored capture keeps at most this much page height; past it is the long tail.
+_MAX_STORED_HEIGHT = 12_000
+_STORED_QUALITY = 80
+
+
+def to_jpeg(data: bytes) -> bytes:
+    """One JPEG of a whole screenshot, at most ``_BASE_WIDTH`` wide and
+    ``_MAX_STORED_HEIGHT`` tall (the top is kept). Raises ``ReferenceImageError``
+    when the bytes are not a readable image."""
+    try:
+        from PIL import Image
+    except ImportError as exc:  # pillow is a core dependency; this is belt and braces
+        raise ReferenceImageError("image support is not installed") from exc
+    try:
+        image = Image.open(io.BytesIO(data))
+        image.load()
+    except Exception as exc:  # noqa: BLE001 — any decode failure is "not an image"
+        raise ReferenceImageError("could not decode the image") from exc
+    # Crop BEFORE converting or resizing: a tall full-page capture is mostly tail,
+    # and an RGB copy of all of it costs ~100 MB. The kept source height is the one
+    # that scales to ``_MAX_STORED_HEIGHT`` at the stored width.
+    scale = min(1.0, _BASE_WIDTH / image.width) if image.width else 1.0
+    keep = min(image.height, max(1, round(_MAX_STORED_HEIGHT / scale)))
+    if keep < image.height:
+        image = image.crop((0, 0, image.width, keep))
+    image = image.convert("RGB")
+    if image.width > _BASE_WIDTH:
+        height = max(1, round(image.height * _BASE_WIDTH / image.width))
+        image = image.resize((_BASE_WIDTH, height), Image.Resampling.LANCZOS)
+    return _encode(image, _STORED_QUALITY)
+
+
 def _encode(tile: Any, quality: int) -> bytes:
     buffer = io.BytesIO()
     tile.save(buffer, format="JPEG", quality=quality, optimize=True)
@@ -181,8 +246,10 @@ def image_blocks(tiles: list[bytes]) -> list[dict[str, Any]]:
 __all__ = [
     "MAX_RESULT_BYTES",
     "ReferenceImageError",
+    "clean_https_url",
     "fetch_image",
     "host_allowed",
     "image_blocks",
+    "to_jpeg",
     "to_tiles",
 ]

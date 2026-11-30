@@ -17,7 +17,9 @@ they connected in.
 override, preamble and attachments, calls ``AgentPool.run`` and maps backend
 events to SSE frames: chunks, thinking, tool chips, plan updates, ripple /
 artifact / studio frames, editor envelopes (``_EDITOR_ENVELOPE_MARKERS``:
-timeline and ``craft_edit``), ``open_surface``, usage. Provider failures a user
+timeline and ``craft_edit``), ``open_surface``, usage. A ``tool_result`` frame
+carries ``media`` (reference images, draft screenshots) when the backend put an
+allow-listed list on the event (``pocketpaw.agents.tool_media``). Provider failures a user
 can act on (busy, out of credit, token limit, malformed output) become plain
 sentences (``_backend_error_frame``), as does an unreachable provider; other
 diagnostics reach chat scrubbed of secrets and addresses; raw text stays in logs.
@@ -97,6 +99,7 @@ from pocketpaw.agents.repetition_guard import (  # type: ignore[import-untyped]
 from pocketpaw.agents.session_supervisor import (  # type: ignore[import-untyped]
     get_session_supervisor,
 )
+from pocketpaw.agents.tool_media import sanitize_media  # type: ignore[import-untyped]
 from pocketpaw.observability import baggage  # type: ignore[import-untyped]
 from pocketpaw_ee.agent.mcp_servers.ask import (
     ASK_USER_TOOL_ID,
@@ -3057,7 +3060,14 @@ async def _drive_agent_loop(
                 # The ask_user ack is internal (the question UI already rendered
                 # from the tool_use); don't surface a tool_result chip for it.
                 if name not in _ASK_USER_TOOL_NAMES:
-                    yield ("tool_result", {"tool": name, "output": output})
+                    result_frame: dict[str, Any] = {"tool": name, "output": output}
+                    # Images the user should see (references, draft screenshots).
+                    # Re-checked against the allow-list at this boundary: any
+                    # backend can put metadata on an event.
+                    media = sanitize_media(meta.get("media")) if isinstance(meta, dict) else []
+                    if media:
+                        result_frame["media"] = media
+                    yield ("tool_result", result_frame)
             elif etype == "token_usage":
                 # Real per-run token metering (W3a). The backend (claude_sdk and
                 # every other backend) emits a ``token_usage`` AgentEvent whose
