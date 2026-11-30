@@ -89,7 +89,9 @@ async def test_search_messages_wire_shape_matches_legacy(mongo_db):
         "editedAt",
         "deleted",
         "createdAt",
+        "forwardedFrom",
     }
+    assert item["forwardedFrom"] is None
     assert item["senderType"] == "user"
     assert item["mentions"] == [{"type": "user", "id": "u2", "display_name": "Bob"}]
     assert item["attachments"][0]["meta"] == {"size": 1024}

@@ -11883,6 +11883,48 @@ call writes nothing. A soft-deleted workspace still resolves.
 
 ---
 
+## Chat messages: forward and cross-room replies
+
+### `POST /api/v1/chat/messages/{message_id}/forward`
+
+Copies a room message into other rooms (groups, channels, DMs).
+
+```json
+{ "group_ids": ["66f1…", "66f2…"] }
+```
+
+`group_ids` holds 1..10 room ids. Duplicates are dropped, first one kept.
+
+```json
+{ "messages": [ { "_id": "…", "group": "66f1…", "forwardedFrom": { "id": "<source id>", "senderName": "Bob" }, "…": "…" } ] }
+```
+
+One message per target, in request order, in the same shape as a sent message.
+Each copy is sent through the normal send path, so `message.new`, unread counts
+and notifications fire as usual. The caller is the sender. Content and
+attachments are copied; mentions, `reply_to` and thread are not.
+`forwardedFrom.senderName` is the original author's name, captured at forward
+time. A forward of a forward keeps the first author's name, and its `id` points
+at the message it was forwarded from.
+
+| Status | When |
+|--------|------|
+| 404 | Source message missing, deleted, or not a room message. |
+| 403 | Caller is not a member of the source room, or cannot post in one of the targets (a view-only role, or attachments in a `post_no_media` role). Every room is checked before anything is written, so a refused forward creates nothing. |
+| 422 | `group_ids` empty or longer than 10. |
+
+Every message wire dict (history, send, `message.new`) carries `forwardedFrom`:
+`{ "id", "senderName" }` on a forwarded message, `null` otherwise.
+
+### Replies across rooms
+
+`reply_to` on `POST /chat/groups/{id}/messages` (and the `message.send` socket
+frame) may point at a message in another room, which is how a private reply to
+a group message works. The caller must be a member of that other room, or the
+send is refused with 403 `group.not_member` and nothing is written.
+
+---
+
 ## Batch reads for the chat sidebar
 
 Three endpoints that each replace a per-item GET the chat sidebar used to fan

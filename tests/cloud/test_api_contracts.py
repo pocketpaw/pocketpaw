@@ -55,6 +55,7 @@ MESSAGE_RESPONSE_KEYS = frozenset(
         "editedAt",
         "deleted",
         "createdAt",
+        "forwardedFrom",
     }
 )
 
