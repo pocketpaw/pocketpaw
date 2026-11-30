@@ -408,6 +408,7 @@ def _reply_preview(parent: _MessageDoc | None) -> dict | None:
         "id": str(parent.id),
         "content": snippet,
         "sender": parent.sender,
+        "group": parent.group,
         "senderType": parent.sender_type,
         "agent": parent.agent,
         "attachment": preview_attachment(parent.attachments),

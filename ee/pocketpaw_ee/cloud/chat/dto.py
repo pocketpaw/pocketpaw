@@ -133,6 +133,7 @@ def _reply_preview(parent: Message | None) -> dict[str, Any] | None:
         "id": parent.id,
         "content": snippet,
         "sender": parent.sender,
+        "group": parent.group,
         "senderType": parent.sender_type,
         "agent": parent.agent,
         "attachment": preview_attachment(parent.attachments),
