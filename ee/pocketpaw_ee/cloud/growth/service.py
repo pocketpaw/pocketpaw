@@ -189,6 +189,9 @@ def _draft_to_domain(doc: _DraftDoc) -> Draft:
         demo_url=doc.demo_url,
         profile_id=getattr(doc, "profile_id", None),
         blueprint_version=getattr(doc, "blueprint_version", None),
+        # ``_UNLINKED`` ("") is a storage marker, never shown.
+        proposal_id=getattr(doc, "proposal_id", None) or None,
+        send_error=getattr(doc, "send_error", None),
         created_at=getattr(doc, "createdAt", None),
         updated_at=getattr(doc, "updatedAt", None),
     )
@@ -207,6 +210,8 @@ def _draft_to_response(d: Draft) -> DraftResponse:
         demo_url=d.demo_url,
         profile_id=d.profile_id,
         blueprint_version=d.blueprint_version,
+        proposal_id=d.proposal_id,
+        send_error=d.send_error,
         created_at=iso_utc(d.created_at),
         updated_at=iso_utc(d.updated_at),
     )
@@ -1313,6 +1318,8 @@ async def file_icp_preview(ctx: RequestContext, icp_id: str) -> FileIcpPreviewRe
     it is 429 ``icp.monthly_ceiling``. Takes the hunt's run claim (409
     ``icp.run_in_progress`` while a preview or run holds it) and reads the
     preview under it, so two surfaces can't file one preview at once.
+    Rows filed, or found already in the pipeline, are then marked
+    ``already_known`` on the stored preview (``_mark_preview_known``).
     Idempotent: a repeat skips every row."""
     from pocketpaw_ee.cloud.growth import discovery as growth_discovery
 
@@ -1338,17 +1345,20 @@ async def file_icp_preview(ctx: RequestContext, icp_id: str) -> FileIcpPreviewRe
                 f"This workspace has discovered {spent} prospects this month, "
                 f"which is its ceiling of {ceiling}. Filing resumes next month.",
             )
-        for raw in items:
+        # Rows now in the pipeline (filed here, or found there already): marked
+        # ``already_known`` on the stored preview once the loop is done.
+        known: set[int] = set()
+        for index, raw in enumerate(items):
             try:
                 item = PreviewedProspectResponse.model_validate(raw)
             except PydanticValidationError:
                 skipped += 1
                 continue
-            if (
-                item.already_known
-                or not item.domain
-                or await prospect_exists_by_domain(workspace_id, item.domain)
-            ):
+            if item.already_known or not item.domain:
+                skipped += 1
+                continue
+            if await prospect_exists_by_domain(workspace_id, item.domain):
+                known.add(index)
                 skipped += 1
                 continue
             if filed >= room:
@@ -1377,6 +1387,9 @@ async def file_icp_preview(ctx: RequestContext, icp_id: str) -> FileIcpPreviewRe
                 skipped += 1
                 continue
             filed += 1
+            known.add(index)
+        if known:
+            await _mark_preview_known(workspace_id, icp_id, doc.last_preview_at, items, known)
     finally:
         await release_icp_run(workspace_id, icp_id, stamp)
     logger.info(
@@ -1388,6 +1401,36 @@ async def file_icp_preview(ctx: RequestContext, icp_id: str) -> FileIcpPreviewRe
     )
     # no-event: upsert_by_domain owns the prospect writes; the People list re-fetches.
     return FileIcpPreviewResponse(filed=filed, skipped=skipped, capped=capped)
+
+
+async def _mark_preview_known(
+    workspace_id: str,
+    icp_id: str,
+    previewed_at: datetime | None,
+    items: list[Any],
+    known: set[int],
+) -> None:
+    """Set ``already_known`` on the filed rows of the ICP's stored preview, so a
+    re-fetched hunt shows them as known. Conditional on ``last_preview_at``
+    still being the preview that was filed: a newer preview (or an edit that
+    cleared it) wins. Best-effort; the prospects are filed either way."""
+    marked = [
+        {**raw, "already_known": True} if index in known and isinstance(raw, dict) else raw
+        for index, raw in enumerate(items)
+    ]
+    try:
+        await _IcpDoc.find_one(
+            {
+                "_id": PydanticObjectId(icp_id),
+                "workspace": workspace_id,
+                "last_preview_at": previewed_at,
+            }
+        ).update({"$set": {"last_preview.items": marked}})
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "growth: could not mark filed preview rows for icp=%s", icp_id, exc_info=True
+        )
+    # no-event: growth has no realtime subscriber in v1; the ICP view polls.
 
 
 async def delete_icp(ctx: RequestContext, icp_id: str) -> None:
@@ -2311,7 +2354,10 @@ async def list_drafts(
     profile_id: str | None = None,
     limit: int = 100,
 ) -> list[DraftResponse]:
-    """List the workspace's drafts, newest first, optionally filtered."""
+    """List the workspace's drafts, newest first, optionally filtered.
+
+    Stuck ``proposed`` rows heal on the way out (``_heal_stuck_drafts``), so a
+    ``status`` filter is applied again after the heal."""
     workspace_id = _require_workspace(ctx)
     filters: dict[str, Any] = _with_profile({"workspace": workspace_id}, profile_id)
     if prospect_id is not None:
@@ -2325,7 +2371,13 @@ async def list_drafts(
         .sort(-_DraftDoc.createdAt)  # type: ignore[operator]
         .limit(limit)
     )
-    return [_draft_to_response(_draft_to_domain(doc)) async for doc in cursor]
+    docs = [doc async for doc in cursor]
+    await _heal_stuck_drafts(workspace_id, docs)
+    return [
+        _draft_to_response(_draft_to_domain(doc))
+        for doc in docs
+        if status is None or doc.status == status
+    ]
 
 
 async def update_draft(
@@ -2431,16 +2483,201 @@ async def gate_transition(workspace_id: str, draft_id: str, status: str) -> Draf
     return _draft_to_response(_draft_to_domain(doc))
 
 
+# A send that fails after propose (refused by the executor, enqueue error,
+# provider refusal in the worker) moves the draft back to ``draft`` rather
+# than to a new terminal status: ``draft`` is the one state the user can act
+# on (edit the copy, fix the address or connector, propose again), and it needs
+# no new edge in ``DRAFT_TRANSITIONS``. ``send_error`` carries the reason until
+# that next propose. A send that MAY have reached the provider stays
+# ``approved`` instead (``gate_send_uncertain``): resending could deliver twice.
+_SEND_FAILED_FROM = ("proposed", "approved")
+_SEND_ERROR_MAX = 500
+_SEND_FAILED_FALLBACK = "the send failed; nothing was sent. Propose again"
+# How many recent Actions the legacy scan reads for drafts proposed before
+# ``proposal_id`` existed. It runs at most once per workspace per process, and
+# a draft it cannot link is stored with ``_UNLINKED`` so no process rescans it.
+_LEGACY_ACTION_SCAN = 500
+_UNLINKED = ""
+_LEGACY_SCANNED: set[str] = set()
+
+
+async def gate_send_failed(
+    workspace_id: str, draft_id: str, reason: str, *, proposal_id: str | None = None
+) -> None:
+    """System seam: a send failed and nothing left, so ``proposed`` /
+    ``approved`` → ``draft`` with ``send_error`` set. One conditional update,
+    so a draft that moved on meanwhile (sent, rejected, re-proposed under
+    another Action) is left alone. ``proposal_id`` pins the update to the
+    failing Action's draft (a draft with no link still matches). Not reachable
+    from any HTTP route."""
+    try:
+        oid = PydanticObjectId(draft_id)
+    except Exception:  # noqa: BLE001 — malformed id: nothing to move
+        return
+    filters: dict[str, Any] = {
+        "_id": oid,
+        "workspace": workspace_id,
+        "status": {"$in": list(_SEND_FAILED_FROM)},
+    }
+    if proposal_id:
+        filters["proposal_id"] = {"$in": [proposal_id, None, _UNLINKED]}
+    await _DraftDoc.find_one(filters).update(
+        {
+            "$set": {
+                "status": "draft",
+                "send_error": (reason or _SEND_FAILED_FALLBACK)[:_SEND_ERROR_MAX],
+                "updatedAt": datetime.now(UTC),
+            }
+        }
+    )
+    # no-event: growth has no realtime subscriber in v1; the drafts view polls.
+
+
+async def gate_send_uncertain(workspace_id: str, draft_id: str, warning: str) -> None:
+    """System seam: the send may have reached the provider. The draft stays
+    ``approved`` (never back to a re-proposable ``draft``) and carries
+    ``warning`` as ``send_error``. Conditional on the row still ``approved``."""
+    try:
+        oid = PydanticObjectId(draft_id)
+    except Exception:  # noqa: BLE001 — malformed id: nothing to mark
+        return
+    await _DraftDoc.find_one({"_id": oid, "workspace": workspace_id, "status": "approved"}).update(
+        {"$set": {"send_error": warning[:_SEND_ERROR_MAX], "updatedAt": datetime.now(UTC)}}
+    )
+    # no-event: growth has no realtime subscriber in v1; the drafts view polls.
+
+
+def _action_status(action: Any) -> str:
+    status = getattr(action, "status", None)
+    return str(getattr(status, "value", status) or "")
+
+
+def _send_blob(action: Any) -> dict[str, Any]:
+    from pocketpaw_ee.cloud.growth.propose import GROWTH_SEND_PARAM_KEY
+
+    blob = (getattr(action, "parameters", None) or {}).get(GROWTH_SEND_PARAM_KEY)
+    return blob if isinstance(blob, dict) else {}
+
+
+async def _draft_actions(
+    workspace_id: str, links: list[tuple[str, str | None]], *, scan_legacy: bool = True
+) -> dict[str, Any]:
+    """The send Action behind each ``(draft_id, proposal_id)``, by draft id.
+
+    Linked drafts read their Actions concurrently. A draft whose
+    ``proposal_id`` is ``None`` (proposed before the link existed) is matched
+    by one scan of the workspace's recent Actions (newest wins), at most once
+    per workspace per process; ``_UNLINKED`` drafts are never scanned. Only an
+    Action whose blob names this workspace and draft counts."""
+    from pocketpaw.stores import get_instinct_store
+
+    store = get_instinct_store(workspace_id=workspace_id)
+    linked = [(draft_id, proposal_id) for draft_id, proposal_id in links if proposal_id]
+    fetched = await asyncio.gather(*(store.get_action(pid) for _d, pid in linked))
+    found: dict[str, Any] = {}
+    for (draft_id, _pid), action in zip(linked, fetched, strict=True):
+        blob = _send_blob(action) if action is not None else {}
+        if blob.get("workspace_id") == workspace_id and blob.get("draft_id") == draft_id:
+            found[draft_id] = action
+    unlinked = {draft_id for draft_id, proposal_id in links if proposal_id is None}
+    if scan_legacy and unlinked and workspace_id not in _LEGACY_SCANNED:
+        _LEGACY_SCANNED.add(workspace_id)
+        recent = await store.list_actions(
+            pocket_id=workspace_id, workspace_id=workspace_id, limit=_LEGACY_ACTION_SCAN
+        )
+        for action in recent:
+            blob = _send_blob(action)
+            draft_id = str(blob.get("draft_id") or "")
+            if (
+                draft_id in unlinked
+                and draft_id not in found
+                and blob.get("workspace_id") == workspace_id
+            ):
+                found[draft_id] = action
+    return found
+
+
+def _tamper_refusal(action: Any) -> bool:
+    """True for an Action failed over its blob (schema, missing fields,
+    untrusted proposer): that says nothing about the draft."""
+    from pocketpaw_ee.cloud.growth.executor import TAMPER_REASONS
+
+    return (getattr(action, "error", None) or "") in TAMPER_REASONS
+
+
+async def _heal_stuck_drafts(workspace_id: str, docs: list[_DraftDoc]) -> None:
+    """Reconcile ``proposed`` drafts whose send Action already ended.
+
+    A rejected Action → ``rejected``; a failed one → ``draft`` with the
+    Action's error as ``send_error`` (see ``_SEND_FAILED_FROM``), unless it
+    failed as a tamper refusal (``_tamper_refusal``). A draft found by the
+    legacy scan gets its ``proposal_id`` backfilled; one the scan could not
+    link is stored as ``_UNLINKED``. Idempotent: only ``proposed`` rows are
+    looked at, every write is conditional on the row still being ``proposed``,
+    and ``docs`` are updated in place for the caller. Best-effort: a failed
+    read leaves the rows as they are.
+    """
+    stuck = [doc for doc in docs if doc.status == "proposed"]
+    if not stuck:
+        return
+    try:
+        scanning = workspace_id not in _LEGACY_SCANNED
+        actions = await _draft_actions(
+            workspace_id, [(str(doc.id), getattr(doc, "proposal_id", None)) for doc in stuck]
+        )
+        for doc in stuck:
+            action = actions.get(str(doc.id))
+            changes: dict[str, Any] = {}
+            if action is None:
+                if scanning and doc.proposal_id is None:
+                    changes["proposal_id"] = _UNLINKED
+            else:
+                if not doc.proposal_id:
+                    changes["proposal_id"] = str(action.id)
+                outcome = _action_status(action)
+                if outcome == "rejected":
+                    changes["status"] = "rejected"
+                elif outcome == "failed" and not _tamper_refusal(action):
+                    changes["status"] = "draft"
+                    changes["send_error"] = (action.error or _SEND_FAILED_FALLBACK)[
+                        :_SEND_ERROR_MAX
+                    ]
+            if not changes:
+                continue
+            changes["updatedAt"] = datetime.now(UTC)
+            await _DraftDoc.find_one({"_id": doc.id, "status": "proposed"}).update(
+                {"$set": changes}
+            )
+            for field, value in changes.items():
+                setattr(doc, field, value)
+            # no-event: growth has no realtime subscriber in v1; the drafts view polls.
+    except Exception:  # noqa: BLE001 — a heal must never break a read
+        logger.warning("growth: draft heal failed for workspace=%s", workspace_id, exc_info=True)
+
+
+async def count_waiting_in_tray(workspace_id: str, drafts: list[DraftResponse]) -> int:
+    """How many of ``drafts`` really wait in the Tray: ``proposed`` with a send
+    Action still ``pending``. Uses the heal's lookup without the legacy scan:
+    ``drafts`` come from ``list_drafts``, which already linked what it could.
+    A proposed draft with no findable Action, or one already approved and
+    executing, is not counted."""
+    links = [(d.id, d.proposal_id) for d in drafts if d.status == "proposed"]
+    if not links:
+        return 0
+    actions = await _draft_actions(workspace_id, links, scan_legacy=False)
+    return sum(1 for a in actions.values() if _action_status(a) == "pending")
+
+
 async def propose_send(ctx: RequestContext, draft_id: str) -> ProposeSendResponse:
     """File a gated ``_growth_send`` Instinct proposal for a draft (G-4).
 
     Validates the draft can legally move to ``proposed`` (422 otherwise — so a
     second propose of the same draft is refused and no duplicate proposal is
     filed), loads the prospect for the Tray card, files the Instinct Action
-    (the blob carries draft/prospect/channel + the rendered preview), then
-    flips draft→proposed via the existing ``transition``. NOTHING sends here:
-    the send is dispatched only by ``executor.execute_approved_growth_send``
-    after a human approves the proposal.
+    (the blob carries draft/prospect/channel + the rendered preview), then in
+    ONE conditional update flips draft→proposed, links ``proposal_id`` and
+    clears ``send_error``. NOTHING sends here: the send is dispatched only by
+    ``executor.execute_approved_growth_send`` after a human approves.
     """
     workspace_id = _require_workspace(ctx)
     doc = await _fetch_draft_in_workspace(workspace_id, draft_id)
@@ -2468,11 +2705,30 @@ async def propose_send(ctx: RequestContext, draft_id: str) -> ProposeSendRespons
         recipient=dispatch_recipient(doc.channel, prospect) or None,
     )
 
-    # The existing transition seam does the flip (draft→proposed is legal and
-    # not gate-owned). Validated above, so this only races a concurrent move —
-    # in which case the pending proposal stays for the human to reject.
-    draft = await transition(ctx, draft_id, TransitionDraftRequest(status="proposed"))
-    return ProposeSendResponse(proposal_id=proposal_id, draft=draft)
+    # Conditional on the status read above: a draft that moved meanwhile is
+    # not flipped (422), and the pending proposal stays for a human to reject.
+    await _DraftDoc.find_one(
+        {"_id": doc.id, "workspace": workspace_id, "status": doc.status}
+    ).update(
+        {
+            "$set": {
+                "status": "proposed",
+                "proposal_id": proposal_id,
+                "send_error": None,
+                "updatedAt": datetime.now(UTC),
+            }
+        }
+    )
+    # no-event: growth has no realtime subscriber in v1; the drafts view polls.
+    fresh = await _fetch_draft_in_workspace(workspace_id, draft_id)
+    if fresh.proposal_id != proposal_id:
+        raise ValidationError(
+            "draft.illegal_transition",
+            f"Cannot move a draft from '{fresh.status}' to 'proposed'",
+        )
+    return ProposeSendResponse(
+        proposal_id=proposal_id, draft=_draft_to_response(_draft_to_domain(fresh))
+    )
 
 
 async def propose_send_batch(
@@ -2788,8 +3044,9 @@ async def get_growth_settings(ctx: RequestContext) -> GrowthSettingsResponse:
     cannot be found."""
     from pocketpaw_ee.cloud.workspace import service as workspace_service
 
-    settings = await workspace_service.get_settings(_require_workspace(ctx))
-    return _settings_response(settings.growth_mock_delivery)
+    workspace_id = _require_workspace(ctx)
+    settings = await workspace_service.get_settings(workspace_id)
+    return await _settings_response(workspace_id, settings.growth_mock_delivery)
 
 
 async def update_growth_settings(
@@ -2800,17 +3057,43 @@ async def update_growth_settings(
     body = UpdateGrowthSettingsRequest.model_validate(body)
     from pocketpaw_ee.cloud.workspace import service as workspace_service
 
+    workspace_id = _require_workspace(ctx)
     settings = await workspace_service.patch_settings(
-        ctx, _require_workspace(ctx), {"growth_mock_delivery": body.mock_delivery}
+        ctx, workspace_id, {"growth_mock_delivery": body.mock_delivery}
     )
-    return _settings_response(settings.growth_mock_delivery)
+    return await _settings_response(workspace_id, settings.growth_mock_delivery)
 
 
-def _settings_response(mock_delivery: bool) -> GrowthSettingsResponse:
+async def _send_blockers(workspace_id: str) -> list[str]:
+    """What stops a real EMAIL send here: ``no_worker`` (nothing consumes the
+    growth queue), ``no_sending_domain`` (``GROWTH_SENDING_DOMAIN`` unset or
+    unusable), ``no_mailtrap`` (the workspace's Mailtrap connector has no
+    token). The token itself is only tested for presence, never returned or
+    logged."""
+    from pocketpaw_ee.cloud.growth import connector as growth_connector
+    from pocketpaw_ee.cloud.growth.executor import _growth_worker_enabled
+
+    blockers: list[str] = []
+    if not _growth_worker_enabled():
+        blockers.append("no_worker")
+    if not growth_connector.sending_domain_configured():
+        blockers.append("no_sending_domain")
+    if not await growth_connector.has_sending_token(workspace_id):
+        blockers.append("no_mailtrap")
+    return blockers
+
+
+async def _settings_response(workspace_id: str, mock_delivery: bool) -> GrowthSettingsResponse:
+    """Settings plus capability: mock delivery makes every email send
+    possible (nothing real goes out), so it clears the blockers."""
     from pocketpaw_ee.cloud.growth.social import pulse
 
+    blockers = [] if mock_delivery else await _send_blockers(workspace_id)
     return GrowthSettingsResponse(
-        mock_delivery=mock_delivery, social_provider=pulse.provider_configured()
+        mock_delivery=mock_delivery,
+        social_provider=pulse.provider_configured(),
+        can_send=not blockers,
+        send_blockers=blockers,
     )
 
 
@@ -2863,7 +3146,14 @@ async def deliver_approved(ctx: RequestContext, channel: str) -> DeliverApproved
     draft_ids = [
         str(doc.id)
         async for doc in _DraftDoc.find(
-            {"workspace": workspace_id, "channel": channel, "status": "approved"}
+            # A draft carrying ``send_error`` may already have been sent:
+            # never re-deliver it from here.
+            {
+                "workspace": workspace_id,
+                "channel": channel,
+                "status": "approved",
+                "send_error": None,
+            }
         ).limit(500)
     ]
     logs = await _latest_logs_by_draft(workspace_id, draft_ids)
@@ -2942,8 +3232,9 @@ async def record_message_log(
 
     Sole writer of the ``MessageLog`` doc (the "Growth" import-linter contract
     keeps the doc class out of the worker/connector modules). One row per
-    ATTEMPT: a ``failed`` row leaves the draft ``approved`` so the retry writes
-    a second row and the delivery history stays complete.
+    ATTEMPT: a ``failed`` row sends the draft back to ``draft`` (the caller's
+    ``gate_send_failed``), and the next approved attempt writes a second row,
+    so the delivery history stays complete.
 
     ``error`` is truncated — connectors already sanitise their messages, but a
     provider error body should never be able to bloat the audit collection.

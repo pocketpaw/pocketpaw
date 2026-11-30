@@ -30,9 +30,13 @@
 #      gate seam that owns that edge. No second path is added here.
 #
 # FAILURE PATH: a connector error writes ``MessageLog(outcome="failed",
-# error=...)`` and leaves the draft ``approved``, which is exactly the
-# retryable state (the human's approval still stands; only delivery failed).
-# Nothing raises out of this module — the growth worker runs ``max_tries=1``
+# error=...)``. When nothing can have left (a local pre-check, a connection
+# that never opened, a 4xx) the draft goes back to ``draft`` with the reason as
+# ``send_error`` (``service.gate_send_failed``) so it can be proposed again.
+# When the request may have reached Mailtrap (read timeout, dropped
+# connection, 5xx, an unexpected error) the draft stays ``approved`` with
+# ``MAY_HAVE_SENT_WARNING`` as ``send_error``: a resend could deliver twice,
+# so nothing offers one. Nothing raises out of this module — the growth worker runs ``max_tries=1``
 # specifically so outbound work can never be auto-retried into a double-send,
 # so an escaping exception would buy nothing and lose the audit row. The
 # durable failure record IS the MessageLog row, mirroring how the executor's
@@ -111,6 +115,18 @@ async def dispatch_email(draft_id: str) -> None:
             outcome="failed",
             error=reason,
         )
+        # Release the draft only when nothing can have left. An unexpected
+        # exception counts as "may have sent": we can't prove it didn't.
+        may_have_sent = getattr(exc, "may_have_sent", True)
+        try:
+            if may_have_sent:
+                await growth_service.gate_send_uncertain(
+                    workspace_id, draft_id, growth_connector.MAY_HAVE_SENT_WARNING
+                )
+            else:
+                await growth_service.gate_send_failed(workspace_id, draft_id, reason)
+        except Exception:  # noqa: BLE001 — the MessageLog row already records it
+            logger.warning("growth email dispatch: draft %s state update failed", draft_id)
         return
 
     await _record(

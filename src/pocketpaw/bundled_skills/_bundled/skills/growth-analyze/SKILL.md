@@ -27,6 +27,8 @@ pick one in Growth, or say which one.
   approve", never "approved".
 - **Never send.** Drafts stay `draft`. Propose (`growth_propose_send`) only when
   the user asks you to, and then say it is waiting in the Tray for approval.
+- **Where the Tray is.** The user opens it with the "Open the tray" button in
+  Growth's sidebar. Never send them to another page or route for it.
 - **Never switch a hunt on.** Hunts stay off. Turning on a cadence is the user's
   call on the Hunts page, after they've seen a preview.
 - **"Already running in the app" (a 409):** the user, or another tab, is doing
@@ -69,7 +71,8 @@ Run these in order. Report briefly after each step that changes something.
    (company, why it fits, how many are new). If the results are off, reword and
    preview again.
 7. **File.** Once the user is happy with a preview, `growth_file_icp_preview`.
-   Report `filed` / `skipped`. `capped`, or a `icp.monthly_ceiling` error, means
+   Report `filed` / `skipped`. Filing is saved when the tool returns: don't
+   say it may not have been. `capped`, or a `icp.monthly_ceiling` error, means
    the monthly discovery limit is reached: tell the user, don't retry.
 8. **Research the top ones.** `growth_list_prospects` (tier, newest), then
    `growth_research_prospect` on the best three to five fits, one at a time.
@@ -84,8 +87,12 @@ Blueprint, switch a hunt on, review drafts in the Tray).
 2. Summarise in a few lines, most important first:
    - setup rows still `todo`;
    - Blueprint not approved, or units still in draft;
-   - hunts never previewed, previews with new rows not filed, failed previews;
-   - prospects mostly unresearched or `unqualified`;
-   - drafts waiting in the Tray (`proposed`) or approved but not yet sent.
+   - hunts never previewed, previews with new rows not filed, failed previews
+     (repeat each preview's `summary`, e.g. "filed 12");
+   - prospects mostly unresearched or not tiered (say "not tiered", never
+     "unqualified");
+   - drafts in `waiting_in_tray` (only those really wait in the Tray), approved
+     but not yet sent, or `send_failed` (back in draft; say why from
+     `send_error`).
 3. Suggest the next two or three actions, and **ask** before doing any of them.
    Then use the matching steps from "Analyze my project".

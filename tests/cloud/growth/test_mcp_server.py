@@ -1327,6 +1327,28 @@ class TestAnalyzeAndAudit:
         assert await Prospect.find_one({"domain": "known.dev"}) is None
 
     @pytest.mark.asyncio
+    async def test_filing_marks_the_filed_rows_known_on_the_stored_preview(
+        self, mongo_db, admin_w1, brands
+    ):
+        """Re-fetching the hunt after filing shows the filed rows (and rows
+        found in the pipeline) as known, so nothing reads as "not saved"."""
+        await _prospect_in(admin_w1, brands["a"], "already.dev")
+        icp_id = await _icp_with_preview(
+            admin_w1, brands["a"], [_item("fresh.dev"), _item("already.dev")]
+        )
+        with _identity("w1", admin_w1), _brand_bound(brands["a"]):
+            _payload(await growth_mcp._file_icp_preview_handler({"icp_id": icp_id}))
+            audit = _payload(await growth_mcp._audit_handler({}))
+
+        from beanie import PydanticObjectId
+        from pocketpaw_ee.cloud.models.icp import Icp
+
+        doc = await Icp.get(PydanticObjectId(icp_id))
+        assert [i["already_known"] for i in doc.last_preview["items"]] == [True, True]
+        preview = audit["hunts"][0]["last_preview"]
+        assert (preview["known"], preview["new"], preview["summary"]) == (2, 0, "filed 2")
+
+    @pytest.mark.asyncio
     async def test_hunt_writes_leave_another_brands_hunt_alone(self, mongo_db, admin_w1, brands):
         icp_id = await _icp_with_preview(admin_w1, brands["b"], [_item("x.dev")])
         with _identity("w1", admin_w1), _brand_bound(brands["a"]):
@@ -1364,11 +1386,47 @@ class TestAnalyzeAndAudit:
         assert audit["brand"]["id"] == brands["a"]
         assert audit["prospects"]["total"] == 2
         assert len(audit["hunts"]) == 1
-        assert audit["hunts"][0]["last_preview"] == {"items": 2, "new": 1, "error": ""}
+        assert audit["hunts"][0]["last_preview"] == {
+            "items": 2,
+            "known": 1,
+            "new": 1,
+            "error": "",
+            "summary": "filed 1, 1 new not filed yet",
+        }
         assert audit["drafts"]["by_status"] == {"draft": 1}
         assert audit["drafts"]["waiting_in_tray"] == 0
         assert audit["blueprint"]["approved"] is False
         assert set(audit["setup"]) >= {"scan", "blueprint"}
+        assert "unqualified" not in audit["prospects"]["tier"]
+        assert "deep-work" not in audit["note"]
+
+    @pytest.mark.asyncio
+    async def test_audit_counts_only_drafts_whose_action_is_pending(
+        self, mongo_db, admin_w1, brands, instinct_store
+    ):
+        """Three proposed drafts: one still pending, one rejected in the Tray
+        while the draft stayed proposed (pre-heal row), one failed. Only the
+        pending one is waiting in the Tray; the other two heal on read."""
+        from pocketpaw_ee.cloud.models.draft import Draft as DraftDoc
+
+        prospect = await _prospect_in(admin_w1, brands["a"], "ours.dev")
+        ids = []
+        with _identity("w1", admin_w1), _brand_bound(brands["a"]):
+            for _ in range(3):
+                draft = await _seed_draft(admin_w1, prospect)
+                body = _payload(await growth_mcp._propose_send_handler({"draft_id": draft["id"]}))
+                ids.append((draft["id"], body["proposal_id"]))
+        await instinct_store.reject(ids[1][1], reason="no")
+        await instinct_store.mark_failed(ids[2][1], error="no growth worker")
+
+        with _identity("w1", admin_w1), _brand_bound(brands["a"]):
+            audit = _payload(await growth_mcp._audit_handler({}))
+
+        assert audit["drafts"]["waiting_in_tray"] == 1
+        assert audit["drafts"]["by_status"] == {"proposed": 1, "rejected": 1, "draft": 1}
+        assert audit["drafts"]["send_failed"] == 1
+        failed = await DraftDoc.get(ids[2][0])
+        assert failed.send_error == "no growth worker"
 
 
 class TestAfterReview:

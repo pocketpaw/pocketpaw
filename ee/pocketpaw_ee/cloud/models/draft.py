@@ -7,7 +7,10 @@
 # import this doc class (import-linter "Growth" contract). Instinct-gated
 # proposals and dispatch build on this record. ``blueprint_version`` is the
 # approved Brand Blueprint version the writer followed (None for hand-typed and
-# templated follow-up drafts, and when the brand had none).
+# templated follow-up drafts, and when the brand had none). ``proposal_id`` is
+# the Instinct Action of the latest send proposal (the link the read-side
+# reconcile follows), and ``send_error`` says why the last approved send did
+# not go out; the next propose clears it.
 
 from __future__ import annotations
 
@@ -35,6 +38,10 @@ class Draft(TimestampedDocument):
     demo_url: str | None = None
     # The approved Blueprint version the agent followed; None when none was used.
     blueprint_version: int | None = None
+    # The Instinct Action id of the latest ``_growth_send`` proposal.
+    proposal_id: str | None = None
+    # Why the last send failed (the draft went back to ``draft``); None otherwise.
+    send_error: str | None = None
 
     class Settings:
         name = "growth_drafts"

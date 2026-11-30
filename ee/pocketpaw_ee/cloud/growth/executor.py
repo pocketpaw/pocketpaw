@@ -23,15 +23,15 @@
 #      whose role gets checked.
 #   3a. Refuse when the blob's ``recipient`` (the address the human saw in
 #      the tray) no longer matches ``domain.dispatch_recipient`` for the live
-#      prospect: nobody approved the new address. The draft stays ``proposed``.
+#      prospect: nobody approved the new address.
 #   3b. Refuse when no growth worker consumes the ``growth`` queue. The
 #      deployed worker container runs only the chat and site-build lanes
 #      (``cloud/worker_supervisor.py``), so an enqueued dispatch would wait in
 #      Redis forever while the Action reads "executed". Unless
 #      ``POCKETPAW_GROWTH_WORKER_ENABLED`` says a growth worker is deployed
 #      (``arq pocketpaw_ee.cloud.growth.worker.WorkerSettings``), the Action is
-#      failed with that reason and the draft stays ``proposed``. A send that
-#      step 5 will mock-deliver skips this check: it never touches the queue.
+#      failed with that reason. A send that step 5 will mock-deliver skips this
+#      check: it never touches the queue.
 #   4. Flip the draft proposed→approved through the service's gate seam
 #      (``gate_transition`` — the only caller allowed onto a gate-owned edge).
 #      A draft that moved meanwhile (rejected / already approved) fails the
@@ -39,13 +39,19 @@
 #   5. Deliver. In a workspace with ``growth_mock_delivery`` on, an email or
 #      WhatsApp draft is handed to ``growth.mock_delivery`` (an in-process fake
 #      send; nothing is enqueued). Otherwise enqueue ``growth.dispatch``
-#      ``{draft_id, channel}`` on the dedicated ``growth`` arq queue, through
+#      ``{draft_id, channel, action_id}`` (job id ``growth-send:<action_id>``)
+#      on the dedicated ``growth`` arq queue, through
 #      the process-wide pool from ``_core.redis_client.get_arq_pool``; enqueue
-#      failure → ``store.mark_failed(error=...)`` (the draft stays
-#      ``approved`` — the approval stands; the failure is recorded on the
-#      Action for the operator).
+#      failure → ``store.mark_failed(error=...)``.
 #   6. Back-write the outcome (``InstinctStore.update_parameters``), mark the
 #      Action executed/failed, close the Decision-Graph chain exactly once.
+#
+# A FAILED SEND MOVES THE DRAFT. The refusals a user can fix (proposer no
+# longer authorized, recipient changed, no growth worker, enqueue error) send
+# the draft back to ``draft`` with the reason as ``send_error``
+# (``service.gate_send_failed``), so it never sits ``proposed`` behind a dead
+# Action and can be proposed again. Tamper / malformed-blob refusals leave the
+# draft alone: that blob is not trusted to name a draft.
 #
 # CONCURRENCY: same per-action ``asyncio.Lock`` as ship — two concurrent
 # invocations on ONE approved action must not double-flip / double-enqueue.
@@ -84,6 +90,15 @@ _LOCKS: dict[str, asyncio.Lock] = {}
 GROWTH_WORKER_ENV = "POCKETPAW_GROWTH_WORKER_ENABLED"
 NO_GROWTH_WORKER_REASON = (
     "no growth worker is running on this deployment, so the send cannot be dispatched"
+)
+# Refusals about the blob itself, not the draft. The read-side heal in
+# ``service._heal_stuck_drafts`` skips Actions failed with these.
+SCHEMA_MISMATCH_REASON = "growth send blob schema mismatch — refusing to dispatch"
+NO_WORKSPACE_REASON = "growth send carries no workspace — undispatchable"
+MISSING_FIELDS_REASON = "growth send blob is missing draft_id/channel — undispatchable"
+UNTRUSTED_PROPOSER_REASON = "growth send has no trustworthy proposer — refusing to dispatch"
+TAMPER_REASONS: frozenset[str] = frozenset(
+    {SCHEMA_MISMATCH_REASON, NO_WORKSPACE_REASON, MISSING_FIELDS_REASON, UNTRUSTED_PROPOSER_REASON}
 )
 RECIPIENT_CHANGED_REASON = (
     "the address changed since this was proposed; nothing was sent. Propose again"
@@ -326,8 +341,19 @@ async def execute_approved_growth_send(
 
     store = get_instinct_store(workspace_id=workspace_id or None)
 
-    async def _fail(reason: str) -> None:
-        """The single failure chokepoint: outcome + terminal + chain close."""
+    async def _fail(reason: str, *, release_draft: bool = False) -> None:
+        """The single failure chokepoint: outcome + terminal + chain close.
+        ``release_draft`` also sends the draft back to ``draft`` with
+        ``send_error`` (only for blobs already checked as trustworthy)."""
+        if release_draft:
+            try:
+                from pocketpaw_ee.cloud.growth import service as growth_service
+
+                await growth_service.gate_send_failed(
+                    workspace_id, draft_id, reason, proposal_id=action_id
+                )
+            except Exception:  # noqa: BLE001 — the Action's failure is authoritative
+                logger.warning("growth: draft %s release failed", draft_id, exc_info=True)
         await _persist_outcome(
             store=store, action_id=action_id, blob=blob, status="failed", detail=reason
         )
@@ -348,7 +374,7 @@ async def execute_approved_growth_send(
     async with _lock_for(action_id):
         # (1) Schema — a stale blob must fail loud, never run misinterpreted.
         if int(blob.get("schema") or 0) != GROWTH_SEND_SCHEMA:
-            await _fail("growth send blob schema mismatch — refusing to dispatch")
+            await _fail(SCHEMA_MISMATCH_REASON)
             return
 
         # (2) Idempotency — never double-dispatch an outbound message.
@@ -358,27 +384,26 @@ async def execute_approved_growth_send(
 
         # (3) Mandatory fields — fail closed on an unexecutable blob.
         if not workspace_id:
-            await _fail("growth send carries no workspace — undispatchable")
+            await _fail(NO_WORKSPACE_REASON)
             return
         if not draft_id or not channel:
-            await _fail("growth send blob is missing draft_id/channel — undispatchable")
+            await _fail(MISSING_FIELDS_REASON)
             return
 
         # (4) Authorization re-check at EXECUTE time; fails closed. The
         # proposer id is the ACTION's, not the blob's — an unresolvable or
         # contradicted claim never reaches the role check at all (F2).
         if proposer_id is None:
-            await _fail("growth send has no trustworthy proposer — refusing to dispatch")
+            await _fail(UNTRUSTED_PROPOSER_REASON)
             return
         if not await _proposer_still_authorized(workspace_id, proposer_id):
-            await _fail("proposer is no longer authorized in this workspace")
+            await _fail("proposer is no longer authorized in this workspace", release_draft=True)
             return
 
         # (4b) The address the human approved must still be the one the send
-        # would use. Checked before the draft flips, so a refused send leaves
-        # it proposed and nothing is queued.
+        # would use. Checked before the draft flips, so nothing is queued.
         if await _recipient_changed(workspace_id, blob, channel):
-            await _fail(RECIPIENT_CHANGED_REASON)
+            await _fail(RECIPIENT_CHANGED_REASON, release_draft=True)
             return
 
         # A mock-delivered send runs in this process and needs no worker.
@@ -389,7 +414,7 @@ async def execute_approved_growth_send(
         )
 
         # Nothing consumes the growth queue unless a growth worker is deployed.
-        # Checked before the draft flips, so a refused send leaves it proposed.
+        # Checked before the draft flips, so nothing is queued.
         if not mock and not _growth_worker_enabled():
             logger.warning(
                 "growth: refusing to enqueue draft %s: %s is not set, and the deployed "
@@ -397,7 +422,7 @@ async def execute_approved_growth_send(
                 draft_id,
                 GROWTH_WORKER_ENV,
             )
-            await _fail(NO_GROWTH_WORKER_REASON)
+            await _fail(NO_GROWTH_WORKER_REASON, release_draft=True)
             return
 
         # (5) Flip the draft proposed→approved through the gate seam. A draft
@@ -425,15 +450,23 @@ async def execute_approved_growth_send(
         else:
             try:
                 pool = await _get_pool()
+                # ``_job_id`` dedupes a double enqueue for one Action; the
+                # action id lets the worker drop a job whose draft was
+                # re-proposed since.
                 await pool.enqueue_job(
                     GROWTH_DISPATCH_JOB_NAME,
                     draft_id,
                     channel,
+                    action_id,
                     _queue_name=GROWTH_QUEUE_NAME,
+                    _job_id=f"growth-send:{action_id}",
                 )
             except Exception:  # noqa: BLE001 — enqueue failure is a failed outcome
                 logger.exception("growth: dispatch enqueue failed for draft %s", draft_id)
-                await _fail("dispatch enqueue failed — draft approved but not queued")
+                await _fail(
+                    "the send could not be queued; nothing was sent. Propose again",
+                    release_draft=True,
+                )
                 return
             detail = f"growth.dispatch enqueued for draft {draft_id} ({channel})"
 

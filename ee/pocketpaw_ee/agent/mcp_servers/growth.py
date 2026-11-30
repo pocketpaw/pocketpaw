@@ -1481,6 +1481,31 @@ def _audit_ok(value: Any) -> bool:
     return not (isinstance(value, dict) and "error" in value)
 
 
+def _audit_preview(preview: Any) -> dict[str, Any]:
+    """A hunt preview's counts. Filing marks rows ``already_known``, so
+    ``known`` is what is filed or already in the pipeline and ``new`` what is
+    still waiting to be filed; ``summary`` is the line to repeat to the user."""
+    known = sum(1 for i in preview.items if i.already_known)
+    new = len(preview.items) - known
+    if preview.error:
+        summary = "the preview failed"
+    elif not preview.items:
+        summary = "found nobody"
+    elif new == 0:
+        summary = f"filed {known}"
+    elif known:
+        summary = f"filed {known}, {new} new not filed yet"
+    else:
+        summary = f"{new} new not filed yet"
+    return {
+        "items": len(preview.items),
+        "known": known,
+        "new": new,
+        "error": preview.error,
+        "summary": summary,
+    }
+
+
 def _audit_hunt(icp: Any) -> dict[str, Any]:
     preview = icp.last_preview
     return {
@@ -1489,15 +1514,7 @@ def _audit_hunt(icp: Any) -> dict[str, Any]:
         "cadence": icp.cadence,
         "status": icp.status,
         "last_preview_at": icp.last_preview_at,
-        "last_preview": (
-            {
-                "items": len(preview.items),
-                "new": sum(1 for i in preview.items if not i.already_known),
-                "error": preview.error,
-            }
-            if preview is not None
-            else None
-        ),
+        "last_preview": _audit_preview(preview) if preview is not None else None,
     }
 
 
@@ -1557,21 +1574,32 @@ async def _audit_handler(args: dict) -> dict:
     if _audit_ok(facets):
         body["prospects"] = {
             "total": sum(facets.tier.values()),
-            "tier": facets.tier,
+            # "unqualified" is the stored value for a prospect with no tier yet;
+            # the user-facing word is "not tiered".
+            "tier": {
+                ("not tiered" if k == "unqualified" else k): v for k, v in facets.tier.items()
+            },
             "status": facets.status,
         }
     if _audit_ok(drafts):
         counts = Counter(d.status for d in drafts)
+        # Only a proposed draft whose send Action is still pending is in the
+        # Tray; ``list_drafts`` has already healed rows whose Action ended.
+        waiting = await _audit_section("the Tray", service.count_waiting_in_tray(ws, drafts))
         body["drafts"] = {
             "by_status": dict(counts),
-            "waiting_in_tray": counts.get("proposed", 0),
+            "waiting_in_tray": waiting if _audit_ok(waiting) else None,
+            "send_failed": sum(1 for d in drafts if d.status == "draft" and d.send_error),
             "approved_not_sent": counts.get("approved", 0),
             "counted": len(drafts),
             "capped": len(drafts) >= _AUDIT_DRAFT_SCAN,
         }
     body["note"] = (
-        "Read-only. Proposed drafts wait in the Tray for a human; approved ones are "
-        "the delivery queue. Summarise the gaps and ask before fixing any."
+        "Read-only. `waiting_in_tray` drafts wait for a human in the Tray, which the "
+        "user opens with the 'Open the tray' button in Growth's sidebar (there is no "
+        "other page for it). `send_failed` drafts are back in draft with the reason "
+        "in `send_error`. Say 'not tiered', never 'unqualified'. Summarise the gaps "
+        "and ask before fixing any."
     )
     return _success_response(body)
 
@@ -2139,8 +2167,8 @@ def _build_tools() -> list[Any] | None:
         (
             "Read-only snapshot of the active brand: setup checklist, Blueprint "
             "units and approval, hunts with their last preview counts, prospect "
-            "counts by tier and status, and drafts by status (proposed = waiting "
-            "in the Tray). Use it to answer 'audit my growth'; load the "
+            "counts by tier and status, and drafts by status with how many really "
+            "wait in the Tray. Use it to answer 'audit my growth'; load the "
             "growth-analyze skill for the procedure."
         ),
         {"type": "object", "properties": {}, "additionalProperties": False},

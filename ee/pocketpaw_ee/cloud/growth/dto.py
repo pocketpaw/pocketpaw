@@ -714,6 +714,11 @@ class DraftResponse(BaseModel):
     demo_url: str | None
     profile_id: str | None = None
     blueprint_version: int | None = None
+    # The Instinct Action of the latest send proposal (None before the first).
+    proposal_id: str | None = None
+    # Why the last approved send did not go out. Set when the send failed and
+    # the draft went back to ``draft``; cleared by the next propose.
+    send_error: str | None = None
     created_at: str | None
     updated_at: str | None
 
@@ -838,6 +843,13 @@ class GrowthSettingsResponse(BaseModel):
     # Deployment capability, not a workspace setting: the social data provider key
     # is configured, so signals and Listen can run. Read-only.
     social_provider: bool = False
+    # Deployment + workspace capability for EMAIL sends: true when mock delivery
+    # is on, or a growth worker runs, GROWTH_SENDING_DOMAIN is set and the
+    # workspace's Mailtrap connector has a token. ``send_blockers`` lists what is
+    # missing ("no_worker" | "no_sending_domain" | "no_mailtrap"); empty when
+    # ``can_send``.
+    can_send: bool = False
+    send_blockers: list[str] = Field(default_factory=list)
 
 
 class UpdateGrowthSettingsRequest(BaseModel):
