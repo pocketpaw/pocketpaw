@@ -625,3 +625,17 @@ def test_views_do_not_leak_between_warm_client_turns():
 
     assert turn_a == {"viewed_previews": {_preview(1)}}
     assert turn_b == {}
+
+
+def test_the_host_allow_list_holds_even_for_a_viewed_url(run_flags):
+    # Defence in depth: view_reference only records on-host previews, but the
+    # gate re-checks the host rather than trusting the viewed set alone.
+    evil = "https://evil.example/x.png"
+    run_flags["viewed_previews"].add(evil)
+
+    payload = refero_mcp.style_proposal_payload(
+        {"styles": [_style(1, preview_url=evil), _style(2), _style(3)]}
+    )
+
+    assert payload is not None
+    assert [s["id"] for s in payload["styles"]] == [_uuid(2), _uuid(3)]
