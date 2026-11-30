@@ -1,8 +1,7 @@
-# tests/ee/test_refero_mcp_server.py — the Refero design-research MCP surface.
-#
-# Created 2026-09-15 (feat/refero-design-research).
-# Updated 2026-09-27 (feat/sites-visual-research): view_reference joined the
-# server; its handler returns image blocks for a screen uuid or a style preview.
+# tests/ee/test_refero_mcp_server.py — the Refero design-research MCP surface:
+# search_styles, get_style, search_screens, view_reference (image blocks for a
+# screen uuid or a style preview) and propose_styles (tested on its own in
+# tests/ee/agent/test_refero_propose_styles.py).
 #
 # The load-bearing test here is REACHABILITY, not registration. /sites runs a
 # hard allow-list: a tool can be built, registered on an ambient in-process
@@ -89,7 +88,13 @@ def test_tool_ids_match_the_tools_the_server_actually_builds():
     assert name == refero_mcp.SERVER_NAME
 
     declared = {tid.split("__")[-1] for tid in refero_mcp.REFERO_TOOL_IDS}
-    assert declared == {"search_styles", "get_style", "search_screens", "view_reference"}
+    assert declared == {
+        "search_styles",
+        "get_style",
+        "search_screens",
+        "view_reference",
+        "propose_styles",
+    }
     # Every id must namespace under this server, or the filter's server check
     # and the allow-list disagree about who owns the tool.
     for tid in refero_mcp.REFERO_TOOL_IDS:

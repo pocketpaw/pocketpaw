@@ -202,6 +202,8 @@ class SseEventName(StrEnum):
     POCKET_MUTATION = "pocket_mutation"
     POCKET_EXECUTION = "pocket_execution"
     ASK_USER_QUESTION = "ask_user_question"
+    # A new site's Refero style grid (``propose_styles``): {message?, styles, max_pick}.
+    STYLE_PROPOSAL = "style_proposal"
     # Per-run token metering (W3a): the backend's reported prompt / completion /
     # cached token counts, surfaced mid-stream and folded into ``stream_end.usage``.
     TOKEN_USAGE = "token_usage"

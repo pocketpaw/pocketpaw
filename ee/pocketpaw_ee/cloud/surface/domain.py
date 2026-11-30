@@ -147,6 +147,15 @@ class SurfaceMeta:
     # agent's own to mint. The handler fetches the brief server-side; only the id
     # rides the wire.
     brief_id: str | None = None
+    # Sites create hint — the Refero style UUIDs the user picked from the agent's
+    # ``propose_styles`` grid (at most 3, canonical lowercase, validated and deduped by
+    # ``SurfaceMetaRequest``). Honoured ONLY on the create branch, and only when
+    # Refero is configured: the create preamble tells the agent to ``get_style``
+    # each and blend them instead of searching styles itself. Refine and chat
+    # ignore it, and so does an import-create (``brief_id``) whose brief loads; one
+    # whose brief cannot be read falls back to the create preamble, which honours
+    # it. Part of the create preamble's cache key.
+    style_ids: tuple[str, ...] = ()
     # Belt console hints — set by the /belt page once the user has bound a repo
     # + branch for the run. ``repo`` is the absolute repo path; ``base_branch``
     # is the branch to base the change off. The belt handler injects both into

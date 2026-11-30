@@ -53,7 +53,9 @@ Every other terminal path persists the streamed text as an assistant ``Message``
 its steps, records token usage (latest-wins), and sets the stream TTL. A
 completed run that asked an ``ask_user`` question (either backend spelling,
 ``ASK_USER_TOOL_NAMES``) stores it on the Message as ``ask_user``; an ask-only
-turn still writes a row, with the question as its text. A looping
+turn still writes a row, with the question as its text. A ``propose_styles`` call
+(``PROPOSE_STYLES_TOOL_NAMES``) is the same path end to end: a ``style_proposal``
+frame, ``Message.style_proposal``, and a proposal-only turn still writes a row. A looping
 reply (``RepetitionGuard``) is stopped and kept to one copy: completed with a
 notice when its tools did work, failed otherwise. A concierge run never trains
 the agent's soul; a Sites run neither trains it nor reads its recall (each Sites
@@ -106,6 +108,10 @@ from pocketpaw_ee.agent.mcp_servers.ask import (
     ASK_USER_TOOL_NAMES,
     ask_user_payload,
 )
+from pocketpaw_ee.agent.mcp_servers.refero import (
+    PROPOSE_STYLES_TOOL_NAMES,
+    style_proposal_payload,
+)
 from pocketpaw_ee.cloud._core import shutdown
 from pocketpaw_ee.cloud._core.realtime import xproc
 from pocketpaw_ee.cloud.agent_sessions import runtime_service
@@ -119,6 +125,7 @@ from pocketpaw_ee.cloud.chat.agent_service import (
     bind_craft,
     bind_growth_profile,
     bind_pawbar_run,
+    bind_run_flags,
     bind_timeline,
     bind_turn,
     build_behavior_instructions,
@@ -139,6 +146,7 @@ from pocketpaw_ee.cloud.chat.agent_service import (
     unbind_craft,
     unbind_growth_profile,
     unbind_pawbar_run,
+    unbind_run_flags,
     unbind_timeline,
     unbind_turn,
     unregister_stream_sink,
@@ -626,6 +634,25 @@ _ASK_USER_TOOL_ID = ASK_USER_TOOL_ID
 # The SDK id plus pydantic_ai's bridged ``pocketpaw_ask_ask_user``: a call under
 # either name becomes the same frame.
 _ASK_USER_TOOL_NAMES = ASK_USER_TOOL_NAMES
+# ``propose_styles`` on the Refero server, under both backend spellings. A call
+# becomes a ``style_proposal`` frame (the new-site style grid) gated by
+# ``style_proposal_payload``, exactly like ask_user above. Its ack is internal too.
+_PROPOSE_STYLES_TOOL_NAMES = PROPOSE_STYLES_TOOL_NAMES
+# Tools whose CALL is the UI: no tool chip for the call or its ack.
+_INTERACTIVE_TOOL_NAMES = _ASK_USER_TOOL_NAMES | _PROPOSE_STYLES_TOOL_NAMES
+
+
+def _new_run_flags() -> dict[str, Any]:
+    """A fresh per-run flags dict (``styles_proposed``, ``viewed_previews``). One
+    per run, so a viewed preview or a proposal never carries into another run."""
+    return {}
+
+
+def _refero_configured() -> bool:
+    """Is a Refero token set? The same answer ``propose_styles`` gates on."""
+    from pocketpaw.tools.builtin.refero import is_configured
+
+    return is_configured()
 
 
 def _session_supervisor_enabled() -> bool:
@@ -924,6 +951,7 @@ async def _persist_assistant_message(
     steps: list[dict[str, Any]] | None = None,
     steps_omitted: int = 0,
     ask_user: dict[str, Any] | None = None,
+    style_proposal: dict[str, Any] | None = None,
 ) -> Any:
     from pocketpaw_ee.cloud.chat import message_service
 
@@ -935,6 +963,8 @@ async def _persist_assistant_message(
         extra["steps_omitted"] = steps_omitted
     if ask_user:
         extra["ask_user"] = ask_user
+    if style_proposal:
+        extra["style_proposal"] = style_proposal
     return await message_service.persist_assistant_message_for_scope(
         kind=ctx.kind.value,
         scope_id=ctx.scope_id,
@@ -1572,6 +1602,27 @@ def _ask_user_record(run_id: str, frame: dict[str, Any] | None) -> dict[str, Any
     }
 
 
+# The text of a proposal-only turn with no ``message``: the row needs text for
+# the agent's own history, and this is what the grid asks.
+_STYLE_PROPOSAL_FALLBACK_TEXT = "Pick a look for your site."
+
+
+def _style_proposal_record(run_id: str, frame: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The ``MessageStyleProposal`` dict for a run's last ``style_proposal`` frame.
+
+    The frame already passed ``style_proposal_payload``; the run id is the
+    proposal id, as for ``_ask_user_record``.
+    """
+    if not frame or not isinstance(frame.get("styles"), list) or not frame["styles"]:
+        return None
+    return {
+        "id": run_id,
+        "message": frame.get("message"),
+        "styles": list(frame["styles"]),
+        "max_pick": frame.get("max_pick", 3),
+    }
+
+
 async def _persist_and_complete(
     spec: RunSpec,
     ctx: ScopeContext,
@@ -1579,6 +1630,7 @@ async def _persist_and_complete(
     attachments: list[dict[str, Any]],
     usage: dict[str, Any] | None = None,
     ask_user: dict[str, Any] | None = None,
+    style_proposal: dict[str, Any] | None = None,
     **step_fields: Any,
 ) -> str:
     """Persist the assistant message, mark the run completed, broadcast.
@@ -1595,7 +1647,12 @@ async def _persist_and_complete(
     ``None`` / empty leaves the stored usage untouched (legacy / no-usage runs).
     """
     msg = await _persist_assistant_message(
-        ctx, full_text, attachments, ask_user=ask_user, **step_fields
+        ctx,
+        full_text,
+        attachments,
+        ask_user=ask_user,
+        style_proposal=style_proposal,
+        **step_fields,
     )
     assistant_id = str(msg.id)
     await run_service.mark_completed(
@@ -2342,6 +2399,10 @@ async def _drive_agent_loop(
     craft_token = bind_craft(craft)
     growth_profile_id = _growth_profile_from_ctx(ctx)
     growth_token = bind_growth_profile(growth_profile_id)
+    # This run's flags (``styles_proposed``): bound here AND on the turn binding,
+    # the same dict, so the frame below and the warm client's tools agree.
+    run_flags = _new_run_flags()
+    run_flags_token = bind_run_flags(run_flags)
     # This turn's values for the warm client's in-process MCP tools, which read
     # the session's turn slot rather than the context they were connected in.
     # Bound inside the try (a process-level slot must not outlive a raise).
@@ -2421,6 +2482,7 @@ async def _drive_agent_loop(
                 growth_profile_id=growth_profile_id,
                 sse_sink=side_channel_queue,
                 artifacts=current_delivered_artifacts(),
+                run_flags=run_flags,
             ),
         )
         # Read the per-run tool policy from the PRE-RESOLVED, ENTITY-AWARE
@@ -2967,6 +3029,21 @@ async def _drive_agent_loop(
                     ask_frame = None if pending else ask_user_payload(tool_input)
                     if ask_frame is not None:
                         yield ("ask_user_question", ask_frame)
+                elif name in _PROPOSE_STYLES_TOOL_NAMES:
+                    # The new-site style grid: same contract as ask_user above (no
+                    # frame for the input_pending placeholder or a call the tool
+                    # rejects, no tool_start). The agent ends its turn after it.
+                    # Only with a Refero token: without one the tool refuses, so a
+                    # grid would show for a call the agent was told failed.
+                    pending = isinstance(meta, dict) and meta.get("input_pending") is True
+                    proposal_frame = (
+                        None
+                        if pending or not _refero_configured()
+                        else style_proposal_payload(tool_input)
+                    )
+                    if proposal_frame is not None:
+                        run_flags["styles_proposed"] = True
+                        yield ("style_proposal", proposal_frame)
                 else:
                     # HTN-5: a plan tool is not a tool chip. Same normalizer and
                     # same per-run tracker as the group/DM bridge — only the
@@ -3059,7 +3136,7 @@ async def _drive_agent_loop(
                         yield ("open_surface", _os_clean)
                 # The ask_user ack is internal (the question UI already rendered
                 # from the tool_use); don't surface a tool_result chip for it.
-                if name not in _ASK_USER_TOOL_NAMES:
+                if name not in _INTERACTIVE_TOOL_NAMES:
                     result_frame: dict[str, Any] = {"tool": name, "output": output}
                     # Images the user should see (references, draft screenshots).
                     # Re-checked against the allow-list at this boundary: any
@@ -3209,6 +3286,10 @@ async def _drive_agent_loop(
                 pass
         try:
             unbind_growth_profile(growth_token)
+        except Exception:
+            pass
+        try:
+            unbind_run_flags(run_flags_token)
         except Exception:
             pass
         try:
@@ -3878,6 +3959,8 @@ async def execute_run(spec: RunSpec, *, retry: bool = False) -> None:
         # The latest ``ask_user_question`` frame, stored on the Message so the
         # option chips survive a reload.
         ask_frame: dict[str, Any] | None = None
+        # The latest ``style_proposal`` frame, stored on the Message the same way.
+        proposal_frame: dict[str, Any] | None = None
         # Whether any frame other than ``_PASSIVE_EVENTS`` reached the client.
         acted = False
         # A tool call or a thought since the last chunk: the next chunk opens a
@@ -3953,6 +4036,9 @@ async def execute_run(spec: RunSpec, *, retry: bool = False) -> None:
                 elif event_name == "ask_user_question":
                     if isinstance(event_data, dict):
                         ask_frame = event_data
+                elif event_name == "style_proposal":
+                    if isinstance(event_data, dict):
+                        proposal_frame = event_data
                 elif event_name == "token_usage":
                     if isinstance(event_data, dict) and event_data:
                         # LATEST-WINS, FLOORED. Every backend reports a
@@ -4042,6 +4128,7 @@ async def execute_run(spec: RunSpec, *, retry: bool = False) -> None:
         cancelled = True
 
     ask_record = _ask_user_record(spec.run_id, ask_frame)
+    proposal_record = _style_proposal_record(spec.run_id, proposal_frame)
     # An accepted run must end with a reply or a visible error. One with nothing
     # to show (a backend torn down under it, a stream that closed early) takes
     # the failed path with a frame the client renders. A turn that sent any
@@ -4054,6 +4141,7 @@ async def execute_run(spec: RunSpec, *, retry: bool = False) -> None:
         and not full_text.strip()
         and not delivered_artifacts
         and ask_record is None
+        and proposal_record is None
         and not acted
     ):
         logger.warning("execute_run %s: ended without a reply; failing it", spec.run_id)
@@ -4104,7 +4192,12 @@ async def execute_run(spec: RunSpec, *, retry: bool = False) -> None:
         await transport.set_ttl(spec.run_id, _stream_ttl())
         return
 
-    if cancelled or (not full_text.strip() and not delivered_artifacts and ask_record is None):
+    if cancelled or (
+        not full_text.strip()
+        and not delivered_artifacts
+        and ask_record is None
+        and proposal_record is None
+    ):
         # A cancelled run, or a tool-only run with no closing text (an empty run
         # that did nothing already failed above), ends here; the doc must still
         # leave ``running`` or the sweeper reports a phantom active_run.
@@ -4180,6 +4273,10 @@ async def execute_run(spec: RunSpec, *, retry: bool = False) -> None:
         persist_fields["ask_user"] = ask_record
         if not full_text.strip():
             full_text = ask_record["question"]
+    if proposal_record is not None:
+        persist_fields["style_proposal"] = proposal_record
+        if not full_text.strip():
+            full_text = proposal_record["message"] or _STYLE_PROPOSAL_FALLBACK_TEXT
     assistant_id = await _persist_and_complete(
         spec, ctx, full_text, attachments, usage=usage, **persist_fields
     )

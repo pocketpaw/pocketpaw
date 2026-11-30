@@ -17,11 +17,14 @@ from pocketpaw_ee.cloud.surface import SurfaceKind, SurfaceMeta, SurfaceProfile,
 # about each SURFACE'S OWN denies, so strip that always-on floor rather than
 # restating it in every expected set — and rather than narrowing the deny, which
 # is the boundary /chat depends on. ``test_browser_surface.py`` asserts the floor
-# itself, for every kind.
+# itself, for every kind. The same chokepoint denies ``propose_styles`` off a
+# /sites create (asserted in tests/ee/agent/test_refero_propose_styles.py), so
+# that floor is stripped too.
 def _own_deny(profile) -> frozenset[str]:
     from pocketpaw_ee.agent.mcp_servers.browser import BROWSER_TOOL_IDS
+    from pocketpaw_ee.agent.mcp_servers.refero import PROPOSE_STYLES_TOOL_NAMES
 
-    return profile.deny_mcp_tool_ids - frozenset(BROWSER_TOOL_IDS)
+    return profile.deny_mcp_tool_ids - frozenset(BROWSER_TOOL_IDS) - PROPOSE_STYLES_TOOL_NAMES
 
 
 def test_sites_profile_turns_ripple_off():

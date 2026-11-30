@@ -27,6 +27,8 @@
 #     and runs ``_require_sites_plan_or_error`` (the same ``sites`` plan gate the
 #     publish path and the REST router use) before it writes; the refusal says what
 #     the call did not do (create / edit / read) in plain words a user can read;
+#     in a run that already showed a ``propose_styles`` grid that gate refuses
+#     every create first (``_WAIT_FOR_PICK``), so the agent waits for the pick;
 #   * creates persist a DRAFT and mint a draft Site doc (``_mint_draft_site``); they
 #     never publish. That mint is the only place a site is stamped
 #     ``generation="generating"`` (with the run's chat session). Edits stage a
@@ -717,11 +719,30 @@ def _plan_refusal_op(tool: str) -> str:
     return "edit"
 
 
+#: The refusal every create tool returns in a run that already proposed styles.
+_WAIT_FOR_PICK = (
+    "You showed the user style options this turn: wait for the user's pick. END "
+    "your turn now; the pick arrives as the next message. Nothing was created."
+)
+
+
+def _styles_proposed() -> bool:
+    """Did this run already put a ``propose_styles`` grid on screen?"""
+    try:
+        from pocketpaw_ee.cloud.chat.agent_service import styles_proposed
+
+        return styles_proposed()
+    except Exception:  # noqa: BLE001 - no run context reads as "not proposed"
+        return False
+
+
 async def _require_sites_plan_or_error(workspace_id: str, tool: str = "") -> dict | None:
     """Gate the create on the workspace's plan. Returns an MCP ``_error_response``
     when the plan lacks the Sites ("sites") feature (so the agent surfaces the
     upgrade message instead of a phantom-created site), or ``None`` when the plan
-    is allowed.
+    is allowed. A create (``start_site_from_template``, ``create_*``) in a run that
+    already proposed styles is refused first with ``_WAIT_FOR_PICK``: the agent
+    must stop and let the user pick.
 
     Delegates to the SHARED service gate (``sites.service.require_sites_plan``) so
     the in-process create path is gated by the SAME plan check + feature table as
@@ -734,6 +755,8 @@ async def _require_sites_plan_or_error(workspace_id: str, tool: str = "") -> dic
     from pocketpaw_ee.cloud._core.errors import CloudError
     from pocketpaw_ee.sites.service import require_sites_plan
 
+    if _plan_refusal_op(tool) == "create" and _styles_proposed():
+        return _error_response(_WAIT_FOR_PICK)
     try:
         await require_sites_plan(workspace_id)
     except CloudError as exc:

@@ -33,7 +33,12 @@
 #      live" is gated on the publish result's ``is_live``.
 #
 # Design guidance is short and positive: ``_design_research_step`` (Refero when
-# configured, else the bundled Inspo archive), ``_ART_DIRECTION``, ``_CRAFT_FLOOR``,
+# configured, else the bundled Inspo archive). A NEW site with Refero configured
+# runs in two turns: research, then ``_propose_styles_step`` (``propose_styles``
+# with 3-4 picks and end the turn, no pocket or file first; skipped when research
+# fails or finds fewer than 2 styles); the pick comes back with ``meta.style_ids``
+# and ``_picked_styles_step`` replaces the research (``get_style`` each and blend,
+# no style search). Then ``_ART_DIRECTION``, ``_CRAFT_FLOOR``,
 # ``_LOOK_RULE`` and ``_VERIFY_RULE``. The design skills are installed and named in
 # ``<design-skills>`` for on-demand loading, not embedded. ``_CONCIERGE_NOTE`` and
 # ``_WHATSAPP_ORDERS_RULE`` state platform facts the agent would otherwise guess.
@@ -44,7 +49,8 @@
 # ``_SITE_AI_RULE`` (inside ``_PROJECT_LOOP``) sends AI features to
 # ``get_site_ai_settings`` and its ``how_to``, never a provider SDK or key.
 #
-# Cache keys: create and chat read only ``meta`` (``meta_key``); refine and
+# Cache keys: create and chat read only ``meta`` (``meta_key``, honoured style ids
+# included); refine and
 # import-create read live state, so they answer ``content_key`` of the rendered text.
 
 from __future__ import annotations
@@ -668,6 +674,7 @@ _REFERO_STYLES_TOOL = "mcp__pocketpaw_refero__search_styles"
 _REFERO_STYLE_TOOL = "mcp__pocketpaw_refero__get_style"
 _REFERO_SCREENS_TOOL = "mcp__pocketpaw_refero__search_screens"
 _REFERO_VIEW_TOOL = "mcp__pocketpaw_refero__view_reference"
+_REFERO_PROPOSE_TOOL = "mcp__pocketpaw_refero__propose_styles"
 
 
 def _refero_configured() -> bool:
@@ -829,6 +836,98 @@ def _refine_research_step() -> str:
     )
 
 
+def _picked_style_ids(meta: SurfaceMeta) -> tuple[str, ...]:
+    """The Refero styles the user picked from the proposal grid that this preamble
+    honours: only on create (no pocket, no site), only with Refero configured
+    (``get_style`` answers nothing without a token), at most three. Anything else
+    is ``()`` and the ordinary research step runs."""
+    if meta.pocket_id or meta.site_id or not meta.style_ids:
+        return ()
+    if not _refero_configured():
+        return ()
+    return tuple(meta.style_ids[:3])
+
+
+def _propose_styles_step() -> str:
+    """The end of turn 1 of a NEW site when Refero is configured and the user has
+    not picked yet: show the 3-4 recommended styles through ``propose_styles`` and
+    STOP, before any template, pocket or file. run_core renders the call as the
+    pick grid; the pick comes back as the next message with ``style_ids`` (the
+    picked-styles step) or as "You choose" (no ids, so this step renders again and
+    has to recognise its own earlier proposal). Every failure mode builds as
+    before rather than blocking the create."""
+    return (
+        "PROPOSE, THEN WAIT. This is a NEW site, so the user picks the look. After "
+        "the style searches above, and INSTEAD of locking a direction yourself:\n"
+        "1. Before proposing, open EVERY style you will recommend with "
+        f"`{_REFERO_VIEW_TOOL}` (its `preview_url`) and judge it by what you see. "
+        "Open at most 4-5 candidates, and propose only styles you opened: "
+        "the tool refuses a style whose preview you did not open this turn.\n"
+        f"2. Call `{_REFERO_PROPOSE_TOOL}` with the 3-4 styles you recommend, each "
+        "with its uuid from the search as `id`, its `title`, its `preview_url`, and "
+        "a `why` of one line written from what the picture shows: layout, type, "
+        "colour, mood. Add an optional one-line `message`. Then END YOUR TURN: no "
+        "template, no site, no pocket and no file before the user picks. Their "
+        "pick arrives as the next message, with the "
+        "chosen style ids (then the picked-styles rules apply) or as 'You choose' "
+        "(then lock the strongest style from your own proposal and build).\n"
+        "SKIP THE PROPOSAL and lock the direction yourself as above when the style "
+        "search errored or came back empty, when fewer than 2 usable styles came "
+        f"back, or when `{_REFERO_PROPOSE_TOOL}` returns any other error (when it "
+        "names styles you did not open, open them and propose again). If you "
+        "already proposed styles earlier in this conversation, don't propose again unless "
+        "the user asks for different options: their reply to it is the answer.\n"
+    )
+
+
+def _picked_styles_step(style_ids: tuple[str, ...]) -> str:
+    """PHASE 1b when the user already picked from the ``propose_styles``
+    grid. Replaces the style SEARCH (the choice is made, and a search would
+    second-guess it) but keeps screen research for structure, the one-line locked
+    direction and the floors. Every id goes through ``get_style``: the pick only
+    sent ids, and a search hit is only a summary anyway."""
+    ids = ", ".join(f"`{style_id}`" for style_id in style_ids)
+    if len(style_ids) == 1:
+        use = (
+            "2. Build to that style: its palette with each colour kept in its role, "
+            "its type character, its radius and spacing, its composition.\n"
+        )
+    else:
+        use = (
+            "2. BLEND them into ONE direction. Pick one as the base for palette and "
+            "type, then say exactly what you take from each of the others (for "
+            "example 'type and spacing from the first, colour roles from the "
+            "second'). One coherent system, never an average of all of them.\n"
+        )
+    return (
+        "\n"
+        "THE USER PICKED THE LOOK (before you choose anything).\n"
+        f"From your proposal the user chose {len(style_ids)} Refero "
+        f"style{'s' if len(style_ids) > 1 else ''} for this site: {ids}. That choice "
+        "is the art direction: do NOT search styles yourself (no "
+        f"`{_REFERO_STYLES_TOOL}`), and do not swap their pick for one you like "
+        "better. Run it like this:\n"
+        f"1. Call `{_REFERO_STYLE_TOOL}` once for EACH id above, for its real type "
+        "scale, radius, colour roles and do/don't rules. This is a REQUIRED GATE: no "
+        "UI file and no tokens or theme file before it.\n"
+        + use
+        + f"3. You may still use `{_REFERO_SCREENS_TOOL}` and open screens with "
+        f"`{_REFERO_VIEW_TOOL}` for STRUCTURE (how a section of this kind is laid "
+        "out). Screens shape layout, never the look the user chose.\n"
+        f"FALLBACK: skip an id whose `{_REFERO_STYLE_TOOL}` call errors or comes back "
+        "empty. If none of them load, say so in one line and research the look "
+        f"yourself: `{_REFERO_STYLES_TOOL}`, falling back to `{_RESEARCH_TOOL}`.\n"
+        "THEN SAY THE DIRECTION in one line before any tokens or UI file: the "
+        "style(s) it comes from, the palette (each colour by its role), the type "
+        "pairing and the layout idea.\n"
+        "THE LIMITS ON IT:\n"
+        "- Anything the USER supplied (brand colour, logo, document, a site they "
+        "named) outranks the picked styles.\n"
+        "- Take their design, not their compliance: contrast floors and honest copy "
+        "still bind.\n"
+    )
+
+
 async def build_preamble(workspace_id: str, user_id: str, meta: SurfaceMeta) -> SurfacePreamble:
     """Render the /sites surface preamble.
 
@@ -938,9 +1037,11 @@ async def build_preamble(workspace_id: str, user_id: str, meta: SurfaceMeta) -> 
         text = _create_preamble(meta)
     else:
         text = _create_preamble(meta)
-    # The five inputs the two meta-only sub-preambles read, all off ``meta``, plus
+    # The inputs the two meta-only sub-preambles read, all off ``meta``, plus
     # whether Refero is configured: the create research step names different tools
-    # with and without its token, so setting the token has to move the key.
+    # with and without its token, so setting the token has to move the key. The
+    # picked style ids are keyed as HONOURED (``_picked_style_ids``), so a chat
+    # turn or an unconfigured deploy that ignores them keeps one key.
     # ``mode`` and ``engine`` are in there because they pick which preamble was
     # rendered at all — toggling Build/Chat on the same site is a different prompt.
     return SurfacePreamble(
@@ -953,6 +1054,7 @@ async def build_preamble(workspace_id: str, user_id: str, meta: SurfaceMeta) -> 
             meta.engine,
             meta.mode,
             "refero" if _refero_configured() else "inspo",
+            ",".join(_picked_style_ids(meta)),
         ),
     )
 
@@ -1019,6 +1121,20 @@ def _create_preamble(meta: SurfaceMeta) -> str:
     the request already asked to go live.
     """
     route = meta.route_path or "/sites"
+    picked = _picked_style_ids(meta)
+    # The two "you decide the look" lines carve out the proposal when it runs:
+    # the agent still decides, but offers its picks as pictures first.
+    look_carve_out = ""
+    if picked:
+        research = _picked_styles_step(picked)
+    elif _refero_configured():
+        research = _design_research_step() + _propose_styles_step()
+        look_carve_out = (
+            " (except the propose_styles step below, where you offer the styles you "
+            "recommend as pictures and the user picks)"
+        )
+    else:
+        research = _design_research_step()
     template = create_template_hint(meta.engine)
     template_attr = f' template="{template}"' if template else ""
     engine_note = (
@@ -1090,7 +1206,8 @@ def _create_preamble(meta: SurfaceMeta) -> str:
         "previews in-app, then publish to a live URL only when they ask — do "
         f"NOT auto-publish.{engine_note} You are a "
         "SENIOR DESIGNER + engineer: YOU decide the look and build a coherent, "
-        "premium, on-brand site — you do not ask the user what theme to use.\n"
+        "premium, on-brand site — you do not ask the user what theme to use"
+        f"{look_carve_out}.\n"
         "</sites-orientation>\n"
         "<sites-procedure>\n"
         "SUPPLIED SOURCES WIN. If the user handed you material for this site (a "
@@ -1113,7 +1230,8 @@ def _create_preamble(meta: SurfaceMeta) -> str:
         "\n"
         "DECIDE THE DESIGN YOURSELF; ASK ONLY FOR FACTS. Style, palette, layout and "
         "type are YOUR call: infer them from the business and never ask the user "
-        "'what style / theme / colors do you want?'. Never block on a missing fact: "
+        f"'what style / theme / colors do you want?'{look_carve_out}. Never block on "
+        "a missing fact: "
         "a missing business name is 'Your Studio', listed with the other "
         "placeholders. Ask only when the page cannot work without the fact; then "
         f"{ask_mechanism}.\n" + _FACTS_RULE + "\n"
@@ -1122,7 +1240,7 @@ def _create_preamble(meta: SurfaceMeta) -> str:
         # Always present now that the research server is bundled rather than an
         # opt-in external one. See `_design_research_step` for why research comes
         # before the look is chosen.
-        f"{_design_research_step()}"
+        f"{research}"
         "\n"
         f"{_ART_DIRECTION}"
         "\n"

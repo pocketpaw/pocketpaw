@@ -11,7 +11,8 @@
 # ``resolve_profile(kind, meta)`` is a PURE, sync lookup of the per-surface
 # policy from the registry rows (incl. the meta-aware /sites resolver). It folds
 # the agentic-browser tool ids into ``deny_mcp_tool_ids`` for every surface but
-# BROWSER at this one chokepoint, so the unmapped default case is covered too.
+# BROWSER, and ``propose_styles`` for everything but a /sites create, at this one
+# chokepoint, so the unmapped default case is covered too.
 #
 # ``compose_entity_profile(base, override)`` folds a pocket's
 # ``PocketSurfaceProfile`` over the base: ripple_mode and the system-message
@@ -127,7 +128,37 @@ def resolve_profile(surface_kind: SurfaceKind, meta: SurfaceMeta) -> SurfaceProf
         profile = spec.profile
     else:
         profile = _DEFAULT_PROFILE
-    return _deny_browser_off_surface(surface_kind, profile)
+    profile = _deny_browser_off_surface(surface_kind, profile)
+    return _deny_propose_styles_off_create(surface_kind, meta, profile)
+
+
+def _is_sites_create(surface_kind: SurfaceKind, meta: SurfaceMeta) -> bool:
+    """/sites with no pocket, no site and no import brief: a brand-new site."""
+    return (
+        surface_kind is SurfaceKind.SITES
+        and not meta.pocket_id
+        and not meta.site_id
+        and not meta.brief_id
+    )
+
+
+def _deny_propose_styles_off_create(
+    surface_kind: SurfaceKind, meta: SurfaceMeta, profile: SurfaceProfile
+) -> SurfaceProfile:
+    """Deny ``propose_styles`` everywhere but a /sites create.
+
+    The Refero server is ambient, so without this the style grid is callable from
+    a DM, a group, a pocket chat and a /sites refine or chat, where nothing waits
+    for a pick. Same chokepoint as the browser deny, for the same reason: the
+    surfaces to block are mostly the ones with no allow-list.
+    """
+    if _is_sites_create(surface_kind, meta):
+        return profile
+    from pocketpaw_ee.agent.mcp_servers.refero import PROPOSE_STYLES_TOOL_NAMES
+
+    return dataclasses.replace(
+        profile, deny_mcp_tool_ids=profile.deny_mcp_tool_ids | PROPOSE_STYLES_TOOL_NAMES
+    )
 
 
 def _deny_browser_off_surface(surface_kind: SurfaceKind, profile: SurfaceProfile) -> SurfaceProfile:
@@ -295,6 +326,7 @@ def _meta_from_request(req: SurfaceMetaRequest) -> SurfaceMeta:
         engine=req.engine,
         mode=req.mode,
         brief_id=req.brief_id,
+        style_ids=tuple(req.style_ids),
         repo=req.repo,
         base_branch=req.base_branch,
         current_dir=req.current_dir,

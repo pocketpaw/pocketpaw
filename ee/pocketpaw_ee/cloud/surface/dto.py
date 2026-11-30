@@ -13,9 +13,40 @@
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+#: The most Refero styles a /sites create can blend (``SurfaceMeta.style_ids``).
+MAX_STYLE_IDS = 3
+
+
+def normalize_style_id(value: Any) -> str | None:
+    """The canonical lowercase UUID string, or None when ``value`` is not one."""
+    if not isinstance(value, str) or len(value) > 64:
+        return None
+    try:
+        return str(uuid.UUID(value.strip()))
+    except ValueError:
+        return None
+
+
+def clean_style_ids(value: Any) -> list[str]:
+    """``value`` as at most ``MAX_STYLE_IDS`` canonical, distinct style UUIDs in
+    the order given; anything else (not a list, not a UUID) is dropped, never an
+    error. The rule ``SurfaceMetaRequest.style_ids`` and the chat router's
+    pick-recording both apply."""
+    if not isinstance(value, list | tuple):
+        return []
+    out: list[str] = []
+    for item in value[: MAX_STYLE_IDS * 4]:
+        style_id = normalize_style_id(item)
+        if style_id is not None and style_id not in out:
+            out.append(style_id)
+        if len(out) == MAX_STYLE_IDS:
+            break
+    return out
 
 
 class SurfaceMetaRequest(BaseModel):
@@ -45,6 +76,11 @@ class SurfaceMetaRequest(BaseModel):
     # create-site authoring skill the preamble prefers. Optional.
     engine: str | None = None
     brief_id: str | None = None
+    # Sites create hint — mirror SurfaceMeta. The Refero style ids picked from
+    # the agent's style proposal. Lenient on purpose: anything that is not a UUID string is
+    # dropped (never a validation error, which would turn the whole surface
+    # GENERIC), duplicates collapse, and only the first 3 survive.
+    style_ids: list[str] = Field(default_factory=list)
     # Sites refine hint — mirror SurfaceMeta. The Build/Chat toggle in the
     # /sites/[siteId] refine chat: "chat" answers with no mutation, "build" (the
     # default, preserving today's behavior) refines the site. Optional.
@@ -111,6 +147,11 @@ class SurfaceMetaRequest(BaseModel):
     # annotations to these coordinates rather than to its memory of what it
     # emitted — which the guard may have shifted.
     scene: str | None = None
+
+    @field_validator("style_ids", mode="before")
+    @classmethod
+    def _clean_style_ids(cls, value: Any) -> list[str]:
+        return clean_style_ids(value)
 
 
 class SurfaceRequest(BaseModel):

@@ -17,8 +17,9 @@ Invariants a reader must not break:
   agent (and the pocket id when known) so OSS-path sessions list in that DM room.
 - History wire dicts (``_message_to_dict``) carry ``runStatus`` on a cut-off
   reply, ``steps`` / ``stepsOmitted`` for a reply's thinking and tool calls, and
-  ``askUser`` (``MessageAskUser.to_wire``) for an ``ask_user`` question, each
-  only when set, so plain rows keep their old payload.
+  ``askUser`` (``MessageAskUser.to_wire``) for an ``ask_user`` question and
+  ``styleProposal`` (``MessageStyleProposal.to_wire``) for a ``propose_styles``
+  grid, each only when set, so plain rows keep their old payload.
 - ``get_history`` fills display fields on legacy nameless upload attachments at
   read time with ONE workspace-scoped lookup; stored documents are never
   rewritten and a lookup failure leaves the page unchanged.
@@ -850,6 +851,9 @@ def _message_to_dict(m: Any, role: str) -> dict[str, Any]:
     ask = getattr(m, "ask_user", None)
     if ask is not None:
         out["askUser"] = ask.to_wire()
+    proposal = getattr(m, "style_proposal", None)
+    if proposal is not None:
+        out["styleProposal"] = proposal.to_wire()
     return out
 
 

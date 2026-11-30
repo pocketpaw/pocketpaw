@@ -1,0 +1,137 @@
+[
+  {
+    "label": "style_proposal: run_core never emits the frame, so the grid never shows",
+    "file": "ee/pocketpaw_ee/cloud/chat/runs/run_core.py",
+    "find": "                        yield (\"style_proposal\", proposal_frame)\n",
+    "replace": "                        pass\n",
+    "tests": [
+      "tests/ee/agent/test_refero_propose_styles.py"
+    ]
+  },
+  {
+    "label": "style_proposal: a proposal-only turn writes no Message",
+    "file": "ee/pocketpaw_ee/cloud/chat/runs/run_core.py",
+    "find": "        and ask_record is None\n        and proposal_record is None\n    ):",
+    "replace": "        and ask_record is None\n    ):",
+    "tests": [
+      "tests/cloud/runs/test_run_style_proposal_persist.py"
+    ]
+  },
+  {
+    "label": "style_proposal: the completed reply drops the proposal",
+    "file": "ee/pocketpaw_ee/cloud/chat/runs/run_core.py",
+    "find": "        persist_fields[\"style_proposal\"] = proposal_record\n",
+    "replace": "        pass\n",
+    "tests": [
+      "tests/cloud/runs/test_run_style_proposal_persist.py"
+    ]
+  },
+  {
+    "label": "style_proposal: a preview off Refero's image host reaches the grid",
+    "file": "ee/pocketpaw_ee/agent/mcp_servers/refero.py",
+    "find": "        preview_url = clean_https_url(item.get(\"preview_url\"), IMAGE_HOSTS)\n",
+    "replace": "        preview_url = item.get(\"preview_url\") or None\n",
+    "tests": [
+      "tests/ee/agent/test_refero_propose_styles.py"
+    ]
+  },
+  {
+    "label": "sites: a new site builds without proposing styles first",
+    "file": "ee/pocketpaw_ee/cloud/surface/handlers/sites.py",
+    "find": "        research = _design_research_step() + _propose_styles_step()\r\n",
+    "replace": "        research = _design_research_step()\r\n",
+    "tests": [
+      "tests/cloud/surface/test_sites_picked_styles.py"
+    ]
+  },
+  {
+    "label": "style_proposal: the frame shows on a deploy whose tool refuses (no token)",
+    "file": "ee/pocketpaw_ee/cloud/chat/runs/run_core.py",
+    "find": "                        if pending or not _refero_configured()\n",
+    "replace": "                        if pending\n",
+    "tests": [
+      "tests/ee/agent/test_refero_propose_styles.py"
+    ]
+  },
+  {
+    "label": "style_proposal: the gate skips the schema the SDK enforces",
+    "file": "ee/pocketpaw_ee/agent/mcp_servers/refero.py",
+    "find": "    if _schema_errors(args, PROPOSE_STYLES_SCHEMA):\n        return None, []\n",
+    "replace": "    if not isinstance(args, dict) or not isinstance(args.get(\"styles\"), list):\n        return None, []\n",
+    "tests": [
+      "tests/ee/agent/test_refero_propose_styles.py"
+    ]
+  },
+  {
+    "label": "style_proposal: bidi and zero-width characters reach the grid",
+    "file": "ee/pocketpaw_ee/agent/mcp_servers/refero.py",
+    "find": "    text = \"\".join(ch for ch in text if unicodedata.category(ch) not in (\"Cc\", \"Cf\"))\n",
+    "replace": "",
+    "tests": [
+      "tests/ee/agent/test_refero_propose_styles.py"
+    ]
+  },
+  {
+    "label": "style_proposal: the sites create tools still build after a proposal",
+    "file": "ee/pocketpaw_ee/agent/mcp_servers/sites_create.py",
+    "find": "    if _plan_refusal_op(tool) == \"create\" and _styles_proposed():\n",
+    "replace": "    if False:\n",
+    "tests": [
+      "tests/ee/agent/test_refero_propose_styles.py"
+    ]
+  },
+  {
+    "label": "style_proposal: propose_styles is callable from a DM or a refine",
+    "file": "ee/pocketpaw_ee/cloud/surface/service.py",
+    "find": "    if _is_sites_create(surface_kind, meta):\n        return profile\n",
+    "replace": "    return profile\n",
+    "tests": [
+      "tests/ee/agent/test_refero_propose_styles.py"
+    ]
+  },
+  {
+    "label": "style_proposal: a cold turn's history forgets what was proposed",
+    "file": "ee/pocketpaw_ee/cloud/chat/agent_service.py",
+    "find": "        content = f\"{content}\\n\\n{proposal.history_note()}\"\n",
+    "replace": "        pass\n",
+    "tests": [
+      "tests/cloud/runs/test_run_style_proposal_persist.py"
+    ]
+  },
+  {
+    "label": "style_proposal: the user's picked ids are not recorded",
+    "file": "ee/pocketpaw_ee/cloud/chat/message_service.py",
+    "find": "                    updates[\"style_proposal.answer_style_ids\"] = [\n",
+    "replace": "                    updates[\"style_proposal.unused\"] = [\n",
+    "tests": [
+      "tests/cloud/runs/test_run_style_proposal_persist.py"
+    ]
+  },
+  {
+    "label": "style_proposal: a style the agent never looked at reaches the grid",
+    "file": "ee/pocketpaw_ee/agent/mcp_servers/refero.py",
+    "find": "        if preview_url not in viewed:\n",
+    "replace": "        if False:\n",
+    "tests": [
+      "tests/ee/agent/test_refero_propose_styles.py"
+    ]
+  },
+  {
+    "label": "style_proposal: view_reference never records what it showed",
+    "file": "ee/pocketpaw_ee/agent/mcp_servers/refero.py",
+    "find": "            _record_viewed(preview_url)\n",
+    "replace": "",
+    "tests": [
+      "tests/ee/agent/test_refero_propose_styles.py"
+    ]
+  },
+  {
+    "label": "style_proposal: the viewed set carries over between runs",
+    "file": "ee/pocketpaw_ee/cloud/chat/runs/run_core.py",
+    "find": "    per run, so a viewed preview or a proposal never carries into another run.\"\"\"\n    return {}\n",
+    "replace": "    per run, so a viewed preview or a proposal never carries into another run.\"\"\"\n    return _SHARED_FLAGS\n\n\n_SHARED_FLAGS: dict[str, Any] = {}\n",
+    "tests": [
+      "tests/ee/agent/test_refero_propose_styles.py"
+    ]
+  }
+]

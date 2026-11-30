@@ -1214,7 +1214,8 @@ class CloudInspoMcpProvider:
 class CloudReferoMcpProvider:
     """`pocketpaw.mcp_servers` — the Refero design-research in-process server
     (``pocketpaw_refero``). Hosts ``search_styles`` / ``get_style`` /
-    ``search_screens``.
+    ``search_screens`` / ``view_reference``, plus ``propose_styles`` (the new-site
+    style grid run_core renders from the call; it refuses without a token).
 
     Ambient (NOT in ``OPT_IN_MCP_SERVERS``) so the bundled site-authoring skills
     can ground a generated page in a real shipped design system without an
