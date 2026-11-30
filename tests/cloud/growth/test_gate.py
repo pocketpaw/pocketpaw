@@ -181,9 +181,13 @@ def _growth_worker_deployed(monkeypatch):
 @pytest.fixture(autouse=True)
 def _clear_locks():
     """The executor's per-action locks are module state — reset between tests."""
+    from pocketpaw_ee.cloud.growth import service as growth_service
+
     growth_executor._LOCKS.clear()
+    growth_service._LEGACY_SCANNED.clear()  # the once-per-process legacy scan
     yield
     growth_executor._LOCKS.clear()
+    growth_service._LEGACY_SCANNED.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -386,7 +390,11 @@ async def test_single_approve_flips_draft_and_enqueues(w1, tray_w1, gate_store, 
 
     assert await _draft_status(w1, draft["id"]) == "approved"
     assert pool.calls == [
-        ("growth.dispatch", (draft["id"], "email"), {"_queue_name": "growth"}),
+        (
+            "growth.dispatch",
+            (draft["id"], "email", body["proposal_id"]),
+            {"_queue_name": "growth", "_job_id": f"growth-send:{body['proposal_id']}"},
+        ),
     ]
     action = await gate_store.get_action(body["proposal_id"])
     assert str(getattr(action.status, "value", action.status)) == "executed"
@@ -413,7 +421,7 @@ async def test_bulk_approve_flips_drafts_and_enqueues(w1, tray_w1, gate_store, p
     for job_name, args, kwargs in pool.calls:
         assert job_name == "growth.dispatch"
         assert args[1] == "email"
-        assert kwargs == {"_queue_name": "growth"}
+        assert kwargs == {"_queue_name": "growth", "_job_id": f"growth-send:{args[2]}"}
 
 
 # ---------------------------------------------------------------------------
@@ -642,6 +650,45 @@ async def test_list_heals_a_proposed_draft_whose_action_failed(w1, gate_store, l
 
 
 @pytest.mark.asyncio
+async def test_list_ignores_a_tamper_refusal(w1, gate_store):
+    """An Action failed for a malformed or untrusted blob says nothing about
+    the draft, so the heal leaves the draft as it is."""
+    _, draft = await _drafted_prospect(w1)
+    body = await _propose(w1, draft["id"])
+    await gate_store.approve(body["proposal_id"])
+    await gate_store.mark_failed(
+        body["proposal_id"], error=growth_executor.UNTRUSTED_PROPOSER_REASON
+    )
+    assert await _draft_status(w1, draft["id"]) == "proposed"
+
+
+@pytest.mark.asyncio
+async def test_legacy_scan_runs_once_per_workspace(w1, gate_store, monkeypatch):
+    """The 500-Action scan for unlinked drafts runs once per workspace per
+    process; a draft it can't link is marked so it is never rescanned."""
+    from pocketpaw_ee.cloud.growth import service as growth_service
+
+    _, draft = await _drafted_prospect(w1)
+    await _propose(w1, draft["id"])
+    await _unlink(draft["id"])
+    growth_service._LEGACY_SCANNED.clear()
+    calls = []
+    real = gate_store.list_actions
+
+    async def _spy(*args, **kwargs):
+        calls.append(kwargs)
+        return []  # nothing links: the draft is marked unlinkable
+
+    monkeypatch.setattr(gate_store, "list_actions", _spy)
+    await _draft_row(w1, draft["id"])
+    await _draft_row(w1, draft["id"])
+    growth_service._LEGACY_SCANNED.clear()  # even a fresh process skips a marked row
+    await _draft_row(w1, draft["id"])
+    assert len(calls) == 1
+    monkeypatch.setattr(gate_store, "list_actions", real)
+
+
+@pytest.mark.asyncio
 async def test_list_leaves_a_pending_proposal_alone(w1, gate_store):
     _, draft = await _drafted_prospect(w1)
     await _propose(w1, draft["id"])
@@ -714,7 +761,11 @@ class TestApproveWithEditsCannotRewriteGatedBlob:
         # The identity fields were pinned back — the dispatch went to the
         # attacker's OWN draft, and the victim's draft never moved.
         assert pool.calls == [
-            ("growth.dispatch", (own_draft["id"], "email"), {"_queue_name": "growth"}),
+            (
+                "growth.dispatch",
+                (own_draft["id"], "email", own["proposal_id"]),
+                {"_queue_name": "growth", "_job_id": f"growth-send:{own['proposal_id']}"},
+            ),
         ]
         assert await _draft_status(w1, own_draft["id"]) == "approved"
         assert await _draft_status(w2, victim_draft["id"]) == "proposed"

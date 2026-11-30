@@ -9760,10 +9760,20 @@ send did not go out, `null` otherwise) and ISO `created_at` / `updated_at`.
 
 **A failed send moves the draft back to `draft`.** When an approved send fails
 (the executor refuses it: no growth worker, recipient changed, proposer no
-longer authorized; the enqueue fails; or the worker's email send fails), the
-draft returns from `proposed` / `approved` to `draft` with the reason in
-`send_error`, so it can be edited and proposed again. There is no `failed`
-draft status. The next propose clears `send_error`.
+longer authorized; the enqueue fails; or the worker's email send fails in a
+way that proves nothing left: a local pre-check, a connection that never
+opened, or a 4xx), the draft returns from `proposed` / `approved` to `draft`
+with the reason in `send_error`, so it can be edited and proposed again. There
+is no `failed` draft status. The next propose clears `send_error`.
+
+When the email request may have reached Mailtrap (read timeout, dropped
+connection, 5xx, an unexpected error), the draft stays `approved` with
+`send_error` = "May have been sent; check Mailtrap before sending again." Do
+not offer a resend for it; mock `deliver-approved` skips such drafts.
+
+The dispatch job carries the Action id and is enqueued with job id
+`growth-send:<action_id>`, so one Action enqueues at most once. The worker
+drops a job whose draft has since been proposed under a different Action.
 
 ### `GET /api/v1/growth/drafts`
 
@@ -9773,9 +9783,12 @@ List the workspace's drafts, newest first. Optional query filters:
 
 Reads heal stuck rows: a `proposed` draft whose send Action is already
 `rejected` becomes `rejected`, and one whose Action `failed` becomes `draft`
-with the Action's error as `send_error`. Drafts proposed before `proposal_id`
-existed are matched by their Action's blob and get the link backfilled. The
-heal is idempotent and the `status` filter applies to the healed status.
+with the Action's error as `send_error`. An Action failed over a malformed or
+untrusted blob is ignored. Drafts proposed before `proposal_id` existed are
+matched by their Action's blob and get the link backfilled, by one scan per
+workspace per process; a draft the scan can't link is marked and never
+rescanned. The heal is idempotent and the `status` filter applies to the
+healed status.
 
 ### `PATCH /api/v1/growth/drafts/{draft_id}`
 

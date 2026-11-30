@@ -287,6 +287,55 @@ async def test_provider_rejection_logs_failed_and_moves_the_draft_back(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fail",
+    [
+        lambda _r: (_ for _ in ()).throw(httpx.ReadTimeout("read timed out")),
+        lambda _r: (_ for _ in ()).throw(httpx.RemoteProtocolError("peer closed")),
+        lambda _r: httpx.Response(502, text="bad gateway"),
+    ],
+    ids=["read-timeout", "protocol-error", "http-5xx"],
+)
+async def test_ambiguous_failure_keeps_the_draft_approved_with_a_warning(
+    mongo_db, sending_env, monkeypatch, fail
+):
+    """The request may have reached Mailtrap, so the draft must not drop back
+    to a re-proposable ``draft``: it stays ``approved`` with the warning."""
+    recorder = _Recorder(fail)
+    _install_transport(monkeypatch, recorder)
+    await _seed_connector()
+    draft_id, _ = await _seed_draft("approved")
+
+    await email_dispatch.dispatch_email(draft_id)
+
+    doc = await _DraftDoc.get(draft_id)
+    assert doc.status == "approved"
+    assert doc.send_error == growth_connector.MAY_HAVE_SENT_WARNING
+
+
+@pytest.mark.asyncio
+async def test_stale_job_for_an_older_action_sends_nothing(mongo_db, sending_env, monkeypatch):
+    """A job left from an earlier proposal must not send for the newer one."""
+    from pocketpaw_ee.cloud.growth import worker as growth_worker
+
+    recorder = _Recorder(_ok_response)
+    _install_transport(monkeypatch, recorder)
+    await _seed_connector()
+    draft_id, _ = await _seed_draft("approved")
+    doc = await _DraftDoc.get(draft_id)
+    doc.proposal_id = "action-new"
+    await doc.save()
+
+    await growth_worker.dispatch({}, draft_id, "email", "action-old")
+
+    assert recorder.requests == []
+    assert (await _DraftDoc.get(draft_id)).status == "approved"
+
+    await growth_worker.dispatch({}, draft_id, "email", "action-new")
+    assert len(recorder.requests) == 1
+
+
+@pytest.mark.asyncio
 async def test_transport_error_logs_failed_without_raising(mongo_db, sending_env, monkeypatch):
     def _boom(_request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("connection refused")

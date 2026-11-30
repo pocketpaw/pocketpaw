@@ -39,7 +39,8 @@
 #   5. Deliver. In a workspace with ``growth_mock_delivery`` on, an email or
 #      WhatsApp draft is handed to ``growth.mock_delivery`` (an in-process fake
 #      send; nothing is enqueued). Otherwise enqueue ``growth.dispatch``
-#      ``{draft_id, channel}`` on the dedicated ``growth`` arq queue, through
+#      ``{draft_id, channel, action_id}`` (job id ``growth-send:<action_id>``)
+#      on the dedicated ``growth`` arq queue, through
 #      the process-wide pool from ``_core.redis_client.get_arq_pool``; enqueue
 #      failure → ``store.mark_failed(error=...)``.
 #   6. Back-write the outcome (``InstinctStore.update_parameters``), mark the
@@ -89,6 +90,15 @@ _LOCKS: dict[str, asyncio.Lock] = {}
 GROWTH_WORKER_ENV = "POCKETPAW_GROWTH_WORKER_ENABLED"
 NO_GROWTH_WORKER_REASON = (
     "no growth worker is running on this deployment, so the send cannot be dispatched"
+)
+# Refusals about the blob itself, not the draft. The read-side heal in
+# ``service._heal_stuck_drafts`` skips Actions failed with these.
+SCHEMA_MISMATCH_REASON = "growth send blob schema mismatch — refusing to dispatch"
+NO_WORKSPACE_REASON = "growth send carries no workspace — undispatchable"
+MISSING_FIELDS_REASON = "growth send blob is missing draft_id/channel — undispatchable"
+UNTRUSTED_PROPOSER_REASON = "growth send has no trustworthy proposer — refusing to dispatch"
+TAMPER_REASONS: frozenset[str] = frozenset(
+    {SCHEMA_MISMATCH_REASON, NO_WORKSPACE_REASON, MISSING_FIELDS_REASON, UNTRUSTED_PROPOSER_REASON}
 )
 RECIPIENT_CHANGED_REASON = (
     "the address changed since this was proposed; nothing was sent. Propose again"
@@ -364,7 +374,7 @@ async def execute_approved_growth_send(
     async with _lock_for(action_id):
         # (1) Schema — a stale blob must fail loud, never run misinterpreted.
         if int(blob.get("schema") or 0) != GROWTH_SEND_SCHEMA:
-            await _fail("growth send blob schema mismatch — refusing to dispatch")
+            await _fail(SCHEMA_MISMATCH_REASON)
             return
 
         # (2) Idempotency — never double-dispatch an outbound message.
@@ -374,17 +384,17 @@ async def execute_approved_growth_send(
 
         # (3) Mandatory fields — fail closed on an unexecutable blob.
         if not workspace_id:
-            await _fail("growth send carries no workspace — undispatchable")
+            await _fail(NO_WORKSPACE_REASON)
             return
         if not draft_id or not channel:
-            await _fail("growth send blob is missing draft_id/channel — undispatchable")
+            await _fail(MISSING_FIELDS_REASON)
             return
 
         # (4) Authorization re-check at EXECUTE time; fails closed. The
         # proposer id is the ACTION's, not the blob's — an unresolvable or
         # contradicted claim never reaches the role check at all (F2).
         if proposer_id is None:
-            await _fail("growth send has no trustworthy proposer — refusing to dispatch")
+            await _fail(UNTRUSTED_PROPOSER_REASON)
             return
         if not await _proposer_still_authorized(workspace_id, proposer_id):
             await _fail("proposer is no longer authorized in this workspace", release_draft=True)
@@ -440,11 +450,16 @@ async def execute_approved_growth_send(
         else:
             try:
                 pool = await _get_pool()
+                # ``_job_id`` dedupes a double enqueue for one Action; the
+                # action id lets the worker drop a job whose draft was
+                # re-proposed since.
                 await pool.enqueue_job(
                     GROWTH_DISPATCH_JOB_NAME,
                     draft_id,
                     channel,
+                    action_id,
                     _queue_name=GROWTH_QUEUE_NAME,
+                    _job_id=f"growth-send:{action_id}",
                 )
             except Exception:  # noqa: BLE001 — enqueue failure is a failed outcome
                 logger.exception("growth: dispatch enqueue failed for draft %s", draft_id)

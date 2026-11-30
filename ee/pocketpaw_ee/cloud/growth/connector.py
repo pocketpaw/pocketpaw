@@ -90,12 +90,25 @@ _DEFAULT_LOCAL_PART = "outreach"
 _TIMEOUT_SECONDS = 20.0
 
 
+# The draft's ``send_error`` when the request may have reached Mailtrap.
+MAY_HAVE_SENT_WARNING = "May have been sent; check Mailtrap before sending again."
+
+
 class EmailSendError(Exception):
     """A send could not be made, or the provider refused it.
 
     Every message is scrubbed of the workspace's token before it is raised, so
     the string is safe to persist on a ``MessageLog.error`` and to log.
+
+    ``may_have_sent`` is True when the request may have reached the provider
+    (a read timeout, a dropped connection, a 5xx): resending could deliver the
+    message twice. False only when nothing left: a local pre-check refused, the
+    connection never opened, or the provider answered 4xx / ``success: false``.
     """
+
+    def __init__(self, message: str, *, may_have_sent: bool = False) -> None:
+        super().__init__(message)
+        self.may_have_sent = may_have_sent
 
 
 @dataclass(frozen=True)
@@ -304,7 +317,8 @@ async def send_email(
     """Send one outreach email through Mailtrap. Raises ``EmailSendError``.
 
     The caller (``email_dispatch``) turns any raise into a ``failed``
-    MessageLog row and sends the draft back to ``draft`` with ``send_error``.
+    MessageLog row; see ``EmailSendError.may_have_sent`` for what it does to
+    the draft.
 
     ``project_id`` selects the SENDER identity — an agency sending for a client
     sends as that client. It does not select the credential: the token is still
@@ -354,14 +368,25 @@ async def send_email(
                 json=payload,
                 headers={"Api-Token": token},
             )
-    except Exception as exc:  # noqa: BLE001 — transport failures are retryable sends
+    except Exception as exc:  # noqa: BLE001 — every transport failure is recorded
         # Type name only: an httpx exception's str() can carry request detail,
-        # and this string is persisted on the audit row.
-        raise EmailSendError(f"mailtrap request failed ({type(exc).__name__})") from exc
+        # and this string is persisted on the audit row. Only a connection that
+        # never opened is known to have sent nothing.
+        import httpx
+
+        never_connected = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
+        raise EmailSendError(
+            f"mailtrap request failed ({type(exc).__name__})",
+            may_have_sent=not never_connected,
+        ) from exc
 
     if response.status_code >= 400:
         detail = _scrub((response.text or "")[:200], token)
-        raise EmailSendError(f"mailtrap rejected the send (HTTP {response.status_code}): {detail}")
+        raise EmailSendError(
+            f"mailtrap rejected the send (HTTP {response.status_code}): {detail}",
+            # A 4xx is a refusal; a 5xx may come after the provider accepted it.
+            may_have_sent=response.status_code >= 500,
+        )
 
     try:
         data = response.json()
@@ -388,6 +413,7 @@ __all__ = [
     "FROM_EMAIL_KEY",
     "FROM_NAME_KEY",
     "MAILTRAP_CONNECTOR_NAME",
+    "MAY_HAVE_SENT_WARNING",
     "MAILTRAP_SEND_URL",
     "PROJECT_SENDERS_KEY",
     "PUBLIC_BASE_URL_ENV",

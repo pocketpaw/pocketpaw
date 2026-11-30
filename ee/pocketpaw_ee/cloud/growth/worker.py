@@ -137,7 +137,23 @@ _DEFAULT_JOB_TIMEOUT_SECONDS = 1800
 _DISPATCH_TIMEOUT_SECONDS = 300
 
 
-async def dispatch(ctx: dict[str, Any], draft_id: str, channel: str) -> None:
+async def _stale_job(draft_id: str, action_id: str | None) -> bool:
+    """True when the draft now belongs to a different send proposal than the
+    one that enqueued this job (it was re-proposed since). A job without an
+    action id (enqueued before the id was passed) or a draft with no link is
+    not checked."""
+    if not action_id:
+        return False
+    from pocketpaw_ee.cloud.growth import service as growth_service
+
+    draft = await growth_service.get_draft_for_dispatch(draft_id)
+    linked = getattr(draft, "proposal_id", None) if draft is not None else None
+    return bool(linked) and linked != action_id
+
+
+async def dispatch(
+    ctx: dict[str, Any], draft_id: str, channel: str, action_id: str | None = None
+) -> None:
     """Dispatch an APPROVED outbound draft.
 
     This job is enqueued ONLY by ``executor.execute_approved_growth_send``
@@ -155,6 +171,15 @@ async def dispatch(ctx: dict[str, Any], draft_id: str, channel: str) -> None:
     ``linkedin`` keeps the stub on purpose: it is manual by design, sent by
     hand from G-8's queue and recorded through the mark-sent route.
     """
+    if await _stale_job(draft_id, action_id):
+        logger.warning(
+            "growth worker: draft %s is linked to a newer proposal than action %s — "
+            "stale job, nothing sent",
+            draft_id,
+            action_id,
+        )
+        return
+
     if channel == "email":
         # Lazy import — keeps the arq worker's boot free of the HTTP client
         # stack until an email job actually lands.

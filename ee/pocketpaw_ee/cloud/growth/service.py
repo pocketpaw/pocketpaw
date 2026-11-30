@@ -189,7 +189,8 @@ def _draft_to_domain(doc: _DraftDoc) -> Draft:
         demo_url=doc.demo_url,
         profile_id=getattr(doc, "profile_id", None),
         blueprint_version=getattr(doc, "blueprint_version", None),
-        proposal_id=getattr(doc, "proposal_id", None),
+        # ``_UNLINKED`` ("") is a storage marker, never shown.
+        proposal_id=getattr(doc, "proposal_id", None) or None,
         send_error=getattr(doc, "send_error", None),
         created_at=getattr(doc, "createdAt", None),
         updated_at=getattr(doc, "updatedAt", None),
@@ -2483,26 +2484,32 @@ async def gate_transition(workspace_id: str, draft_id: str, status: str) -> Draf
 
 
 # A send that fails after propose (refused by the executor, enqueue error,
-# provider rejection in the worker) moves the draft back to ``draft`` rather
+# provider refusal in the worker) moves the draft back to ``draft`` rather
 # than to a new terminal status: ``draft`` is the one state the user can act
 # on (edit the copy, fix the address or connector, propose again), and it needs
 # no new edge in ``DRAFT_TRANSITIONS``. ``send_error`` carries the reason until
-# that next propose.
+# that next propose. A send that MAY have reached the provider stays
+# ``approved`` instead (``gate_send_uncertain``): resending could deliver twice.
 _SEND_FAILED_FROM = ("proposed", "approved")
 _SEND_ERROR_MAX = 500
 _SEND_FAILED_FALLBACK = "the send failed; nothing was sent. Propose again"
-# How many recent Actions a heal scans for drafts proposed before ``proposal_id``.
+# How many recent Actions the legacy scan reads for drafts proposed before
+# ``proposal_id`` existed. It runs at most once per workspace per process, and
+# a draft it cannot link is stored with ``_UNLINKED`` so no process rescans it.
 _LEGACY_ACTION_SCAN = 500
+_UNLINKED = ""
+_LEGACY_SCANNED: set[str] = set()
 
 
 async def gate_send_failed(
     workspace_id: str, draft_id: str, reason: str, *, proposal_id: str | None = None
 ) -> None:
-    """System seam: a send failed, so ``proposed`` / ``approved`` → ``draft``
-    with ``send_error`` set. One conditional update, so a draft that moved on
-    meanwhile (sent, rejected, re-proposed under another Action) is left alone.
-    ``proposal_id`` pins the update to the failing Action's draft (a draft with
-    no link yet still matches). Not reachable from any HTTP route."""
+    """System seam: a send failed and nothing left, so ``proposed`` /
+    ``approved`` → ``draft`` with ``send_error`` set. One conditional update,
+    so a draft that moved on meanwhile (sent, rejected, re-proposed under
+    another Action) is left alone. ``proposal_id`` pins the update to the
+    failing Action's draft (a draft with no link still matches). Not reachable
+    from any HTTP route."""
     try:
         oid = PydanticObjectId(draft_id)
     except Exception:  # noqa: BLE001 — malformed id: nothing to move
@@ -2513,7 +2520,7 @@ async def gate_send_failed(
         "status": {"$in": list(_SEND_FAILED_FROM)},
     }
     if proposal_id:
-        filters["proposal_id"] = {"$in": [proposal_id, None]}
+        filters["proposal_id"] = {"$in": [proposal_id, None, _UNLINKED]}
     await _DraftDoc.find_one(filters).update(
         {
             "$set": {
@@ -2522,6 +2529,20 @@ async def gate_send_failed(
                 "updatedAt": datetime.now(UTC),
             }
         }
+    )
+    # no-event: growth has no realtime subscriber in v1; the drafts view polls.
+
+
+async def gate_send_uncertain(workspace_id: str, draft_id: str, warning: str) -> None:
+    """System seam: the send may have reached the provider. The draft stays
+    ``approved`` (never back to a re-proposable ``draft``) and carries
+    ``warning`` as ``send_error``. Conditional on the row still ``approved``."""
+    try:
+        oid = PydanticObjectId(draft_id)
+    except Exception:  # noqa: BLE001 — malformed id: nothing to mark
+        return
+    await _DraftDoc.find_one({"_id": oid, "workspace": workspace_id, "status": "approved"}).update(
+        {"$set": {"send_error": warning[:_SEND_ERROR_MAX], "updatedAt": datetime.now(UTC)}}
     )
     # no-event: growth has no realtime subscriber in v1; the drafts view polls.
 
@@ -2538,25 +2559,29 @@ def _send_blob(action: Any) -> dict[str, Any]:
     return blob if isinstance(blob, dict) else {}
 
 
-async def _draft_actions(workspace_id: str, links: list[tuple[str, str | None]]) -> dict[str, Any]:
+async def _draft_actions(
+    workspace_id: str, links: list[tuple[str, str | None]], *, scan_legacy: bool = True
+) -> dict[str, Any]:
     """The send Action behind each ``(draft_id, proposal_id)``, by draft id.
 
-    A linked draft reads its Action by id. Drafts proposed before the link
-    existed are matched by one scan of the workspace's recent Actions (newest
-    wins). Only an Action whose blob names this workspace and draft counts."""
+    Linked drafts read their Actions concurrently. A draft whose
+    ``proposal_id`` is ``None`` (proposed before the link existed) is matched
+    by one scan of the workspace's recent Actions (newest wins), at most once
+    per workspace per process; ``_UNLINKED`` drafts are never scanned. Only an
+    Action whose blob names this workspace and draft counts."""
     from pocketpaw.stores import get_instinct_store
 
     store = get_instinct_store(workspace_id=workspace_id)
+    linked = [(draft_id, proposal_id) for draft_id, proposal_id in links if proposal_id]
+    fetched = await asyncio.gather(*(store.get_action(pid) for _d, pid in linked))
     found: dict[str, Any] = {}
-    for draft_id, proposal_id in links:
-        if not proposal_id:
-            continue
-        action = await store.get_action(proposal_id)
+    for (draft_id, _pid), action in zip(linked, fetched, strict=True):
         blob = _send_blob(action) if action is not None else {}
         if blob.get("workspace_id") == workspace_id and blob.get("draft_id") == draft_id:
             found[draft_id] = action
-    unlinked = {draft_id for draft_id, proposal_id in links if not proposal_id}
-    if unlinked:
+    unlinked = {draft_id for draft_id, proposal_id in links if proposal_id is None}
+    if scan_legacy and unlinked and workspace_id not in _LEGACY_SCANNED:
+        _LEGACY_SCANNED.add(workspace_id)
         recent = await store.list_actions(
             pocket_id=workspace_id, workspace_id=workspace_id, limit=_LEGACY_ACTION_SCAN
         )
@@ -2572,36 +2597,51 @@ async def _draft_actions(workspace_id: str, links: list[tuple[str, str | None]])
     return found
 
 
+def _tamper_refusal(action: Any) -> bool:
+    """True for an Action failed over its blob (schema, missing fields,
+    untrusted proposer): that says nothing about the draft."""
+    from pocketpaw_ee.cloud.growth.executor import TAMPER_REASONS
+
+    return (getattr(action, "error", None) or "") in TAMPER_REASONS
+
+
 async def _heal_stuck_drafts(workspace_id: str, docs: list[_DraftDoc]) -> None:
     """Reconcile ``proposed`` drafts whose send Action already ended.
 
     A rejected Action → ``rejected``; a failed one → ``draft`` with the
-    Action's error as ``send_error`` (see ``_SEND_FAILED_FROM``). A draft found
-    by the legacy scan gets its ``proposal_id`` backfilled. Idempotent and
-    cheap: only ``proposed`` rows are looked at, every write is conditional on
-    the row still being ``proposed``, and ``docs`` are updated in place for the
-    caller. Best-effort: a failed read leaves the rows as they are.
+    Action's error as ``send_error`` (see ``_SEND_FAILED_FROM``), unless it
+    failed as a tamper refusal (``_tamper_refusal``). A draft found by the
+    legacy scan gets its ``proposal_id`` backfilled; one the scan could not
+    link is stored as ``_UNLINKED``. Idempotent: only ``proposed`` rows are
+    looked at, every write is conditional on the row still being ``proposed``,
+    and ``docs`` are updated in place for the caller. Best-effort: a failed
+    read leaves the rows as they are.
     """
     stuck = [doc for doc in docs if doc.status == "proposed"]
     if not stuck:
         return
     try:
+        scanning = workspace_id not in _LEGACY_SCANNED
         actions = await _draft_actions(
             workspace_id, [(str(doc.id), getattr(doc, "proposal_id", None)) for doc in stuck]
         )
         for doc in stuck:
             action = actions.get(str(doc.id))
-            if action is None:
-                continue
             changes: dict[str, Any] = {}
-            if not doc.proposal_id:
-                changes["proposal_id"] = str(action.id)
-            outcome = _action_status(action)
-            if outcome == "rejected":
-                changes["status"] = "rejected"
-            elif outcome == "failed":
-                changes["status"] = "draft"
-                changes["send_error"] = (action.error or _SEND_FAILED_FALLBACK)[:_SEND_ERROR_MAX]
+            if action is None:
+                if scanning and doc.proposal_id is None:
+                    changes["proposal_id"] = _UNLINKED
+            else:
+                if not doc.proposal_id:
+                    changes["proposal_id"] = str(action.id)
+                outcome = _action_status(action)
+                if outcome == "rejected":
+                    changes["status"] = "rejected"
+                elif outcome == "failed" and not _tamper_refusal(action):
+                    changes["status"] = "draft"
+                    changes["send_error"] = (action.error or _SEND_FAILED_FALLBACK)[
+                        :_SEND_ERROR_MAX
+                    ]
             if not changes:
                 continue
             changes["updatedAt"] = datetime.now(UTC)
@@ -2617,12 +2657,14 @@ async def _heal_stuck_drafts(workspace_id: str, docs: list[_DraftDoc]) -> None:
 
 async def count_waiting_in_tray(workspace_id: str, drafts: list[DraftResponse]) -> int:
     """How many of ``drafts`` really wait in the Tray: ``proposed`` with a send
-    Action still ``pending``. A proposed draft with no findable Action, or one
-    already approved and executing, is not counted."""
+    Action still ``pending``. Uses the heal's lookup without the legacy scan:
+    ``drafts`` come from ``list_drafts``, which already linked what it could.
+    A proposed draft with no findable Action, or one already approved and
+    executing, is not counted."""
     links = [(d.id, d.proposal_id) for d in drafts if d.status == "proposed"]
     if not links:
         return 0
-    actions = await _draft_actions(workspace_id, links)
+    actions = await _draft_actions(workspace_id, links, scan_legacy=False)
     return sum(1 for a in actions.values() if _action_status(a) == "pending")
 
 
@@ -2632,10 +2674,10 @@ async def propose_send(ctx: RequestContext, draft_id: str) -> ProposeSendRespons
     Validates the draft can legally move to ``proposed`` (422 otherwise — so a
     second propose of the same draft is refused and no duplicate proposal is
     filed), loads the prospect for the Tray card, files the Instinct Action
-    (the blob carries draft/prospect/channel + the rendered preview), then
-    flips draft→proposed via the existing ``transition``. NOTHING sends here:
-    the send is dispatched only by ``executor.execute_approved_growth_send``
-    after a human approves the proposal.
+    (the blob carries draft/prospect/channel + the rendered preview), then in
+    ONE conditional update flips draft→proposed, links ``proposal_id`` and
+    clears ``send_error``. NOTHING sends here: the send is dispatched only by
+    ``executor.execute_approved_growth_send`` after a human approves.
     """
     workspace_id = _require_workspace(ctx)
     doc = await _fetch_draft_in_workspace(workspace_id, draft_id)
@@ -2663,16 +2705,27 @@ async def propose_send(ctx: RequestContext, draft_id: str) -> ProposeSendRespons
         recipient=dispatch_recipient(doc.channel, prospect) or None,
     )
 
-    # The existing transition seam does the flip (draft→proposed is legal and
-    # not gate-owned). Validated above, so this only races a concurrent move —
-    # in which case the pending proposal stays for the human to reject.
-    await transition(ctx, draft_id, TransitionDraftRequest(status="proposed"))
-    # Link the draft to its Action (the read-side heal follows the link) and
-    # clear the last send's error: this is a fresh attempt.
+    # Conditional on the status read above: a draft that moved meanwhile is
+    # not flipped (422), and the pending proposal stays for a human to reject.
+    await _DraftDoc.find_one(
+        {"_id": doc.id, "workspace": workspace_id, "status": doc.status}
+    ).update(
+        {
+            "$set": {
+                "status": "proposed",
+                "proposal_id": proposal_id,
+                "send_error": None,
+                "updatedAt": datetime.now(UTC),
+            }
+        }
+    )
+    # no-event: growth has no realtime subscriber in v1; the drafts view polls.
     fresh = await _fetch_draft_in_workspace(workspace_id, draft_id)
-    fresh.proposal_id = proposal_id
-    fresh.send_error = None
-    await fresh.save()
+    if fresh.proposal_id != proposal_id:
+        raise ValidationError(
+            "draft.illegal_transition",
+            f"Cannot move a draft from '{fresh.status}' to 'proposed'",
+        )
     return ProposeSendResponse(
         proposal_id=proposal_id, draft=_draft_to_response(_draft_to_domain(fresh))
     )
@@ -3093,7 +3146,14 @@ async def deliver_approved(ctx: RequestContext, channel: str) -> DeliverApproved
     draft_ids = [
         str(doc.id)
         async for doc in _DraftDoc.find(
-            {"workspace": workspace_id, "channel": channel, "status": "approved"}
+            # A draft carrying ``send_error`` may already have been sent:
+            # never re-deliver it from here.
+            {
+                "workspace": workspace_id,
+                "channel": channel,
+                "status": "approved",
+                "send_error": None,
+            }
         ).limit(500)
     ]
     logs = await _latest_logs_by_draft(workspace_id, draft_ids)
