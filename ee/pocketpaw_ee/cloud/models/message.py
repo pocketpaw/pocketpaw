@@ -127,7 +127,7 @@ class MessageStyleProposal(BaseModel):
     ``id`` is the run that proposed. ``styles`` passed ``style_proposal_payload``;
     the user may pick up to ``max_pick`` to blend. ``answered`` flips, and
     ``answer`` takes the reply's text, when the user's next message in the same
-    scope lands; the client marks the chosen styles from that reply.
+    scope lands; ``answer_style_ids`` takes the ids that message picked.
     """
 
     id: str
@@ -136,6 +136,10 @@ class MessageStyleProposal(BaseModel):
     max_pick: int = 3
     answered: bool = False
     answer: str | None = None
+    # The style ids the answering message carried in its sites surface meta, in
+    # pick order and limited to ids this proposal offered. Empty for "You choose"
+    # or a typed reply.
+    answer_style_ids: list[str] = Field(default_factory=list)
 
     def to_wire(self) -> dict[str, Any]:
         """The ``styleProposal`` value the history wire dicts carry. Top-level keys
@@ -148,7 +152,14 @@ class MessageStyleProposal(BaseModel):
             "maxPick": self.max_pick,
             "answered": self.answered,
             "answer": self.answer,
+            "answerStyleIds": list(self.answer_style_ids),
         }
+
+    def history_note(self) -> str:
+        """The line the agent's replayed history carries for this proposal, so a
+        cold turn still knows what it offered and what the user picked."""
+        offered = ", ".join(f"{s.title} ({s.id})" for s in self.styles)
+        return f"Proposed looks: {offered}."
 
 
 class Message(TimestampedDocument):

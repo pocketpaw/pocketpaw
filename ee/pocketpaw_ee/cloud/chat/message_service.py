@@ -1503,8 +1503,12 @@ async def persist_user_message_for_scope(
     attachments: list[dict] | None = None,
     mentions: list[dict] | None = None,
     reply_to: str | None = None,
+    style_ids: list[str] | None = None,
 ) -> str:
-    """Persist the caller's message in an agent-stream context."""
+    """Persist the caller's message in an agent-stream context.
+
+    ``style_ids`` are the Refero styles the message picked (sites surface meta);
+    they are recorded on the pending ``style_proposal`` it answers."""
     if kind in ("pocket", "session"):
         msg = _MessageDoc(
             context_type=kind,  # type: ignore[arg-type]
@@ -1529,11 +1533,17 @@ async def persist_user_message_for_scope(
             workspace_id=workspace_id,
         )
     await msg.insert()
-    await _answer_pending_ask(kind, scope_id, session_key, content)
+    await _answer_pending_ask(kind, scope_id, session_key, content, style_ids)
     return str(msg.id)
 
 
-async def _answer_pending_ask(kind: str, scope_id: str, session_key: str, content: str) -> None:
+async def _answer_pending_ask(
+    kind: str,
+    scope_id: str,
+    session_key: str,
+    content: str,
+    style_ids: list[str] | None = None,
+) -> None:
     """Mark the scope's pending ``ask_user`` question, and a pending
     ``style_proposal``, answered by ``content``.
 
@@ -1557,6 +1567,11 @@ async def _answer_pending_ask(kind: str, scope_id: str, session_key: str, conten
             if pending is not None and not pending.answered:
                 updates[f"{field}.answered"] = True
                 updates[f"{field}.answer"] = content
+                if field == "style_proposal":
+                    offered = {s.id for s in pending.styles}
+                    updates["style_proposal.answer_style_ids"] = [
+                        sid for sid in (style_ids or []) if sid in offered
+                    ]
         if not updates:
             return
         await _MessageDoc.get_pymongo_collection().update_one(

@@ -114,9 +114,12 @@ _SITES_BUILTIN_DENY = frozenset({"Bash", "Read", "Write", "Edit", "Glob", "Grep"
 # is the boundary /chat depends on. ``test_browser_surface.py`` asserts the floor
 # itself, for every kind.
 def _own_deny(profile) -> frozenset[str]:
+    """The row's own denies, minus the two ``resolve_profile`` folds in at its
+    chokepoint: the browser tools and (off a /sites create) ``propose_styles``."""
     from pocketpaw_ee.agent.mcp_servers.browser import BROWSER_TOOL_IDS
+    from pocketpaw_ee.agent.mcp_servers.refero import PROPOSE_STYLES_TOOL_NAMES
 
-    return profile.deny_mcp_tool_ids - frozenset(BROWSER_TOOL_IDS)
+    return profile.deny_mcp_tool_ids - frozenset(BROWSER_TOOL_IDS) - PROPOSE_STYLES_TOOL_NAMES
 
 
 # ---------------------------------------------------------------------------

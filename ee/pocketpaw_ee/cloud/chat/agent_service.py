@@ -290,6 +290,43 @@ def current_craft(app: str) -> dict[str, Any] | None:
     return (craft or {}).get(app)
 
 
+# Per-run flags for the turn now running, a plain mutable dict shared by every
+# reader in the run. Today it carries one flag: ``styles_proposed``, set when the
+# agent shows the /sites style grid (``propose_styles``; run_core sets it from the
+# frame too). The sites create tools read it and refuse for the rest of the run,
+# so "end your turn and wait for the pick" holds server-side, not just in prose.
+_active_run_flags: ContextVar[dict[str, Any] | None] = ContextVar("agent_run_flags", default=None)
+
+
+def bind_run_flags(flags: dict[str, Any] | None) -> Token:
+    """Bind (or clear) the active run's flags dict; reset in a finally."""
+    return _active_run_flags.set(flags)
+
+
+def unbind_run_flags(token: Token) -> None:
+    _active_run_flags.reset(token)
+
+
+def current_run_flags() -> dict[str, Any] | None:
+    binding = _current_turn_binding()
+    if binding is not None and binding.run_flags is not None:
+        return binding.run_flags
+    return _active_run_flags.get()
+
+
+def mark_styles_proposed() -> None:
+    """Record that this run showed the user a style proposal. No-op off a run."""
+    flags = current_run_flags()
+    if flags is not None:
+        flags["styles_proposed"] = True
+
+
+def styles_proposed() -> bool:
+    """Did this run already show the user a style proposal?"""
+    flags = current_run_flags()
+    return bool(flags and flags.get("styles_proposed"))
+
+
 def current_cloud_chat_run() -> bool:
     """True when the active context is a live cloud CHAT run dispatch.
 
@@ -652,6 +689,7 @@ class TurnBinding:
     growth_profile_id: str | None = None
     sse_sink: asyncio.Queue[tuple[str, dict[str, Any]]] | None = None
     artifacts: list[dict[str, Any]] | None = None
+    run_flags: dict[str, Any] | None = None
 
 
 class _TurnSlot:
@@ -3380,6 +3418,9 @@ def _message_entries(m: Any) -> list[dict[str, str]]:
     collection and a row from the run collection can be windowed against each
     other as peers before either is flattened into the output list.
 
+    An assistant row carrying a ``style_proposal`` gets its offered styles
+    appended to its text (``MessageStyleProposal.history_note``).
+
     The one exception to "exactly one": an assistant row carrying ``run_status``
     is the partial reply of a run that did not complete, and gets the same
     "was cut off" system note a run-doc partial gets, in the same row so the
@@ -3391,6 +3432,11 @@ def _message_entries(m: Any) -> list[dict[str, str]]:
     content = getattr(m, "content", "") or ""
     if not content:
         return []
+    proposal = getattr(m, "style_proposal", None)
+    if role == "assistant" and proposal is not None and getattr(proposal, "styles", None):
+        # The grid is not in the text, so a cold turn would not know what it
+        # offered ("You choose", "don't propose again" both depend on it).
+        content = f"{content}\n\n{proposal.history_note()}"
     entries = [{"role": role, "content": content}]
     run_status = getattr(m, "run_status", None)
     if role == "assistant" and isinstance(run_status, str) and run_status:

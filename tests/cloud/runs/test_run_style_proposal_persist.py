@@ -8,9 +8,15 @@
 # proposal's message (or a fallback line) as its text.
 #
 # Persisted shape (``Message.style_proposal``):
-#   {id, message, styles: [{id, title, preview_url, why}], max_pick, answered, answer}
+#   {id, message, styles: [{id, title, preview_url, why}], max_pick, answered, answer,
+#    answer_style_ids}
 # Wire shape (``styleProposal`` on the history dict):
-#   {id, message, styles: [{id, title, preview_url, why}], maxPick, answered, answer}
+#   {id, message, styles: [{id, title, preview_url, why}], maxPick, answered, answer,
+#    answerStyleIds}
+#
+# The agent's replayed history carries a "Proposed looks: Title (id), ..." line
+# on the proposing reply, so a cold turn knows what it offered, and the ids the
+# answering message picked (sites surface meta) are kept in pick order.
 from __future__ import annotations
 
 import fakeredis.aioredis
@@ -41,6 +47,7 @@ _STYLES = [
     for n in (1, 2, 3)
 ]
 _FRAME = {"message": "Pick a look for the bakery.", "styles": _STYLES, "max_pick": 3}
+_NOTE = "Proposed looks: " + ", ".join(f"{s['title']} ({s['id']})" for s in _STYLES) + "."
 
 
 def _spec(run_id: str = "r1") -> RunSpec:
@@ -113,7 +120,7 @@ async def _assistants(ctx: ScopeContext) -> list[Message]:
     return sorted(rows, key=lambda m: m.createdAt)
 
 
-async def _reply(ctx: ScopeContext, content: str) -> None:
+async def _reply(ctx: ScopeContext, content: str, style_ids: list[str] | None = None) -> None:
     await message_service.persist_user_message_for_scope(
         kind=ctx.kind.value,
         scope_id=ctx.scope_id,
@@ -121,6 +128,7 @@ async def _reply(ctx: ScopeContext, content: str) -> None:
         workspace_id=ctx.workspace_id,
         session_key=session_key_for(ctx),
         content=content,
+        style_ids=style_ids,
     )
 
 
@@ -142,6 +150,7 @@ async def test_a_run_that_proposes_stores_the_proposal(monkeypatch, mongo_db):  
         "max_pick": 3,
         "answered": False,
         "answer": None,
+        "answer_style_ids": [],
     }
     assert msg.ask_user is None
 
@@ -153,6 +162,7 @@ async def test_a_run_that_proposes_stores_the_proposal(monkeypatch, mongo_db):  
         "maxPick": 3,
         "answered": False,
         "answer": None,
+        "answerStyleIds": [],
     }
     assert message_service._message_response(msg)["styleProposal"] == wire["styleProposal"]
 
@@ -164,7 +174,28 @@ async def test_a_proposal_only_turn_still_writes_a_message(monkeypatch, mongo_db
     assert msg.style_proposal is not None
 
     history = await load_history_for_scope(ctx)
-    assert {"role": "assistant", "content": "Pick a look for the bakery."} in history
+    assert {"role": "assistant", "content": "Pick a look for the bakery.\n\n" + _NOTE} in history
+
+
+async def test_a_cold_turn_sees_what_was_proposed(monkeypatch, mongo_db):  # noqa: ARG001
+    # Worker hops replay history from Mongo: without the note, "You choose" has
+    # nothing to choose from and "don't propose again" cannot be followed.
+    ctx = await _run(
+        monkeypatch,
+        [
+            ("style_proposal", _FRAME),
+            ("chunk", {"content": "Here are three looks.", "type": "text"}),
+        ],
+    )
+    await _reply(ctx, "You choose")
+
+    history = await load_history_for_scope(ctx)
+    [proposing] = [e for e in history if e["role"] == "assistant"]
+    assert proposing["content"] == "Here are three looks.\n\n" + _NOTE
+    assert history[-1] == {"role": "user", "content": "You choose"}
+    # The stored text itself is untouched; the note is added only on replay.
+    [msg] = await _assistants(ctx)
+    assert msg.content == "Here are three looks."
 
 
 async def test_a_proposal_without_a_message_gets_a_fallback_line(monkeypatch, mongo_db):  # noqa: ARG001
@@ -185,6 +216,34 @@ async def test_the_users_next_message_marks_the_proposal_answered(monkeypatch, m
     assert msg.style_proposal.answer == "Use Style 1 + Style 3"
     wire = sessions_service._message_to_dict(msg, "assistant")
     assert wire["styleProposal"]["answered"] is True
+    assert wire["styleProposal"]["answerStyleIds"] == []
+
+
+async def test_the_picked_ids_are_kept_in_pick_order(monkeypatch, mongo_db):  # noqa: ARG001
+    ctx = await _run(monkeypatch, [("style_proposal", _FRAME)])
+    first, _, third = (s["id"] for s in _STYLES)
+    never_offered = "00000000-0000-4000-8000-000000000099"
+    await _reply(ctx, "Use Style 3 + Style 1", [third, never_offered, first])
+
+    [msg] = await _assistants(ctx)
+    assert msg.style_proposal is not None
+    assert msg.style_proposal.answer_style_ids == [third, first]
+    wire = sessions_service._message_to_dict(msg, "assistant")
+    assert wire["styleProposal"]["answerStyleIds"] == [third, first]
+
+
+def test_the_router_reads_picks_only_from_a_sites_send():
+    from pocketpaw_ee.cloud.chat import agent_router
+    from pocketpaw_ee.cloud.chat.agent_schemas import CloudAgentChatRequest
+
+    first, second, _ = (s["id"] for s in _STYLES)
+    meta = {"style_ids": [second.upper(), "junk", first]}
+
+    sites = CloudAgentChatRequest(content="Use them", surface="sites", surface_meta=meta)
+    other = CloudAgentChatRequest(content="Use them", surface="chat", surface_meta=meta)
+
+    assert agent_router._picked_style_ids(sites) == [second, first]
+    assert agent_router._picked_style_ids(other) == []
 
 
 async def test_a_plain_run_has_no_proposal_on_the_message_or_the_wire(monkeypatch, mongo_db):  # noqa: ARG001

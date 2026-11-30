@@ -7,7 +7,11 @@
 # than 2 usable styles) and the run_core frame contract: canned backend events
 # through the real ``_drive_agent_loop`` yield exactly one ``style_proposal``
 # frame per valid call, under the SDK id and pydantic_ai's bridged name, never
-# for the ``input_pending`` placeholder or a rejected call, and with no tool chip.
+# for the ``input_pending`` placeholder, a rejected call or a deploy without a
+# Refero token, and with no tool chip. The BUILT server (real SDK schema check)
+# and the frame agree on every edge input. Also: Cc/Cf stripping, the per-run
+# stop that makes the sites create tools refuse after a proposal, and the deny
+# that keeps the tool off every surface but a /sites create.
 
 from __future__ import annotations
 
@@ -79,7 +83,6 @@ def test_message_is_optional():
         {"preview_url": "https://evil.com\\@images.refero.design/x.png"},
         {"preview_url": "https://user@images.refero.design/x.png"},
         {"preview_url": "javascript:alert(1)"},
-        {"preview_url": None},
     ],
 )
 def test_an_invalid_item_is_dropped(bad):
@@ -91,21 +94,37 @@ def test_an_invalid_item_is_dropped(bad):
     assert [s["id"] for s in payload["styles"]] == [_uuid(2), _uuid(3)]
 
 
-def test_caps_dedupe_and_at_most_four():
+def test_repeated_ids_collapse_and_text_is_trimmed():
     payload = refero_mcp.style_proposal_payload(
         {
             "styles": [
-                _style(1, title="T" * 200, why="W" * 500),
+                _style(1, title="  Calm   Clinic  ", why=" Soft  and quiet "),
                 _style(1),
-                *[_style(n) for n in range(2, 8)],
+                _style(2),
+                _style(3),
             ]
         }
     )
 
     assert payload is not None
-    assert [s["id"] for s in payload["styles"]] == [_uuid(1), _uuid(2), _uuid(3), _uuid(4)]
-    assert len(payload["styles"][0]["title"]) == 80
-    assert len(payload["styles"][0]["why"]) == 200
+    assert [s["id"] for s in payload["styles"]] == [_uuid(1), _uuid(2), _uuid(3)]
+    assert payload["styles"][0]["title"] == "Calm Clinic"
+    assert payload["styles"][0]["why"] == "Soft and quiet"
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"styles": [_style(n) for n in range(1, 6)]},
+        {"styles": [_style(1, title="T" * 81), _style(2)]},
+        {"styles": [_style(1, why="W" * 201), _style(2)]},
+        {"styles": [_style(1, preview_url=None), _style(2), _style(3)]},
+        {"styles": [_style(1), _style(2)], "unknown": 1},
+    ],
+)
+def test_a_call_the_schema_refuses_is_none(args):
+    # The SDK refuses these before the handler runs, so no grid may show either.
+    assert refero_mcp.style_proposal_payload(args) is None
 
 
 @pytest.mark.parametrize(
@@ -237,7 +256,7 @@ def _frames(frames: list[tuple[str, Any]], kind: str) -> list[Any]:
     "name",
     [refero_mcp.PROPOSE_STYLES_TOOL_ID, f"{refero_mcp.SERVER_NAME}_propose_styles"],
 )
-async def test_a_valid_call_emits_one_frame_and_no_chip(monkeypatch, name):
+async def test_a_valid_call_emits_one_frame_and_no_chip(configured, monkeypatch, name):
     frames = await _drive(
         monkeypatch,
         [
@@ -253,9 +272,238 @@ async def test_a_valid_call_emits_one_frame_and_no_chip(monkeypatch, name):
     assert _frames(frames, "tool_result") == []
 
 
-async def test_a_rejected_call_emits_no_frame(monkeypatch):
+async def test_a_rejected_call_emits_no_frame(configured, monkeypatch):
     bad = {"styles": [_style(1)]}
     frames = await _drive(monkeypatch, [_use(refero_mcp.PROPOSE_STYLES_TOOL_ID, bad), _DONE])
 
     assert _frames(frames, "style_proposal") == []
     assert _frames(frames, "tool_start") == []
+
+
+async def test_no_frame_without_a_refero_token(monkeypatch):
+    # The tool refuses without a token, so no grid may show for the call.
+    monkeypatch.setattr(refero_core, "is_configured", lambda: False)
+
+    frames = await _drive(monkeypatch, [_use(refero_mcp.PROPOSE_STYLES_TOOL_ID, _ARGS), _DONE])
+
+    assert _frames(frames, "style_proposal") == []
+
+
+# ── one contract: the SDK's schema check, the tool's answer and the frame ────
+
+_EDGE_CASES = [
+    _ARGS,
+    {"styles": [_style(1), _style(2)]},
+    {"styles": [_style(1, title="T" * 80, why="W" * 200), _style(2)]},
+    {"styles": [_style(1, title="T" * 81), _style(2)]},
+    {"styles": [_style(1, why="W" * 201), _style(2)]},
+    {"styles": [_style(n) for n in range(1, 6)]},
+    {"styles": [_style(1)]},
+    {"styles": [{k: v for k, v in _style(1).items() if k != "why"}, _style(2)]},
+    {"styles": [_style(1), _style(2)], "extra": True},
+    {"styles": [_style(1), _style(2)], "message": "M" * 301},
+    {"styles": [_style(1), _style(2)], "message": 5},
+    {"styles": [_style(1, id=123), _style(2), _style(3)]},
+    {"styles": [_style(1, preview_url="https://evil.example/x.png"), _style(2)]},
+    {"styles": [_style(1, preview_url="https://evil.example/x.png"), _style(2), _style(3)]},
+    {"styles": [_style(1, extra_key="kept"), _style(2)]},
+    {"styles": "not a list"},
+    {},
+]
+
+
+@pytest.mark.parametrize("args", _EDGE_CASES)
+async def test_the_frame_shows_exactly_when_the_built_tool_accepts(configured, monkeypatch, args):
+    """Drive the BUILT server's CallToolRequest handler, so the SDK's own
+    ``jsonschema.validate`` runs before the handler, and compare its answer with
+    whether run_core puts a grid on screen for the same arguments."""
+    pytest.importorskip("claude_agent_sdk")
+    from mcp import types
+
+    built = refero_mcp.build_refero_server()
+    assert built is not None
+    _name, server = built
+    call = server["instance"].request_handlers[types.CallToolRequest]
+    req = types.CallToolRequest(
+        method="tools/call",
+        params=types.CallToolRequestParams(name="propose_styles", arguments=args),
+    )
+    result = (await call(req)).root
+
+    frames = await _drive(monkeypatch, [_use(refero_mcp.PROPOSE_STYLES_TOOL_ID, args), _DONE])
+    shown = _frames(frames, "style_proposal")
+
+    assert bool(shown) is (not result.isError), result.content[0].text
+    if shown:
+        assert shown == [refero_mcp.style_proposal_payload(args)]
+
+
+async def test_the_tool_declares_the_shared_schema():
+    pytest.importorskip("claude_agent_sdk")
+    from mcp import types
+
+    built = refero_mcp.build_refero_server()
+    assert built is not None
+    listed = (
+        await built[1]["instance"].request_handlers[types.ListToolsRequest](
+            types.ListToolsRequest(method="tools/list")
+        )
+    ).root.tools
+    [tool] = [t for t in listed if t.name == "propose_styles"]
+    assert tool.inputSchema == refero_mcp.PROPOSE_STYLES_SCHEMA
+
+
+# ── text hygiene ─────────────────────────────────────────────────────────────
+
+
+def test_control_and_format_characters_are_stripped():
+    payload = refero_mcp.style_proposal_payload(
+        {
+            "message": "Pick‮ one​\x07",
+            "styles": [
+                _style(1, title="Calm‮Clinic‍", why="Soft⁦ and\x00 quiet"),
+                _style(2),
+            ],
+        }
+    )
+
+    assert payload is not None
+    assert payload["message"] == "Pick one"
+    assert payload["styles"][0]["title"] == "CalmClinic"
+    assert payload["styles"][0]["why"] == "Soft and quiet"
+
+
+def test_a_title_of_only_format_characters_drops_the_style():
+    payload = refero_mcp.style_proposal_payload(
+        {"styles": [_style(1, title="​‮"), _style(2), _style(3)]}
+    )
+
+    assert payload is not None
+    assert [s["id"] for s in payload["styles"]] == [_uuid(2), _uuid(3)]
+
+
+# ── the server-side stop ─────────────────────────────────────────────────────
+
+
+async def test_the_handler_marks_the_run_as_proposed(configured):
+    from pocketpaw_ee.cloud.chat import agent_service
+
+    flags: dict = {}
+    token = agent_service.bind_run_flags(flags)
+    try:
+        await refero_mcp._propose_styles_handler(_ARGS)
+        assert agent_service.styles_proposed() is True
+    finally:
+        agent_service.unbind_run_flags(token)
+    assert flags == {"styles_proposed": True}
+
+
+async def test_a_rejected_proposal_does_not_mark_the_run(configured):
+    from pocketpaw_ee.cloud.chat import agent_service
+
+    flags: dict = {}
+    token = agent_service.bind_run_flags(flags)
+    try:
+        await refero_mcp._propose_styles_handler({"styles": [_style(1)]})
+    finally:
+        agent_service.unbind_run_flags(token)
+    assert flags == {}
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [
+        "start_site_from_template",
+        "create_html_site",
+        "create_landing_site",
+        "create_svelte_site",
+        "create_react_site",
+        "create_dynamic_site",
+    ],
+)
+async def test_create_tools_refuse_after_a_proposal(monkeypatch, tool):
+    from pocketpaw_ee.agent.mcp_servers import sites_create
+    from pocketpaw_ee.cloud.chat import agent_service
+
+    async def _plan_ok(_workspace_id):
+        return None
+
+    monkeypatch.setattr("pocketpaw_ee.sites.service.require_sites_plan", _plan_ok)
+    flags: dict = {}
+    token = agent_service.bind_run_flags(flags)
+    try:
+        assert await sites_create._require_sites_plan_or_error("w1", tool=tool) is None
+        flags["styles_proposed"] = True
+        refused = await sites_create._require_sites_plan_or_error("w1", tool=tool)
+        # Edits and reads are not creates: the stop does not touch them.
+        assert await sites_create._require_sites_plan_or_error("w1", tool="read_site_file") is None
+    finally:
+        agent_service.unbind_run_flags(token)
+
+    assert refused is not None and refused["is_error"] is True
+    assert "wait for the user's pick" in refused["content"][0]["text"]
+
+
+async def test_start_site_from_template_refuses_before_creating(monkeypatch):
+    """The real create handler stops at the gate: no template copy, no pocket."""
+    from pocketpaw_ee.agent.mcp_servers import sites_project
+    from pocketpaw_ee.cloud.chat import agent_service
+
+    monkeypatch.setattr(sites_project, "_identity", lambda: ("w1", "u1"))
+    monkeypatch.setattr(sites_project, "record_tool_call", lambda **_k: None)
+
+    async def _boom(*_a, **_k):
+        raise AssertionError("must not reach the template copy")
+
+    monkeypatch.setattr("pocketpaw_ee.sites.project_tools.find_template", _boom)
+    token = agent_service.bind_run_flags({"styles_proposed": True})
+    try:
+        out = await sites_project._start_site_from_template_handler(
+            {"slug": "static", "brief": "A bakery site."}
+        )
+    finally:
+        agent_service.unbind_run_flags(token)
+
+    assert out["is_error"] is True
+    assert "wait for the user's pick" in out["content"][0]["text"]
+
+
+async def test_the_warm_clients_turn_binding_carries_the_flag():
+    """A warm SDK client's tools read the turn slot, not their own context."""
+    from pocketpaw_ee.cloud.chat import agent_service
+
+    flags: dict = {}
+    handle = agent_service.bind_turn("warm-key", agent_service.TurnBinding(run_flags=flags))
+    try:
+        agent_service.mark_styles_proposed()
+        assert agent_service.styles_proposed() is True
+    finally:
+        agent_service.unbind_turn(handle)
+    assert flags == {"styles_proposed": True}
+    assert agent_service.styles_proposed() is False
+
+
+# ── reachable only on a /sites create ────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("kind", "meta_kwargs", "denied"),
+    [
+        ("SITES", {}, False),
+        ("SITES", {"engine": "svelte"}, False),
+        ("SITES", {"pocket_id": "p1"}, True),
+        ("SITES", {"pocket_id": "p1", "mode": "chat"}, True),
+        ("SITES", {"site_id": "s1"}, True),
+        ("SITES", {"brief_id": "b1"}, True),
+        ("CHAT", {}, True),
+        ("POCKET", {"pocket_id": "p1"}, True),
+        ("GENERIC", {}, True),
+    ],
+)
+def test_propose_styles_is_denied_off_a_sites_create(kind, meta_kwargs, denied):
+    from pocketpaw_ee.cloud.surface import SurfaceKind, SurfaceMeta, resolve_profile
+
+    profile = resolve_profile(SurfaceKind[kind], SurfaceMeta(**meta_kwargs))
+
+    for name in refero_mcp.PROPOSE_STYLES_TOOL_NAMES:
+        assert (name in profile.deny_mcp_tool_ids) is denied, (kind, meta_kwargs, name)

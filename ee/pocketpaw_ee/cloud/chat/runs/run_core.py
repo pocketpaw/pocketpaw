@@ -125,6 +125,7 @@ from pocketpaw_ee.cloud.chat.agent_service import (
     bind_craft,
     bind_growth_profile,
     bind_pawbar_run,
+    bind_run_flags,
     bind_timeline,
     bind_turn,
     build_behavior_instructions,
@@ -145,6 +146,7 @@ from pocketpaw_ee.cloud.chat.agent_service import (
     unbind_craft,
     unbind_growth_profile,
     unbind_pawbar_run,
+    unbind_run_flags,
     unbind_timeline,
     unbind_turn,
     unregister_stream_sink,
@@ -638,6 +640,13 @@ _ASK_USER_TOOL_NAMES = ASK_USER_TOOL_NAMES
 _PROPOSE_STYLES_TOOL_NAMES = PROPOSE_STYLES_TOOL_NAMES
 # Tools whose CALL is the UI: no tool chip for the call or its ack.
 _INTERACTIVE_TOOL_NAMES = _ASK_USER_TOOL_NAMES | _PROPOSE_STYLES_TOOL_NAMES
+
+
+def _refero_configured() -> bool:
+    """Is a Refero token set? The same answer ``propose_styles`` gates on."""
+    from pocketpaw.tools.builtin.refero import is_configured
+
+    return is_configured()
 
 
 def _session_supervisor_enabled() -> bool:
@@ -2384,6 +2393,10 @@ async def _drive_agent_loop(
     craft_token = bind_craft(craft)
     growth_profile_id = _growth_profile_from_ctx(ctx)
     growth_token = bind_growth_profile(growth_profile_id)
+    # This run's flags (``styles_proposed``): bound here AND on the turn binding,
+    # the same dict, so the frame below and the warm client's tools agree.
+    run_flags: dict[str, Any] = {}
+    run_flags_token = bind_run_flags(run_flags)
     # This turn's values for the warm client's in-process MCP tools, which read
     # the session's turn slot rather than the context they were connected in.
     # Bound inside the try (a process-level slot must not outlive a raise).
@@ -2463,6 +2476,7 @@ async def _drive_agent_loop(
                 growth_profile_id=growth_profile_id,
                 sse_sink=side_channel_queue,
                 artifacts=current_delivered_artifacts(),
+                run_flags=run_flags,
             ),
         )
         # Read the per-run tool policy from the PRE-RESOLVED, ENTITY-AWARE
@@ -3013,9 +3027,16 @@ async def _drive_agent_loop(
                     # The new-site style grid: same contract as ask_user above (no
                     # frame for the input_pending placeholder or a call the tool
                     # rejects, no tool_start). The agent ends its turn after it.
+                    # Only with a Refero token: without one the tool refuses, so a
+                    # grid would show for a call the agent was told failed.
                     pending = isinstance(meta, dict) and meta.get("input_pending") is True
-                    proposal_frame = None if pending else style_proposal_payload(tool_input)
+                    proposal_frame = (
+                        None
+                        if pending or not _refero_configured()
+                        else style_proposal_payload(tool_input)
+                    )
                     if proposal_frame is not None:
+                        run_flags["styles_proposed"] = True
                         yield ("style_proposal", proposal_frame)
                 else:
                     # HTN-5: a plan tool is not a tool chip. Same normalizer and
@@ -3259,6 +3280,10 @@ async def _drive_agent_loop(
                 pass
         try:
             unbind_growth_profile(growth_token)
+        except Exception:
+            pass
+        try:
+            unbind_run_flags(run_flags_token)
         except Exception:
             pass
         try:

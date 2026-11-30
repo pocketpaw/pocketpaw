@@ -43,7 +43,12 @@
 # handler only validates (``style_proposal_payload``) and acks "end your turn".
 # run_core turns the CALL into a ``style_proposal`` stream frame and stores it on
 # the reply Message (``style_proposal``), exactly like ``ask.py``'s ``ask_user``.
-# Without a Refero token it refuses, and the /sites preamble never names it.
+# ``PROPOSE_STYLES_SCHEMA`` is the one input contract: the SDK validates calls
+# against it and the payload checks it first, so a grid never shows for a call
+# the SDK refused. An accepted call marks the run (``mark_styles_proposed``) and
+# the sites create tools refuse for the rest of it. Without a Refero token it
+# refuses, and only a /sites create can reach it (``resolve_profile`` denies it
+# everywhere else).
 #
 # EE→OSS boundary: imports the helpers from src/pocketpaw (allowed — EE depends
 # on OSS core), and the surface service loads REFERO_TOOL_IDS as a plain
@@ -54,6 +59,7 @@ from __future__ import annotations
 
 import json
 import logging
+import unicodedata
 from typing import Any
 
 from pocketpaw.agents.tool_media import with_media
@@ -90,6 +96,75 @@ MAX_PICK = 3
 _MAX_TITLE = 80
 _MAX_WHY = 200
 _MAX_MESSAGE = 300
+
+# The ONE input contract for ``propose_styles``. The SDK validates every call
+# against this schema before the handler runs (``jsonschema.validate`` in
+# ``create_sdk_mcp_server``), and ``style_proposal_payload`` checks the same
+# dict with ``_schema_errors`` first, so a call the SDK refuses can never put a
+# grid on screen (run_core emits the frame from the payload, not the result).
+PROPOSE_STYLES_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "styles": {
+            "type": "array",
+            "minItems": _MIN_PROPOSED,
+            "maxItems": _MAX_PROPOSED,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string", "description": "Style uuid from search_styles."},
+                    "title": {"type": "string", "maxLength": _MAX_TITLE},
+                    "preview_url": {
+                        "type": "string",
+                        "description": "The style's preview_url from search_styles.",
+                    },
+                    "why": {
+                        "type": "string",
+                        "maxLength": _MAX_WHY,
+                        "description": "One line on why it fits this business.",
+                    },
+                },
+                "required": ["id", "title", "preview_url", "why"],
+            },
+        },
+        "message": {"type": "string", "maxLength": _MAX_MESSAGE},
+    },
+    "required": ["styles"],
+    "additionalProperties": False,
+}
+
+_JSON_TYPES: dict[str, type | tuple[type, ...]] = {
+    "object": dict,
+    "array": list,
+    "string": str,
+}
+
+
+def _schema_errors(value: Any, schema: dict[str, Any]) -> bool:
+    """True when ``value`` breaks ``schema``. Covers exactly the keywords
+    ``PROPOSE_STYLES_SCHEMA`` uses (type, properties, required,
+    additionalProperties false, items, min/maxItems, maxLength), with JSON
+    Schema's meaning, so it agrees with the SDK's ``jsonschema.validate``."""
+    expected = schema.get("type")
+    if expected is not None and not isinstance(value, _JSON_TYPES[expected]):
+        return True
+    if isinstance(value, str) and len(value) > schema.get("maxLength", len(value)):
+        return True
+    if isinstance(value, list):
+        if not schema.get("minItems", 0) <= len(value) <= schema.get("maxItems", len(value)):
+            return True
+        items = schema.get("items")
+        if items is not None and any(_schema_errors(v, items) for v in value):
+            return True
+    if isinstance(value, dict):
+        props = schema.get("properties", {})
+        if any(key not in value for key in schema.get("required", ())):
+            return True
+        if schema.get("additionalProperties") is False and set(value) - set(props):
+            return True
+        if any(_schema_errors(value[k], sub) for k, sub in props.items() if k in value):
+            return True
+    return False
 
 
 def _error_response(message: str) -> dict[str, Any]:
@@ -247,8 +322,14 @@ async def _view_reference_handler(args: dict) -> dict:
 
 
 def _clip(value: Any, cap: int) -> str:
-    """``value`` with whitespace collapsed and cut to ``cap`` chars; "" if not text."""
-    return " ".join(value.split())[:cap].strip() if isinstance(value, str) else ""
+    """``value`` with whitespace collapsed, Unicode control and format characters
+    (Cc, Cf: bidi overrides, zero-width marks, C0/C1 controls) removed, and cut
+    to ``cap`` chars; "" if not text. The result is shown verbatim in the grid."""
+    if not isinstance(value, str):
+        return ""
+    text = " ".join(value.split())
+    text = "".join(ch for ch in text if unicodedata.category(ch) not in ("Cc", "Cf"))
+    return " ".join(text.split())[:cap].strip()
 
 
 def style_proposal_payload(args: Any) -> dict[str, Any] | None:
@@ -256,12 +337,13 @@ def style_proposal_payload(args: Any) -> dict[str, Any] | None:
     ``None`` when the call is unusable. The single validation rule: the handler
     acks exactly this and run_core emits it as the ``style_proposal`` frame.
 
-    Each style needs a UUID ``id``, a non-empty ``title`` (cut to 80) and a
-    ``preview_url`` that passes ``clean_https_url`` against Refero's
-    ``IMAGE_HOSTS``; ``why`` is cut to 200. Items that fail are dropped, repeated
-    ids collapse, at most 4 survive, and fewer than 2 is ``None``.
+    The call must first satisfy ``PROPOSE_STYLES_SCHEMA`` (what the SDK checks
+    before the handler), else ``None``. Then each style needs a UUID ``id``, a
+    title left after ``_clip`` and a ``preview_url`` that passes
+    ``clean_https_url`` against Refero's ``IMAGE_HOSTS``. Items that fail are
+    dropped, repeated ids collapse, and fewer than 2 left is ``None``.
     """
-    if not isinstance(args, dict) or not isinstance(args.get("styles"), list):
+    if _schema_errors(args, PROPOSE_STYLES_SCHEMA):
         return None
     from pocketpaw.tools.builtin.reference_images import clean_https_url
     from pocketpaw.tools.builtin.refero import IMAGE_HOSTS
@@ -317,6 +399,13 @@ async def _propose_styles_handler(args: dict) -> dict:
             "Fewer than two were usable: do not propose; choose the direction "
             "yourself and build."
         )
+    # The server-side stop: the sites create tools refuse for the rest of this run.
+    try:
+        from pocketpaw_ee.cloud.chat.agent_service import mark_styles_proposed
+
+        mark_styles_proposed()
+    except Exception:  # noqa: BLE001 - run_core marks it too, from the frame
+        logger.debug("refero: could not mark the run as proposed", exc_info=True)
     return _success_response(
         {
             "ok": True,
@@ -487,29 +576,7 @@ def build_refero_server() -> tuple[str, Any] | None:
             "user's pick comes back as the next message. An error means build "
             "without proposing."
         ),
-        {
-            "type": "object",
-            "properties": {
-                "styles": {
-                    "type": "array",
-                    "minItems": _MIN_PROPOSED,
-                    "maxItems": _MAX_PROPOSED,
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "id": {"type": "string", "description": "Style uuid."},
-                            "title": {"type": "string", "maxLength": _MAX_TITLE},
-                            "preview_url": {"type": "string"},
-                            "why": {"type": "string", "maxLength": _MAX_WHY},
-                        },
-                        "required": ["id", "title", "preview_url", "why"],
-                    },
-                },
-                "message": {"type": "string", "maxLength": _MAX_MESSAGE},
-            },
-            "required": ["styles"],
-            "additionalProperties": False,
-        },
+        PROPOSE_STYLES_SCHEMA,
     )
     async def propose_styles_tool(args):  # type: ignore[no-untyped-def]
         return await _propose_styles_handler(args)
@@ -531,6 +598,7 @@ def build_refero_server() -> tuple[str, Any] | None:
 __all__ = [
     "GET_STYLE_TOOL_ID",
     "MAX_PICK",
+    "PROPOSE_STYLES_SCHEMA",
     "PROPOSE_STYLES_TOOL_ID",
     "PROPOSE_STYLES_TOOL_NAMES",
     "REFERO_TOOL_IDS",

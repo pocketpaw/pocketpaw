@@ -610,4 +610,15 @@ async def _persist_user_message(ctx: ScopeContext, body: CloudAgentChatRequest) 
         attachments=body.attachments,
         mentions=body.mentions,
         reply_to=body.reply_to,
+        style_ids=_picked_style_ids(body),
     )
+
+
+def _picked_style_ids(body: CloudAgentChatRequest) -> list[str]:
+    """The style ids a /sites send picked from a style proposal, cleaned the way
+    the surface meta is (``clean_style_ids``). Empty off /sites."""
+    from pocketpaw_ee.cloud.surface.dto import clean_style_ids
+
+    if body.surface != "sites" or not isinstance(body.surface_meta, dict):
+        return []
+    return clean_style_ids(body.surface_meta.get("style_ids"))

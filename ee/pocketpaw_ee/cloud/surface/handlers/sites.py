@@ -870,8 +870,8 @@ def _propose_styles_step() -> str:
         "SKIP THE PROPOSAL and lock the direction yourself as above when the style "
         "search errored or came back empty, when fewer than 2 usable styles came "
         f"back, or when `{_REFERO_PROPOSE_TOOL}` returns an error. If you already "
-        "proposed styles earlier in this conversation, never propose again: the "
-        "user's reply to it is the answer.\n"
+        "proposed styles earlier in this conversation, don't propose again unless "
+        "the user asks for different options: their reply to it is the answer.\n"
     )
 
 
@@ -1117,10 +1117,17 @@ def _create_preamble(meta: SurfaceMeta) -> str:
     """
     route = meta.route_path or "/sites"
     picked = _picked_style_ids(meta)
+    # The two "you decide the look" lines carve out the proposal when it runs:
+    # the agent still decides, but offers its picks as pictures first.
+    look_carve_out = ""
     if picked:
         research = _picked_styles_step(picked)
     elif _refero_configured():
         research = _design_research_step() + _propose_styles_step()
+        look_carve_out = (
+            " (except the propose_styles step below, where you offer the styles you "
+            "recommend as pictures and the user picks)"
+        )
     else:
         research = _design_research_step()
     template = create_template_hint(meta.engine)
@@ -1194,7 +1201,8 @@ def _create_preamble(meta: SurfaceMeta) -> str:
         "previews in-app, then publish to a live URL only when they ask — do "
         f"NOT auto-publish.{engine_note} You are a "
         "SENIOR DESIGNER + engineer: YOU decide the look and build a coherent, "
-        "premium, on-brand site — you do not ask the user what theme to use.\n"
+        "premium, on-brand site — you do not ask the user what theme to use"
+        f"{look_carve_out}.\n"
         "</sites-orientation>\n"
         "<sites-procedure>\n"
         "SUPPLIED SOURCES WIN. If the user handed you material for this site (a "
@@ -1217,7 +1225,8 @@ def _create_preamble(meta: SurfaceMeta) -> str:
         "\n"
         "DECIDE THE DESIGN YOURSELF; ASK ONLY FOR FACTS. Style, palette, layout and "
         "type are YOUR call: infer them from the business and never ask the user "
-        "'what style / theme / colors do you want?'. Never block on a missing fact: "
+        f"'what style / theme / colors do you want?'{look_carve_out}. Never block on "
+        "a missing fact: "
         "a missing business name is 'Your Studio', listed with the other "
         "placeholders. Ask only when the page cannot work without the fact; then "
         f"{ask_mechanism}.\n" + _FACTS_RULE + "\n"

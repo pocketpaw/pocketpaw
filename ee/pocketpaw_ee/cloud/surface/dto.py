@@ -32,6 +32,23 @@ def normalize_style_id(value: Any) -> str | None:
         return None
 
 
+def clean_style_ids(value: Any) -> list[str]:
+    """``value`` as at most ``MAX_STYLE_IDS`` canonical, distinct style UUIDs in
+    the order given; anything else (not a list, not a UUID) is dropped, never an
+    error. The rule ``SurfaceMetaRequest.style_ids`` and the chat router's
+    pick-recording both apply."""
+    if not isinstance(value, list | tuple):
+        return []
+    out: list[str] = []
+    for item in value[: MAX_STYLE_IDS * 4]:
+        style_id = normalize_style_id(item)
+        if style_id is not None and style_id not in out:
+            out.append(style_id)
+        if len(out) == MAX_STYLE_IDS:
+            break
+    return out
+
+
 class SurfaceMetaRequest(BaseModel):
     """Inbound shape for the client's ``surface_meta`` hint.
 
@@ -134,16 +151,7 @@ class SurfaceMetaRequest(BaseModel):
     @field_validator("style_ids", mode="before")
     @classmethod
     def _clean_style_ids(cls, value: Any) -> list[str]:
-        if not isinstance(value, list | tuple):
-            return []
-        out: list[str] = []
-        for item in value[: MAX_STYLE_IDS * 4]:
-            style_id = normalize_style_id(item)
-            if style_id is not None and style_id not in out:
-                out.append(style_id)
-            if len(out) == MAX_STYLE_IDS:
-                break
-        return out
+        return clean_style_ids(value)
 
 
 class SurfaceRequest(BaseModel):

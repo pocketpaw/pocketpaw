@@ -34,6 +34,7 @@ _SCREENS = "mcp__pocketpaw_refero__search_screens"
 _PROPOSE = "mcp__pocketpaw_refero__propose_styles"
 _PICKED_HEADING = "THE USER PICKED THE LOOK"
 _PROPOSE_HEADING = "PROPOSE, THEN WAIT"
+_CARVE_OUT = " (except the propose_styles step below"
 _RESEARCH_HEADING = "RESEARCH REAL SITES, AND LOOK AT THEM"
 
 
@@ -104,7 +105,12 @@ async def test_no_picks_research_then_propose_and_end_the_turn(refero_token) -> 
     # Never blocks create: every failure mode builds as before.
     assert "SKIP THE PROPOSAL" in text
     assert "fewer than 2 usable styles" in text
-    assert "never propose again" in text
+    assert "don't propose again unless the user asks for different options" in text
+    # The "you decide the look" lines carve the proposal out instead of
+    # contradicting it.
+    assert text.count(_CARVE_OUT) == 2
+    assert "you do not ask the user what theme to use" + _CARVE_OUT in text
+    assert "'what style / theme / colors do you want?'" + _CARVE_OUT in text
 
 
 async def test_without_a_token_there_is_no_proposal(refero_token) -> None:
@@ -114,6 +120,7 @@ async def test_without_a_token_there_is_no_proposal(refero_token) -> None:
 
     assert _PROPOSE not in text
     assert _PROPOSE_HEADING not in text
+    assert _CARVE_OUT not in text
     assert _RESEARCH_HEADING in text
 
 
@@ -122,6 +129,7 @@ async def test_with_picks_there_is_no_proposal(refero_token) -> None:
 
     assert _PROPOSE not in text
     assert _PROPOSE_HEADING not in text
+    assert _CARVE_OUT not in text
 
 
 async def test_the_propose_tool_is_reachable_on_sites() -> None:
