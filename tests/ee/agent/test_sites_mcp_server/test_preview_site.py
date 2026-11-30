@@ -6,11 +6,13 @@
 # template-built (project) draft is photographed at its preview URL, or at the live
 # URL once published. These tests pin its answers: pictures, "not ready yet, build or
 # verify first", "server-only, nothing to photograph", and "no screenshots on this
-# deployment"; the `path` and `wait_ms` arguments; and that no answer stores
-# anything or claims the site is broken.
+# deployment"; the `path` and `wait_ms` arguments; that no answer claims the site is
+# broken; and that a capture is stored once, private to the workspace, and named
+# in a ``__paw_media`` block for the user, with a storage failure never failing it.
 from __future__ import annotations
 
 import io
+import json
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -37,8 +39,29 @@ class _FakeCF:
         return self.image
 
 
+_STORED = "/api/v1/media/browser-0123456789abcdef-1-abc.jpg"
+
+
 @pytest.fixture
-def ctx():
+def saved():
+    """Media storage, stubbed: no test writes a real capture to disk."""
+    with patch(
+        "pocketpaw_ee.cloud.media.storage.save_generated", new=AsyncMock(return_value=_STORED)
+    ) as save:
+        yield save
+
+
+def _texts(out: dict[str, Any]) -> list[str]:
+    return [part["text"] for part in out["content"] if part["type"] == "text"]
+
+
+def _media(out: dict[str, Any]) -> list[dict[str, Any]]:
+    tags = [json.loads(t) for t in _texts(out) if t.startswith('{"__paw_media"')]
+    return [item for tag in tags for item in tag["__paw_media"]]
+
+
+@pytest.fixture
+def ctx(saved):
     """Identity, an open plan gate and a readable pocket, without a database."""
     with (
         patch("pocketpaw_ee.cloud.chat.agent_service.current_workspace_id", return_value="w"),
@@ -392,7 +415,74 @@ async def test_a_path_on_a_one_page_draft_is_ignored_with_a_note(ctx) -> None:
 
     assert out.get("is_error") is not True, out
     assert "url" not in cf.calls[0] and cf.calls[0]["wait_for_timeout"] == 0
-    assert "was ignored" in out["content"][-1]["text"]
+    assert any("was ignored" in t for t in _texts(out))
+
+
+async def test_the_capture_is_stored_for_the_user(ctx, saved) -> None:
+    """One JPEG per call, through the private capture path, named in the media tag
+    with its viewport; the model still gets its tiles."""
+    from pocketpaw_ee.agent.mcp_servers import sites_create as mcp
+
+    cf = _FakeCF()
+    with (
+        patch(
+            "pocketpaw_ee.sites.draft_markup.build_draft_markup",
+            new=AsyncMock(return_value="<html><body>hi</body></html>"),
+        ),
+        patch("pocketpaw_ee.sites.service._cf_client", return_value=cf),
+    ):
+        out = await mcp._preview_site_handler({"pocket_id": "p1", "device": "mobile"})
+
+    assert out.get("is_error") is not True, out
+    saved.assert_awaited_once()
+    args, kwargs = saved.call_args
+    assert args[0][:2] == bytes([0xFF, 0xD8])  # JPEG, not the raw PNG
+    assert kwargs == {"mime": "image/jpeg", "workspace_id": "w", "ext": "jpg", "capture": True}
+    assert _media(out) == [
+        {
+            "url": _STORED,
+            "kind": "screenshot",
+            "source": "preview",
+            "title": "/",
+            "viewport": "mobile",
+        }
+    ]
+    assert any(part["type"] == "image" for part in out["content"])
+
+
+async def test_a_project_capture_links_the_draft_page(ctx) -> None:
+    from pocketpaw_ee.agent.mcp_servers import sites_create as mcp
+
+    live = {
+        "build_status": "none",
+        "preview_url": "https://bakery.paw.site",
+        "preview_mode": "published",
+    }
+    with _project(live, _FakeCF()):
+        out = await mcp._preview_site_handler({"pocket_id": "p1", "path": "/menu"})
+
+    (item,) = _media(out)
+    assert item["page_url"] == "https://bakery.paw.site/menu"
+    assert item["title"] == "/menu" and item["viewport"] == "desktop"
+
+
+async def test_a_storage_failure_never_fails_the_preview(ctx, saved) -> None:
+    from pocketpaw_ee.agent.mcp_servers import sites_create as mcp
+
+    saved.side_effect = RuntimeError("bucket down")
+    cf = _FakeCF()
+    with (
+        patch(
+            "pocketpaw_ee.sites.draft_markup.build_draft_markup",
+            new=AsyncMock(return_value="<html><body>hi</body></html>"),
+        ),
+        patch("pocketpaw_ee.sites.service._cf_client", return_value=cf),
+    ):
+        out = await mcp._preview_site_handler({"pocket_id": "p1"})
+
+    assert out.get("is_error") is not True, out
+    assert any(part["type"] == "image" for part in out["content"])
+    assert _media(out) == []
 
 
 async def test_a_server_only_draft_says_there_is_nothing_to_photograph(ctx) -> None:

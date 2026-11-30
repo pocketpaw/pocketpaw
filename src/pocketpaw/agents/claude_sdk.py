@@ -46,6 +46,11 @@ enforced by a PreToolUse gate (``_tool_gate_hook``, deny first), a pinned
 starts only the MCP servers owning an allowed tool. Images ride every persistent
 send (the stateless ``query()`` cannot carry them). Persistent turns are read via
 ``receive_response()`` (logfire's patched method); stateless ones open a span.
+
+Tool-result media (``tool_media.py``): a PostToolUse hook on ``MEDIA_TOOL_IDS``
+strips the ``__paw_media`` tag from what the model reads and parks the list by
+``tool_use_id``; ``_tool_result_event`` puts it on the ``tool_result`` event's
+``metadata["media"]`` (stripping the tag itself when the hook did not run).
 """
 
 import asyncio
@@ -70,6 +75,7 @@ from pocketpaw.agents.backend import (
 )
 from pocketpaw.agents.claude_sdk_standby import SideStandbys
 from pocketpaw.agents.protocol import AgentEvent
+from pocketpaw.agents.tool_media import MEDIA_TOOL_IDS, split_media
 from pocketpaw.config import Settings
 from pocketpaw.observability import detached_span
 from pocketpaw.security.rails import is_substring_blocked
@@ -1242,6 +1248,9 @@ class ClaudeSDKBackend(BaseAgentBackend):
         self._ServerToolUseBlock = None
         self._ServerToolResultBlock = None
         self._StreamEvent = None
+        # tool_use_id -> media lifted off a result by ``_media_hook``, popped by
+        # ``_tool_result_event``. Bounded: an id whose result never arrives ages out.
+        self._hook_media: dict[str, list[dict[str, str]]] = {}
 
         self._initialize()
 
@@ -1443,6 +1452,55 @@ class ClaudeSDKBackend(BaseAgentBackend):
                     return None
                 return path
         return None
+
+    _HOOK_MEDIA_KEEP = 64
+
+    async def _media_hook(self, input_data, tool_use_id: str | None, context) -> dict:
+        """PostToolUse hook: take the ``__paw_media`` tag out of a media tool's
+        output before the model reads it, and park the list for the result event.
+
+        Never raises (that tears down the CLI stream); any failure leaves the
+        output as it was, and ``_tool_result_event`` still strips the tag for the UI.
+        """
+        try:
+            if input_data.get("tool_name") not in MEDIA_TOOL_IDS:
+                return {}
+            stripped, media = split_media(input_data.get("tool_response"))
+            if not media:
+                return {}
+            use_id = input_data.get("tool_use_id") or tool_use_id or ""
+            if use_id:
+                self._hook_media[use_id] = media
+                while len(self._hook_media) > self._HOOK_MEDIA_KEEP:
+                    self._hook_media.pop(next(iter(self._hook_media)))
+            return {
+                "hookSpecificOutput": {
+                    "hookEventName": "PostToolUse",
+                    "updatedMCPToolOutput": stripped,
+                }
+            }
+        except Exception:  # noqa: BLE001 — a raising hook kills the CLI stream
+            logger.warning("tool media hook failed; output left as is", exc_info=True)
+            return {}
+
+    def _tool_result_event(self, content: Any, tool_use_id: str, name: str) -> AgentEvent | None:
+        """The ``tool_result`` event for one result block, or None when it is empty.
+
+        ``metadata["media"]`` comes from the hook when it ran, else from the tag
+        still in the content (stripped from ``content`` either way). Only tools in
+        ``MEDIA_TOOL_IDS`` are read, so a page or file carrying a tag shows nothing.
+        """
+        media = self._hook_media.pop(tool_use_id, None) if tool_use_id else None
+        if name in MEDIA_TOOL_IDS:
+            content, found = split_media(content)
+            media = media or found
+        text = _mcp_result_text(content)
+        if not text and not media:
+            return None
+        metadata: dict[str, Any] = {"name": name}
+        if media:
+            metadata["media"] = media
+        return AgentEvent(type="tool_result", content=text, metadata=metadata)
 
     async def _block_dangerous_hook(self, input_data, tool_use_id: str | None, context) -> dict:
         """PreToolUse hook to block dangerous commands.
@@ -3164,7 +3222,11 @@ class ClaudeSDKBackend(BaseAgentBackend):
                 self._HookMatcher(matcher=None, hooks=[gate]),
                 # The CLI reads plain names split on "|" as an exact-name list.
                 self._HookMatcher(matcher="Bash|PowerShell", hooks=[self._block_dangerous_hook]),
-            ]
+            ],
+            # Only the media-producing tools, so no other result pays the round trip.
+            "PostToolUse": [
+                self._HookMatcher(matcher="|".join(MEDIA_TOOL_IDS), hooks=[self._media_hook]),
+            ],
         }
         options_kwargs = {
             "system_prompt": system_prompt_arg,
@@ -4363,16 +4425,14 @@ class ClaudeSDKBackend(BaseAgentBackend):
                                 if self._ToolResultBlock and isinstance(
                                     block, self._ToolResultBlock
                                 ):
-                                    _t_result = _mcp_result_text(getattr(block, "content", None))
-                                    _t_name = _server_tool_names.get(
-                                        getattr(block, "tool_use_id", ""), "bash"
+                                    _use_id = getattr(block, "tool_use_id", "") or ""
+                                    _t_event = self._tool_result_event(
+                                        getattr(block, "content", None),
+                                        _use_id,
+                                        _server_tool_names.get(_use_id, "bash"),
                                     )
-                                    if _t_result:
-                                        yield AgentEvent(
-                                            type="tool_result",
-                                            content=_t_result,
-                                            metadata={"name": _t_name},
-                                        )
+                                    if _t_event is not None:
+                                        yield _t_event
                                     continue
                                 # MCP-server tool results (SDK >= 0.1.5x surface
                                 # these as ServerToolResultBlock, which is NOT a
@@ -4386,17 +4446,14 @@ class ClaudeSDKBackend(BaseAgentBackend):
                                 if self._ServerToolResultBlock and isinstance(
                                     block, self._ServerToolResultBlock
                                 ):
-                                    _mcp_text = _mcp_result_text(getattr(block, "content", None))
-                                    _tool_name = _server_tool_names.get(
-                                        getattr(block, "tool_use_id", ""),
-                                        "mcp_server",
+                                    _use_id = getattr(block, "tool_use_id", "") or ""
+                                    _t_event = self._tool_result_event(
+                                        getattr(block, "content", None),
+                                        _use_id,
+                                        _server_tool_names.get(_use_id, "mcp_server"),
                                     )
-                                    if _mcp_text:
-                                        yield AgentEvent(
-                                            type="tool_result",
-                                            content=_mcp_text,
-                                            metadata={"name": _tool_name},
-                                        )
+                                    if _t_event is not None:
+                                        yield _t_event
                         logger.debug("UserMessage processed")
                         continue
 
@@ -4472,17 +4529,14 @@ class ClaudeSDKBackend(BaseAgentBackend):
                                     and isinstance(_srv_block, self._ServerToolResultBlock)
                                 ):
                                     continue
-                                _mcp_text = _mcp_result_text(getattr(_srv_block, "content", None))
-                                _tool_name = _server_tool_names.get(
-                                    getattr(_srv_block, "tool_use_id", ""),
-                                    "mcp_server",
+                                _use_id = getattr(_srv_block, "tool_use_id", "") or ""
+                                _t_event = self._tool_result_event(
+                                    getattr(_srv_block, "content", None),
+                                    _use_id,
+                                    _server_tool_names.get(_use_id, "mcp_server"),
                                 )
-                                if _mcp_text:
-                                    yield AgentEvent(
-                                        type="tool_result",
-                                        content=_mcp_text,
-                                        metadata={"name": _tool_name},
-                                    )
+                                if _t_event is not None:
+                                    yield _t_event
 
                         _streamed_via_events = False
                         continue

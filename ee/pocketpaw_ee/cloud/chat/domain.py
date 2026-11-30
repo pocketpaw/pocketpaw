@@ -119,6 +119,7 @@ class MessageStep:
     input: Any = None
     output: str = ""
     output_truncated: bool = False
+    media: Any = ()  # image dicts the result showed the user (models.message)
     status: str = "running"  # running | complete | error | missing_result
     started_at: datetime | None = None
     ended_at: datetime | None = None

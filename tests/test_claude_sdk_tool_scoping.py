@@ -500,6 +500,19 @@ async def test_the_dangerous_command_hook_is_still_registered() -> None:
     assert matchers == ["Bash|PowerShell"]
 
 
+async def test_the_media_hook_matches_only_the_media_tools() -> None:
+    """The PostToolUse hook that strips ``__paw_media`` runs on the media tools
+    alone, so no other tool's output pays the round trip."""
+    from pocketpaw.agents.tool_media import MEDIA_TOOL_IDS
+
+    backend = _backend()
+    options = await _build(backend)
+
+    (matcher,) = options.hooks["PostToolUse"]
+    assert matcher.matcher.split("|") == list(MEDIA_TOOL_IDS)
+    assert matcher.hooks == [backend._media_hook]
+
+
 # ── Windows: the shell can be PowerShell ─────────────────────────────────────
 
 

@@ -298,3 +298,20 @@ async def test_screenshot_refuses_a_capture_url_off_the_blob_host(monkeypatch):
 async def test_screenshot_needs_a_slug():
     out = await inspo_mcp._screenshot_handler({})
     assert out.get("is_error") is True
+
+
+async def test_screenshot_names_the_capture_for_the_user(monkeypatch):
+    """The user sees the same picture: its blob URL rides a ``__paw_media`` block."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return _mcp_result({"slug": "x", "fullPage": _CAPTURE, "image": "h"})
+        return httpx.Response(200, content=_png(), headers={"content-type": "image/png"})
+
+    _mock_upstream(monkeypatch, handler)
+    out = await inspo_mcp._screenshot_handler({"slug": "x"})
+
+    tag = json.loads(out["content"][-1]["text"])
+    assert tag == {
+        "__paw_media": [{"url": _CAPTURE, "kind": "reference", "source": "inspo", "title": "x"}]
+    }

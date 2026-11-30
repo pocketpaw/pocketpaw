@@ -16,7 +16,10 @@ source has one, else by tool name). Storing them verbatim would show phantom cal
 one-word thinking rows. Everything stored is bounded (per-field caps, plus a
 per-recorder step and byte budget: the chat defaults below, larger for a develop
 feed) and passed through the same scrub/redact the audit log uses, string values
-of tool inputs included, because tool I/O is where secrets leak.
+of tool inputs included, because tool I/O is where secrets leak. A result's
+``media`` (image URLs the user sees, ``pocketpaw.agents.tool_media``) is stored
+on its step beside the output, allow-listed and never cut by the output cap; a
+step without media has no ``media`` key.
 
 ``steps_wire_fields`` is the one step -> wire conversion, shared by every UI
 history mapper and the belt feed route. ``agent_event_frame`` is the one
@@ -33,6 +36,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
+from pocketpaw.agents.tool_media import sanitize_media
 from pocketpaw.security.redact import redact_output
 from pocketpaw.security.scrub import scrub_params
 from pocketpaw_ee.cloud._core.time import iso_utc
@@ -270,6 +274,9 @@ class StepRecorder:
                 return
         step["output"] = output
         step["output_truncated"] = truncated
+        media = sanitize_media(data.get("media"))
+        if media:
+            step["media"] = media
         step["status"] = "complete"
         step["ended_at"] = at
 
@@ -375,6 +382,9 @@ def agent_event_frame(
         frame = {"tool": name, "output": output}
         if meta.get("call_id"):
             frame["call_id"] = meta["call_id"]
+        media = sanitize_media(meta.get("media"))
+        if media:
+            frame["media"] = media
         return "tool_result", frame
     return None
 
@@ -408,6 +418,12 @@ def scrub_frame(event_name: str, event_data: dict[str, Any]) -> dict[str, Any]:
         data["input"] = None if data.get("input_pending") is True else _cap_input(data.get("input"))
     elif event_name == "tool_result":
         data["output"], data["output_truncated"] = _cap_output(data.get("output"))
+        if "media" in data:
+            media = sanitize_media(data["media"])
+            if media:
+                data["media"] = media
+            else:
+                del data["media"]
     return data
 
 
@@ -432,7 +448,7 @@ def _step_to_wire(step: Any) -> dict[str, Any]:
             return step.get(name, default)
         return getattr(step, name, default)
 
-    return {
+    wire = {
         "id": get("id", ""),
         "kind": get("kind", "tool"),
         "tool": get("tool", ""),
@@ -445,6 +461,10 @@ def _step_to_wire(step: Any) -> dict[str, Any]:
         "startedAt": iso_utc(get("started_at")),
         "endedAt": iso_utc(get("ended_at")),
     }
+    media = get("media")
+    if media:
+        wire["media"] = [dict(m) for m in media]
+    return wire
 
 
 __all__ = [

@@ -1,58 +1,31 @@
 # inspo.py — in-process MCP server exposing design research over real shipped
 # websites to the cloud chat backend.
 #
-# Changed: 2026-09-27 (feat/sites-visual-research). NEW
-# ``view_reference_screenshot``: an exemplar's captured screenshot (hero, full
-# page, or phone width) comes back as IMAGE blocks, tiled so a long page stays
-# legible. The descriptions of the two text tools no longer tell the agent to
-# research only after it has picked a direction, or to read values "not to
-# copy": research now comes first and a locked reference may set the look.
+# Wraps inspomcp.dev: an archive of ~2,300 captured pages across ~830 real
+# shipped sites, each with a DESIGN.md extracted from the live DOM (role-tagged
+# palette, type ramp, spacing scale, macrostructure). MIT, free, unauthenticated,
+# read-only. A prohibition list bounds how bad a generated site gets; a real
+# reference says what good looks like, so the /sites preamble sends the agent
+# here BEFORE it picks a direction.
 #
-# Changed: 2026-09-24 (feat/inspo-backend-parity). The upstream call (endpoint,
-# JSON-RPC POST, result unwrapping, the ``_UPSTREAM`` map) moved to the OSS core
-# ``pocketpaw.tools.builtin.inspo`` so the non-SDK backends can reach Inspo
-# through BaseTools. This server now wraps those helpers — one code path, two
-# surfaces, the split refero.py already uses. The MCP envelopes, tool ids and
-# error messages are unchanged.
+# Tools: ``research_page_design`` (brief -> macrostructure pick + exemplar slugs),
+# ``get_reference_design_system`` (slug -> measured tokens) and
+# ``view_reference_screenshot`` (slug -> the captured page as IMAGE blocks, tiled
+# so a long page stays legible). The screenshot result also appends a
+# ``__paw_media`` block (``pocketpaw.agents.tool_media``) with the image's blob URL
+# so the chat shows the user the same picture; the backend strips that block
+# before the model reads the result.
 #
-# Created: 2026-09-16 (feat/sites-bundled-design-research). The /sites create
-# preamble embeds a design system and a craft system: between them they cover
-# HOW to build a page and WHAT NOT to do. Neither is a source of evidence, so
-# "commit to a direction" resolved against model defaults, which is where the
-# sameness in generated sites came from. A prohibition bounds how bad the output
-# gets; it never says what good looks like.
+# BUNDLED, not an external server: as an external server it needed two
+# independent switches (install, grant), both default off, so a deploy silently
+# researched nothing. In-process it is simply present, like stock and palette.
 #
-# This wraps inspomcp.dev — an archive of ~2,300 captured pages across ~830 real
-# shipped sites, each carrying a DESIGN.md extracted from the live DOM
-# (role-tagged palette, type ramp, spacing scale, macrostructure). MIT, free,
-# unauthenticated, every endpoint read-only.
-#
-# WHY BUNDLED RATHER THAN AN EXTERNAL SERVER. It was first wired as an external
-# MCP server behind ``POCKETPAW_SITES_MCP_SERVERS`` (#2204). That took two
-# switches — install the server, then grant it — and both default off, so
-# deploying the code changed nothing and the first deploy researched nothing
-# with no error anywhere. Worse, the two switches were independent: granting
-# without installing put the instruction in the preamble with no tools behind
-# it. As a bundled in-process server it is simply present, like stock, palette
-# and icons, and the preamble can name its tools unconditionally because they
-# are unconditionally there.
-#
-# Clones the ``stock_images.py`` shape exactly — a single
-# ``create_sdk_mcp_server`` with an SDK import-guard, ``SERVER_NAME`` /
-# ``*_TOOL_ID`` allowlist constants, and the ``_error_response`` /
-# ``_success_response`` helpers. Like stock this is a PURE READ: no workspace or
-# user identity, nothing persisted, no session bound.
-#
-# TRANSPORT: plain JSON-RPC over one HTTP POST, not an MCP client session.
-# Verified 2026-09-16 that the server answers ``tools/call`` with no
-# ``initialize`` and no session id, which means no handshake, no session
-# lifecycle, and none of the anyio cancel-scope trouble a nested client session
-# brings inside an already-running event loop. One request per call, one
-# timeout, nothing to leak.
-#
-# EE→OSS boundary: imports the helpers from ``pocketpaw.tools.builtin.inspo``
-# (allowed — EE depends on OSS core, as refero.py does); the surface
-# service loads INSPO_TOOL_IDS as a plain frozenset[str] inside a try/except.
+# Shape: clones ``stock_images.py`` (SDK import-guard, ``SERVER_NAME`` /
+# ``*_TOOL_ID`` constants, ``_error_response`` / ``_success_response``). A PURE
+# READ: no identity, nothing persisted, no session. The upstream call is one
+# JSON-RPC POST with no MCP handshake (no session lifecycle to leak), and lives in
+# the OSS core ``pocketpaw.tools.builtin.inspo`` so the non-SDK backends share the
+# code path; the surface service loads INSPO_TOOL_IDS as a plain frozenset[str].
 """Agent-side MCP surface for design research over real shipped websites."""
 
 from __future__ import annotations
@@ -61,6 +34,7 @@ import json
 import logging
 from typing import Any
 
+from pocketpaw.agents.tool_media import with_media
 from pocketpaw.tools.builtin import inspo as _inspo
 
 logger = logging.getLogger(__name__)
@@ -168,7 +142,12 @@ async def _screenshot_handler(args: dict) -> dict:
         "composition (what carries the fold, where the product visual sits, how much "
         "colour is spent and where), not the copy."
     )
-    return {"content": [*reference_images.image_blocks(tiles), {"type": "text", "text": note}]}
+    # The same picture for the user, by its (allow-listed) blob URL.
+    media = [{"url": url, "kind": "reference", "source": "inspo", "title": slug.strip()}]
+    return with_media(
+        {"content": [*reference_images.image_blocks(tiles), {"type": "text", "text": note}]},
+        media,
+    )
 
 
 def build_inspo_server() -> tuple[str, Any] | None:
