@@ -32,6 +32,10 @@ Invariants a reader must not break:
 - Reads stay bounded and index-shaped: thread and reply lists page on the
   ``(thread_id|reply_to, createdAt)`` indexes with a limit, search escapes the
   user's text (``re.escape``) and caps the result count.
+- ``forward_message`` copies a room message into 1..10 rooms through
+  ``send_message`` (caller as sender, no mentions / reply_to / thread) after
+  checking every room first, so a refused forward writes nothing. A
+  ``reply_to`` parent in another room needs membership of that room.
 - Member-gated reads check ``MEMBER_ONLY_GROUP_TYPES`` (private, dm, meeting).
   A ``meeting`` room is hidden: a user mention in one only notifies members.
   (2026-10-01, feat/meetings-instant)
@@ -78,6 +82,7 @@ from pocketpaw_ee.cloud.chat.group_service import (
 from pocketpaw_ee.cloud.chat.runs.steps import steps_wire_fields
 from pocketpaw_ee.cloud.chat.schemas import (
     EditMessageRequest,
+    ForwardMessageRequest,
     SendMessageRequest,
 )
 from pocketpaw_ee.cloud.models.message import Attachment as _AttachmentDoc
@@ -145,6 +150,8 @@ def _message_doc_to_domain(doc: _MessageDoc) -> _MessageDomain:
             _MessageStepDomain(**s.model_dump()) for s in (getattr(doc, "steps", None) or [])
         ),
         steps_omitted=getattr(doc, "steps_omitted", 0) or 0,
+        forwarded_from=getattr(doc, "forwarded_from", None),
+        forwarded_from_name=getattr(doc, "forwarded_from_name", None),
     )
 
 
@@ -304,6 +311,8 @@ async def _create_group_message_doc(
     is_thread_parent: bool = False,
     steps: list[dict] | None = None,
     steps_omitted: int = 0,
+    forwarded_from: str | None = None,
+    forwarded_from_name: str | None = None,
 ) -> _MessageDomain:
     """Insert a new group-context message."""
     mention_docs = [_MentionDoc(**m) for m in mentions or []]
@@ -323,6 +332,8 @@ async def _create_group_message_doc(
         is_thread_parent=is_thread_parent,
         steps=steps or [],
         steps_omitted=steps_omitted,
+        forwarded_from=forwarded_from,
+        forwarded_from_name=forwarded_from_name,
     )
     await doc.insert()
     return _message_doc_to_domain(doc)
@@ -457,12 +468,23 @@ async def _get_group_message_domain_or_404(message_id: str) -> _MessageDomain:
 # ---------------------------------------------------------------------------
 
 
-async def send_message(group_id: str, user_id: str, body: SendMessageRequest) -> dict:
+async def send_message(
+    group_id: str,
+    user_id: str,
+    body: SendMessageRequest,
+    *,
+    forwarded_from: str | None = None,
+    forwarded_from_name: str | None = None,
+) -> dict:
     """Send a message to a group.
 
     Verifies membership, checks group is not archived, creates the
     Message document, emits a ``message.sent`` event, and updates the
     group's last_message_at / message_count.
+
+    A ``reply_to`` parent in another room requires membership of that room.
+    ``forwarded_from`` / ``forwarded_from_name`` are set only by
+    ``forward_message``, never from a client body.
     """
     from pocketpaw_ee.cloud.chat.dto import message_to_wire_dict
 
@@ -476,6 +498,12 @@ async def send_message(group_id: str, user_id: str, body: SendMessageRequest) ->
             "group.attachments_disabled",
             "Your role does not allow sending file attachments",
         )
+
+    parent_domain = await _message_get_domain(body.reply_to) if body.reply_to else None
+    if parent_domain is not None and parent_domain.context_type != "group":
+        parent_domain = None
+    if parent_domain is not None and parent_domain.group and parent_domain.group != group_id:
+        _require_group_member(await _get_group_or_404(parent_domain.group), user_id)
 
     if group.archived:
         # Unarchive the group so the user can resume the conversation
@@ -492,14 +520,12 @@ async def send_message(group_id: str, user_id: str, body: SendMessageRequest) ->
         attachments=body.attachments,
         reply_to=body.reply_to,
         thread_id=body.thread_id,
+        forwarded_from=forwarded_from,
+        forwarded_from_name=forwarded_from_name,
     )
 
     bumped_at = domain_msg.created_at or datetime.now(UTC)
     await group_service.bump_message_stats(group_id, last_message_at=bumped_at)
-
-    parent_domain = await _message_get_domain(body.reply_to) if body.reply_to else None
-    if parent_domain is not None and parent_domain.context_type != "group":
-        parent_domain = None
 
     response = message_to_wire_dict(domain_msg, parent=parent_domain)
 
@@ -750,6 +776,63 @@ async def toggle_reaction(message_id: str, user_id: str, emoji: str) -> dict:
         )
 
     return message_to_wire_dict(domain_msg)
+
+
+async def _author_name(msg: _MessageDoc) -> str | None:
+    """Display name of a message's original author, for a forward label."""
+    if msg.forwarded_from:
+        return msg.forwarded_from_name
+    if msg.sender_name:
+        return msg.sender_name
+    if msg.sender and PydanticObjectId.is_valid(msg.sender):
+        user = await _UserDoc.get(PydanticObjectId(msg.sender))
+        if user:
+            return user.full_name or user.email
+    if msg.agent and PydanticObjectId.is_valid(msg.agent):
+        from pocketpaw_ee.cloud.models.agent import Agent as _AgentDoc
+
+        agent = await _AgentDoc.get(PydanticObjectId(msg.agent))
+        if agent:
+            return agent.name
+    return None
+
+
+async def forward_message(message_id: str, user_id: str, body: ForwardMessageRequest) -> dict:
+    """Copy a room message into each target room as a new message from the caller.
+
+    Every check (source membership, posting rights and media rights in every
+    target) runs before the first write. Each copy goes through
+    ``send_message``, so fanout, unreads and notifications match a normal send.
+    """
+    body = ForwardMessageRequest.model_validate(body)
+    source = await _get_group_message_or_404(message_id)
+    _require_group_member(await _get_group_or_404(cast(str, source.group)), user_id)
+
+    for target_id in body.group_ids:
+        target = await _get_group_or_404(target_id)
+        _require_can_post(target, user_id)
+        if source.attachments and group_service._role_for(target, user_id) == "post_no_media":
+            raise Forbidden(
+                "group.attachments_disabled",
+                "Your role does not allow sending file attachments",
+            )
+
+    name = await _author_name(source)
+    copy = SendMessageRequest(
+        content=source.content,
+        attachments=[a.model_dump() for a in source.attachments],
+    )
+    messages = [
+        await send_message(
+            target_id,
+            user_id,
+            copy,
+            forwarded_from=message_id,
+            forwarded_from_name=name,
+        )
+        for target_id in body.group_ids
+    ]
+    return {"messages": messages}
 
 
 async def _resolve_session_for_message(session_key: str):

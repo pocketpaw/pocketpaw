@@ -12,6 +12,11 @@ Agent replies carry extras beyond their text:
   (``MessageAskUser``), so the option chips survive a reload. The user's next
   message in the scope marks it answered.
 
+A forwarded room message carries ``forwarded_from`` (the immediate source
+message id) and ``forwarded_from_name`` (the original author's display name,
+snapshotted at forward time so the label survives the source being deleted; a
+forward of a forward keeps the first author's name).
+
 All are additive with empty defaults, so legacy rows load without a migration.
 """
 
@@ -137,6 +142,8 @@ class Message(TimestampedDocument):
     is_thread_parent: bool = False
     attachments: list[Attachment] = Field(default_factory=list)
     reactions: list[Reaction] = Field(default_factory=list)
+    forwarded_from: str | None = None
+    forwarded_from_name: str | None = None
     edited: bool = False
     edited_at: datetime | None = None
     deleted: bool = False

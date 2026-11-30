@@ -21,6 +21,9 @@ online workspace peers. The receive loop stamps liveness on every inbound
 frame (``manager.touch``) and marks ping-speaking clients capable, which is
 what holds them to ws.py's staleness deadline.
 
+``POST /chat/messages/{id}/forward`` copies a message into 1..10 rooms via
+``message_service.forward_message``.
+
 ``GET /chat/messages/search`` is a workspace-wide search delegating to
 ``message_service.search_workspace_messages`` and its per-group scope filter.
 """
@@ -51,6 +54,7 @@ from pocketpaw_ee.cloud.chat.schemas import (
     CreateGroupRequest,
     CreateThreadRequest,
     EditMessageRequest,
+    ForwardMessageRequest,
     ReactRequest,
     SendMessageRequest,
     UpdateGroupAgentRequest,
@@ -295,6 +299,15 @@ async def react_to_message(
     user_id: str = Depends(current_user_id),
 ):
     return await message_service.toggle_reaction(message_id, user_id, body.emoji)
+
+
+@_licensed.post("/messages/{message_id}/forward")
+async def forward_message(
+    message_id: str,
+    body: ForwardMessageRequest,
+    user_id: str = Depends(current_user_id),
+):
+    return await message_service.forward_message(message_id, user_id, body)
 
 
 @_licensed.get("/messages/{message_id}/thread")

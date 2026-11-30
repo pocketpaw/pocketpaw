@@ -25,6 +25,9 @@ the shared ``steps_wire_fields``, only when non-empty.
 A reply quote's ``replyPreview`` carries the parent's first media attachment
 (``preview_attachment``), so a reply to a photo, video or file has something to
 show when the parent has no text.
+
+``forwardedFrom`` is always present: ``{"id", "senderName"}`` on a forwarded
+message, ``null`` otherwise.
 """
 
 from __future__ import annotations
@@ -90,6 +93,11 @@ def message_to_wire_dict(m: Message, *, parent: Message | None = None) -> dict[s
         "editedAt": iso_utc(m.edited_at),
         "deleted": m.deleted,
         "createdAt": iso_utc(m.created_at),
+        "forwardedFrom": (
+            {"id": m.forwarded_from, "senderName": m.forwarded_from_name}
+            if m.forwarded_from
+            else None
+        ),
     }
     if m.run_status:
         wire["runStatus"] = m.run_status

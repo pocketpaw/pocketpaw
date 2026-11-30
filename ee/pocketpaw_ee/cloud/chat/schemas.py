@@ -15,6 +15,9 @@ There is no app-level ceiling on message content any more. The effective
 ceiling is MongoDB's 16MB BSON document limit, which surfaces as a 500 at
 insert rather than a 422 at the edge, and no proxy body cap was found in the
 deploy config.
+
+``ForwardMessageRequest.group_ids`` takes 1..10 target rooms; duplicates are
+dropped (first occurrence kept) before the length check.
 """
 
 from __future__ import annotations
@@ -22,7 +25,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 # ---------------------------------------------------------------------------
 # REST — Requests
@@ -85,6 +88,15 @@ class SendMessageRequest(BaseModel):
 
 class EditMessageRequest(BaseModel):
     content: str = Field(min_length=1)
+
+
+class ForwardMessageRequest(BaseModel):
+    group_ids: list[str] = Field(min_length=1, max_length=10)
+
+    @field_validator("group_ids", mode="before")
+    @classmethod
+    def _dedupe(cls, v: object) -> object:
+        return list(dict.fromkeys(v)) if isinstance(v, list) else v
 
 
 class ReactRequest(BaseModel):

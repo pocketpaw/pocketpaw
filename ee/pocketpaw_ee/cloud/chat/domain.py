@@ -21,6 +21,9 @@ thinking blocks and tool calls an agent reply streamed, in order.
 Updated: 2026-10-01 (feat/meetings-instant, MC-1) — ``GroupType`` gains
 ``"meeting"``; ``MEMBER_ONLY_GROUP_TYPES`` is the one list of member-gated types
 the chat reads check, and ``MEETING_GROUP_TYPE`` names the hidden meeting room.
+
+``Message.forwarded_from`` / ``forwarded_from_name`` mirror the persistence
+fields of a forwarded room message (source id, original author's name).
 """
 
 from __future__ import annotations
@@ -160,6 +163,8 @@ class Message:
     # The agent's thinking blocks and tool calls, in order (display only).
     steps: tuple[MessageStep, ...] = field(default_factory=tuple)
     steps_omitted: int = 0
+    forwarded_from: str | None = None
+    forwarded_from_name: str | None = None
 
 
 __all__ = [
