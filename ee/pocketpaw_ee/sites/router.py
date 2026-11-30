@@ -6,7 +6,8 @@
 # (upload, list, delete, Studio generate and copy-from-Studio via
 # ``sites.media_generation``),
 # the html-to-project upgrade and its undo
-# (``sites.site_upgrade``), custom domains, slugs and renames, owner settings
+# (``sites.site_upgrade``), the create rail's Refero style picker
+# (``sites.style_picker``), custom domains, slugs and renames, owner settings
 # (metadata, branding, AI visibility, client record and invoices), site-plan
 # requests, analytics and entitlements, transfers, export, delete, origin claims
 # and the foreign-origin concierge.
@@ -39,7 +40,13 @@ from pocketpaw_ee.cloud._core.context import RequestContext, request_context
 from pocketpaw_ee.cloud._core.deps import require_action_any_workspace, require_plan_feature
 from pocketpaw_ee.cloud._core.rate_limit import rate_limit_slug_check
 from pocketpaw_ee.cloud.auth.service import resolve_display_names
-from pocketpaw_ee.sites import import_service, ownership, prompt_enhance, site_upgrade
+from pocketpaw_ee.sites import (
+    import_service,
+    ownership,
+    prompt_enhance,
+    site_upgrade,
+    style_picker,
+)
 from pocketpaw_ee.sites import service as sites_service
 from pocketpaw_ee.sites.dashboard_router import router as site_dashboard_router
 from pocketpaw_ee.sites.data_router import router as site_data_router
@@ -98,6 +105,8 @@ from pocketpaw_ee.sites.dto import (
     SitePreviewResponse,
     SiteResponse,
     SiteStatusResponse,
+    SiteStyleOut,
+    SiteStylesResponse,
     SiteTokensRewriteResponse,
     SiteTransferListResponse,
     SiteTransferOfferRequest,
@@ -595,6 +604,38 @@ async def slug_available(
     pending address read as available; a site outside the workspace is a 404."""
     return await sites_service.check_slug_availability(
         workspace_id=ctx.workspace_id, raw=slug, site_id=site_id
+    )
+
+
+@router.get("/sites/styles", response_model=SiteStylesResponse)
+async def search_site_styles(
+    q: str = Query(..., max_length=500),
+    limit: int = Query(6, ge=1, le=12),
+    offset: int = Query(0, ge=0, le=style_picker.MAX_TOTAL),
+    _: object = Depends(require_action_any_workspace("fabric.read")),
+) -> SiteStylesResponse:
+    """The create rail's style picker: Refero styles matching the user's
+    description. ``q`` is trimmed and must then be 2..500 characters. Always a 200
+    for an upstream problem: no token is ``configured=false``, a Refero error or
+    no match is an empty ``styles``, so the client sends the create as before."""
+    query = " ".join(q.split())
+    if len(query) < 2:
+        from pocketpaw_ee.cloud._core.errors import ValidationError
+
+        raise ValidationError("sites.styles_query_too_short", "q must be at least 2 characters")
+    result = await style_picker.search_styles(query, limit=limit, offset=offset)
+    return SiteStylesResponse(
+        configured=result.configured,
+        styles=[
+            SiteStyleOut(
+                id=s.id,
+                title=s.title,
+                description=s.description,
+                preview_url=s.preview_url,
+                url=s.url,
+            )
+            for s in result.styles
+        ],
     )
 
 

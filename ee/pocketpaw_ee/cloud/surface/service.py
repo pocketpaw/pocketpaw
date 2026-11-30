@@ -295,6 +295,7 @@ def _meta_from_request(req: SurfaceMetaRequest) -> SurfaceMeta:
         engine=req.engine,
         mode=req.mode,
         brief_id=req.brief_id,
+        style_ids=tuple(req.style_ids),
         repo=req.repo,
         base_branch=req.base_branch,
         current_dir=req.current_dir,
