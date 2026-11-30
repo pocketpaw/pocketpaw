@@ -45,10 +45,12 @@
 # the reply Message (``style_proposal``), exactly like ``ask.py``'s ``ask_user``.
 # ``PROPOSE_STYLES_SCHEMA`` is the one input contract: the SDK validates calls
 # against it and the payload checks it first, so a grid never shows for a call
-# the SDK refused. An accepted call marks the run (``mark_styles_proposed``) and
-# the sites create tools refuse for the rest of it. Without a Refero token it
-# refuses, and only a /sites create can reach it (``resolve_profile`` denies it
-# everywhere else).
+# the SDK refused. Only styles whose preview this run opened with
+# ``view_reference`` (recorded per run, canonical URL) can be proposed; fewer
+# than two opened is an error naming the rest. An accepted call marks the run
+# (``mark_styles_proposed``) and the sites create tools refuse for the rest of
+# it. Without a Refero token it refuses, and only a /sites create can reach it
+# (``resolve_profile`` denies it everywhere else).
 #
 # EE→OSS boundary: imports the helpers from src/pocketpaw (allowed — EE depends
 # on OSS core), and the surface service loads REFERO_TOOL_IDS as a plain
@@ -298,6 +300,7 @@ async def _view_reference_handler(args: dict) -> dict:
             data = await reference_images.fetch_image(preview_url.strip(), IMAGE_HOSTS)
             label = "style preview"
             media = [{"url": preview_url.strip(), "kind": "reference", "source": "refero"}]
+            _record_viewed(preview_url)
         else:
             return _error_response(
                 "view_reference needs a `screen_id` (from search_screens) or a "
@@ -332,24 +335,45 @@ def _clip(value: Any, cap: int) -> str:
     return " ".join(text.split())[:cap].strip()
 
 
-def style_proposal_payload(args: Any) -> dict[str, Any] | None:
-    """The ``{message?, styles, max_pick}`` a ``propose_styles`` call renders, or
-    ``None`` when the call is unusable. The single validation rule: the handler
-    acks exactly this and run_core emits it as the ``style_proposal`` frame.
+def _record_viewed(preview_url: str) -> None:
+    """Mark a style preview as SEEN in this run (its canonical URL), after the
+    image actually loaded. ``propose_styles`` only offers styles seen this way."""
+    from pocketpaw.tools.builtin.reference_images import clean_https_url
+    from pocketpaw.tools.builtin.refero import IMAGE_HOSTS
 
-    The call must first satisfy ``PROPOSE_STYLES_SCHEMA`` (what the SDK checks
-    before the handler), else ``None``. Then each style needs a UUID ``id``, a
-    title left after ``_clip`` and a ``preview_url`` that passes
-    ``clean_https_url`` against Refero's ``IMAGE_HOSTS``. Items that fail are
-    dropped, repeated ids collapse, and fewer than 2 left is ``None``.
-    """
+    canonical = clean_https_url(preview_url.strip(), IMAGE_HOSTS)
+    if canonical is None:
+        return
+    try:
+        from pocketpaw_ee.cloud.chat.agent_service import record_viewed_preview
+
+        record_viewed_preview(canonical)
+    except Exception:  # noqa: BLE001 - a view must never fail on bookkeeping
+        logger.debug("refero: could not record a viewed preview", exc_info=True)
+
+
+def _viewed_previews() -> frozenset[str]:
+    try:
+        from pocketpaw_ee.cloud.chat.agent_service import viewed_previews
+
+        return viewed_previews()
+    except Exception:  # noqa: BLE001 - no run context reads as "nothing viewed"
+        return frozenset()
+
+
+def _proposal(args: Any) -> tuple[dict[str, Any] | None, list[str]]:
+    """``(payload or None, titles of usable styles whose preview this run never
+    opened)``. The body of ``style_proposal_payload``; the handler also uses the
+    second half to tell the agent which styles to open."""
     if _schema_errors(args, PROPOSE_STYLES_SCHEMA):
-        return None
+        return None, []
     from pocketpaw.tools.builtin.reference_images import clean_https_url
     from pocketpaw.tools.builtin.refero import IMAGE_HOSTS
     from pocketpaw_ee.cloud.surface.dto import normalize_style_id
 
+    viewed = _viewed_previews()
     styles: list[dict[str, str]] = []
+    unviewed: list[str] = []
     seen: set[str] = set()
     for item in args["styles"]:
         if not isinstance(item, dict):
@@ -360,6 +384,9 @@ def style_proposal_payload(args: Any) -> dict[str, Any] | None:
         if style_id is None or style_id in seen or not title or preview_url is None:
             continue
         seen.add(style_id)
+        if preview_url not in viewed:
+            unviewed.append(title)
+            continue
         styles.append(
             {
                 "id": style_id,
@@ -371,19 +398,36 @@ def style_proposal_payload(args: Any) -> dict[str, Any] | None:
         if len(styles) == _MAX_PROPOSED:
             break
     if len(styles) < _MIN_PROPOSED:
-        return None
+        return None, unviewed
     payload: dict[str, Any] = {"styles": styles, "max_pick": MAX_PICK}
     message = _clip(args.get("message"), _MAX_MESSAGE)
     if message:
         payload = {"message": message, **payload}
-    return payload
+    return payload, unviewed
+
+
+def style_proposal_payload(args: Any) -> dict[str, Any] | None:
+    """The ``{message?, styles, max_pick}`` a ``propose_styles`` call renders, or
+    ``None`` when the call is unusable. The single validation rule: the handler
+    acks exactly this and run_core emits it as the ``style_proposal`` frame.
+
+    The call must first satisfy ``PROPOSE_STYLES_SCHEMA`` (what the SDK checks
+    before the handler), else ``None``. Then each style needs a UUID ``id``, a
+    title left after ``_clip`` and a ``preview_url`` that passes
+    ``clean_https_url`` against Refero's ``IMAGE_HOSTS`` and that this run
+    opened with ``view_reference`` (the run's ``viewed_previews``). Items that
+    fail are dropped, repeated ids collapse, and fewer than 2 left is ``None``.
+    """
+    return _proposal(args)[0]
 
 
 async def _propose_styles_handler(args: dict) -> dict:
     """Ack a style proposal. The grid itself is rendered by run_core from the tool
     CALL (``style_proposal`` frame); this only validates and tells the agent to
-    stop. Refuses without a Refero token, and when fewer than two styles are
-    usable, with an error that says to build without proposing."""
+    stop. Refuses without a Refero token; when fewer than two usable styles
+    were opened with ``view_reference`` this run, with an error naming the
+    unopened ones; otherwise, when fewer than two are usable at all, with an error
+    that says to build without proposing."""
     from pocketpaw.tools.builtin.refero import is_configured
 
     if not is_configured():
@@ -391,7 +435,13 @@ async def _propose_styles_handler(args: dict) -> dict:
             "Refero is not configured on this deploy, so there is nothing to propose. "
             "Do not propose styles: choose the direction yourself and build."
         )
-    payload = style_proposal_payload(args)
+    payload, unviewed = _proposal(args)
+    if payload is None and unviewed:
+        return _error_response(
+            "You have not looked at these styles in this turn: "
+            + ", ".join(unviewed)
+            + ". Open each with view_reference first, then propose again."
+        )
     if payload is None:
         return _error_response(
             f"propose_styles needs {_MIN_PROPOSED}-{_MAX_PROPOSED} styles, each with a "

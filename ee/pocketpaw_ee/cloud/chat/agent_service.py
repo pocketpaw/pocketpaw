@@ -291,10 +291,12 @@ def current_craft(app: str) -> dict[str, Any] | None:
 
 
 # Per-run flags for the turn now running, a plain mutable dict shared by every
-# reader in the run. Today it carries one flag: ``styles_proposed``, set when the
-# agent shows the /sites style grid (``propose_styles``; run_core sets it from the
-# frame too). The sites create tools read it and refuse for the rest of the run,
-# so "end your turn and wait for the pick" holds server-side, not just in prose.
+# reader in the run, created fresh by each run so nothing carries over between
+# runs or warm clients. ``styles_proposed`` is set when the agent shows the
+# /sites style grid (``propose_styles``; run_core sets it from the frame too); the
+# sites create tools then refuse for the rest of the run, so "end your turn and
+# wait for the pick" holds server-side. ``viewed_previews`` is the set of Refero
+# preview URLs ``view_reference`` opened; ``propose_styles`` offers only those.
 _active_run_flags: ContextVar[dict[str, Any] | None] = ContextVar("agent_run_flags", default=None)
 
 
@@ -325,6 +327,21 @@ def styles_proposed() -> bool:
     """Did this run already show the user a style proposal?"""
     flags = current_run_flags()
     return bool(flags and flags.get("styles_proposed"))
+
+
+def record_viewed_preview(url: str) -> None:
+    """Record that this run opened ``url`` (a canonical Refero preview) as an
+    image. ``propose_styles`` only offers styles whose preview is in this set.
+    No-op off a run."""
+    flags = current_run_flags()
+    if flags is not None:
+        flags.setdefault("viewed_previews", set()).add(url)
+
+
+def viewed_previews() -> frozenset[str]:
+    """The canonical preview URLs this run has opened; empty off a run."""
+    flags = current_run_flags()
+    return frozenset((flags or {}).get("viewed_previews") or ())
 
 
 def current_cloud_chat_run() -> bool:

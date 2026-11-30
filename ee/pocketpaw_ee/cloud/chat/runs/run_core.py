@@ -642,6 +642,12 @@ _PROPOSE_STYLES_TOOL_NAMES = PROPOSE_STYLES_TOOL_NAMES
 _INTERACTIVE_TOOL_NAMES = _ASK_USER_TOOL_NAMES | _PROPOSE_STYLES_TOOL_NAMES
 
 
+def _new_run_flags() -> dict[str, Any]:
+    """A fresh per-run flags dict (``styles_proposed``, ``viewed_previews``). One
+    per run, so a viewed preview or a proposal never carries into another run."""
+    return {}
+
+
 def _refero_configured() -> bool:
     """Is a Refero token set? The same answer ``propose_styles`` gates on."""
     from pocketpaw.tools.builtin.refero import is_configured
@@ -2395,7 +2401,7 @@ async def _drive_agent_loop(
     growth_token = bind_growth_profile(growth_profile_id)
     # This run's flags (``styles_proposed``): bound here AND on the turn binding,
     # the same dict, so the frame below and the warm client's tools agree.
-    run_flags: dict[str, Any] = {}
+    run_flags = _new_run_flags()
     run_flags_token = bind_run_flags(run_flags)
     # This turn's values for the warm client's in-process MCP tools, which read
     # the session's turn slot rather than the context they were connected in.

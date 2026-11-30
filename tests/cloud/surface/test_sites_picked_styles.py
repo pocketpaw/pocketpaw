@@ -98,7 +98,7 @@ async def test_no_picks_research_then_propose_and_end_the_turn(refero_token) -> 
     assert _RESEARCH_HEADING in text
     assert _STYLES in text
     assert _PROPOSE_HEADING in text
-    assert f"call `{_PROPOSE}` with the 3-4 styles you recommend" in text
+    assert f"Call `{_PROPOSE}` with the 3-4 styles you recommend" in text
     assert "Then END YOUR TURN: no template, no site, no pocket and no file" in text
     # The proposal comes after the research, not instead of it.
     assert text.index(_RESEARCH_HEADING) < text.index(_PROPOSE_HEADING)
@@ -106,6 +106,16 @@ async def test_no_picks_research_then_propose_and_end_the_turn(refero_token) -> 
     assert "SKIP THE PROPOSAL" in text
     assert "fewer than 2 usable styles" in text
     assert "don't propose again unless the user asks for different options" in text
+    # Look before recommending: every proposed style is opened first.
+    assert (
+        "Before proposing, open EVERY style you will recommend with "
+        "`mcp__pocketpaw_refero__view_reference` (its `preview_url`) and judge it "
+        "by what you see." in text
+    )
+    assert "Open at most 4-5 candidates, and propose only styles you opened" in text
+    assert "written from what the picture shows: layout, type, colour, mood" in text
+    assert "open them and propose again" in text
+    assert text.index("open EVERY style") < text.index(f"Call `{_PROPOSE}`")
     # The "you decide the look" lines carve the proposal out instead of
     # contradicting it.
     assert text.count(_CARVE_OUT) == 2

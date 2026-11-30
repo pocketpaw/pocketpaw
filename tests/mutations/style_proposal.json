@@ -56,8 +56,8 @@
   {
     "label": "style_proposal: the gate skips the schema the SDK enforces",
     "file": "ee/pocketpaw_ee/agent/mcp_servers/refero.py",
-    "find": "    if _schema_errors(args, PROPOSE_STYLES_SCHEMA):\n        return None\n",
-    "replace": "    if not isinstance(args, dict) or not isinstance(args.get(\"styles\"), list):\n        return None\n",
+    "find": "    if _schema_errors(args, PROPOSE_STYLES_SCHEMA):\n        return None, []\n",
+    "replace": "    if not isinstance(args, dict) or not isinstance(args.get(\"styles\"), list):\n        return None, []\n",
     "tests": [
       "tests/ee/agent/test_refero_propose_styles.py"
     ]
@@ -105,6 +105,33 @@
     "replace": "                    updates[\"style_proposal.unused\"] = [\n",
     "tests": [
       "tests/cloud/runs/test_run_style_proposal_persist.py"
+    ]
+  },
+  {
+    "label": "style_proposal: a style the agent never looked at reaches the grid",
+    "file": "ee/pocketpaw_ee/agent/mcp_servers/refero.py",
+    "find": "        if preview_url not in viewed:\n",
+    "replace": "        if False:\n",
+    "tests": [
+      "tests/ee/agent/test_refero_propose_styles.py"
+    ]
+  },
+  {
+    "label": "style_proposal: view_reference never records what it showed",
+    "file": "ee/pocketpaw_ee/agent/mcp_servers/refero.py",
+    "find": "            _record_viewed(preview_url)\n",
+    "replace": "",
+    "tests": [
+      "tests/ee/agent/test_refero_propose_styles.py"
+    ]
+  },
+  {
+    "label": "style_proposal: the viewed set carries over between runs",
+    "file": "ee/pocketpaw_ee/cloud/chat/runs/run_core.py",
+    "find": "    per run, so a viewed preview or a proposal never carries into another run.\"\"\"\n    return {}\n",
+    "replace": "    per run, so a viewed preview or a proposal never carries into another run.\"\"\"\n    return _SHARED_FLAGS\n\n\n_SHARED_FLAGS: dict[str, Any] = {}\n",
+    "tests": [
+      "tests/ee/agent/test_refero_propose_styles.py"
     ]
   }
 ]

@@ -9,7 +9,9 @@
 # frame per valid call, under the SDK id and pydantic_ai's bridged name, never
 # for the ``input_pending`` placeholder, a rejected call or a deploy without a
 # Refero token, and with no tool chip. The BUILT server (real SDK schema check)
-# and the frame agree on every edge input. Also: Cc/Cf stripping, the per-run
+# and the frame agree on every edge input, including styles whose preview the
+# run never opened with ``view_reference`` (dropped; fewer than 2 opened is an
+# error naming them, and no frame). Also: Cc/Cf stripping, the per-run
 # stop that makes the sites create tools refuse after a proposal, and the deny
 # that keeps the tool off every surface but a /sites create.
 
@@ -47,6 +49,30 @@ def _decode(envelope: dict) -> dict:
 @pytest.fixture
 def configured(monkeypatch):
     monkeypatch.setattr(refero_core, "is_configured", lambda: True)
+
+
+def _preview(n: int) -> str:
+    return f"https://images.refero.design/styles/{n}.webp"
+
+
+#: The previews every test run has "opened" unless it says otherwise: styles 0-9.
+#: ``_style(99)`` and up are never viewed.
+_VIEWED = frozenset(_preview(n) for n in range(10))
+
+
+@pytest.fixture(autouse=True)
+def run_flags(monkeypatch):
+    """One run's flags with styles 0-9 already viewed, bound for direct handler
+    and payload calls AND handed to run_core as the run's fresh dict, so the
+    tool and the frame read the same viewed set."""
+    from pocketpaw_ee.cloud.chat import agent_service
+    from pocketpaw_ee.cloud.chat.runs import run_core
+
+    flags: dict[str, Any] = {"viewed_previews": set(_VIEWED)}
+    monkeypatch.setattr(run_core, "_new_run_flags", lambda: flags)
+    token = agent_service.bind_run_flags(flags)
+    yield flags
+    agent_service.unbind_run_flags(token)
 
 
 # ── validator ────────────────────────────────────────────────────────────────
@@ -307,6 +333,9 @@ _EDGE_CASES = [
     {"styles": [_style(1, preview_url="https://evil.example/x.png"), _style(2)]},
     {"styles": [_style(1, preview_url="https://evil.example/x.png"), _style(2), _style(3)]},
     {"styles": [_style(1, extra_key="kept"), _style(2)]},
+    {"styles": [_style(1), _style(99)]},
+    {"styles": [_style(1), _style(2), _style(99)]},
+    {"styles": [_style(98), _style(99)]},
     {"styles": "not a list"},
     {},
 ]
@@ -385,29 +414,19 @@ def test_a_title_of_only_format_characters_drops_the_style():
 # ── the server-side stop ─────────────────────────────────────────────────────
 
 
-async def test_the_handler_marks_the_run_as_proposed(configured):
+async def test_the_handler_marks_the_run_as_proposed(configured, run_flags):
     from pocketpaw_ee.cloud.chat import agent_service
 
-    flags: dict = {}
-    token = agent_service.bind_run_flags(flags)
-    try:
-        await refero_mcp._propose_styles_handler(_ARGS)
-        assert agent_service.styles_proposed() is True
-    finally:
-        agent_service.unbind_run_flags(token)
-    assert flags == {"styles_proposed": True}
+    await refero_mcp._propose_styles_handler(_ARGS)
+
+    assert agent_service.styles_proposed() is True
+    assert run_flags["styles_proposed"] is True
 
 
-async def test_a_rejected_proposal_does_not_mark_the_run(configured):
-    from pocketpaw_ee.cloud.chat import agent_service
+async def test_a_rejected_proposal_does_not_mark_the_run(configured, run_flags):
+    await refero_mcp._propose_styles_handler({"styles": [_style(1)]})
 
-    flags: dict = {}
-    token = agent_service.bind_run_flags(flags)
-    try:
-        await refero_mcp._propose_styles_handler({"styles": [_style(1)]})
-    finally:
-        agent_service.unbind_run_flags(token)
-    assert flags == {}
+    assert "styles_proposed" not in run_flags
 
 
 @pytest.mark.parametrize(
@@ -507,3 +526,102 @@ def test_propose_styles_is_denied_off_a_sites_create(kind, meta_kwargs, denied):
 
     for name in refero_mcp.PROPOSE_STYLES_TOOL_NAMES:
         assert (name in profile.deny_mcp_tool_ids) is denied, (kind, meta_kwargs, name)
+
+
+# ── propose only what was looked at ──────────────────────────────────────────
+
+
+async def test_view_reference_records_the_canonical_preview(monkeypatch, run_flags):
+    from pocketpaw.tools.builtin import reference_images
+
+    async def _fetch(url, hosts):
+        return b"img"
+
+    monkeypatch.setattr(reference_images, "fetch_image", _fetch)
+    monkeypatch.setattr(reference_images, "to_tiles", lambda data: [data])
+    monkeypatch.setattr(reference_images, "image_blocks", lambda tiles: [])
+    run_flags["viewed_previews"] = set()
+
+    await refero_mcp._view_reference_handler(
+        {"preview_url": "  https://IMAGES.refero.design/styles/7.webp#top  "}
+    )
+
+    assert run_flags["viewed_previews"] == {_preview(7)}
+
+
+async def test_a_preview_that_fails_to_load_is_not_recorded(monkeypatch, run_flags):
+    from pocketpaw.tools.builtin import reference_images
+
+    async def _fail(url, hosts):
+        raise reference_images.ReferenceImageError("nope")
+
+    monkeypatch.setattr(reference_images, "fetch_image", _fail)
+    run_flags["viewed_previews"] = set()
+
+    out = await refero_mcp._view_reference_handler({"preview_url": _preview(7)})
+
+    assert out["is_error"] is True
+    assert run_flags["viewed_previews"] == set()
+
+
+def test_unviewed_styles_are_dropped():
+    payload = refero_mcp.style_proposal_payload({"styles": [_style(1), _style(99), _style(2)]})
+
+    assert payload is not None
+    assert [s["id"] for s in payload["styles"]] == [_uuid(1), _uuid(2)]
+
+
+async def test_fewer_than_two_viewed_is_an_error_naming_them_and_no_frame(configured, monkeypatch):
+    args = {"styles": [_style(1), _style(98, title="Calm Clinic"), _style(99, title="Mono")]}
+
+    out = await refero_mcp._propose_styles_handler(args)
+    frames = await _drive(monkeypatch, [_use(refero_mcp.PROPOSE_STYLES_TOOL_ID, args), _DONE])
+
+    assert out["is_error"] is True
+    text = out["content"][0]["text"]
+    assert "Calm Clinic, Mono" in text
+    assert "Open each with view_reference first, then propose again." in text
+    assert "Style 1" not in text
+    assert _frames(frames, "style_proposal") == []
+
+
+def test_off_a_run_nothing_counts_as_viewed():
+    from pocketpaw_ee.cloud.chat import agent_service
+
+    token = agent_service.bind_run_flags(None)
+    try:
+        assert agent_service.viewed_previews() == frozenset()
+        assert refero_mcp.style_proposal_payload(_ARGS) is None
+    finally:
+        agent_service.unbind_run_flags(token)
+
+
+def test_each_run_starts_with_nothing_viewed(monkeypatch):
+    from pocketpaw_ee.cloud.chat.runs import run_core
+
+    monkeypatch.undo()  # the real factory, not the autouse fixture's shared dict
+    first, second = run_core._new_run_flags(), run_core._new_run_flags()
+    first.setdefault("viewed_previews", set()).add(_preview(1))
+
+    assert first is not second
+    assert second == {}
+
+
+def test_views_do_not_leak_between_warm_client_turns():
+    from pocketpaw_ee.cloud.chat import agent_service
+
+    turn_a: dict = {}
+    turn_b: dict = {}
+    handle = agent_service.bind_turn("warm-a", agent_service.TurnBinding(run_flags=turn_a))
+    try:
+        agent_service.record_viewed_preview(_preview(1))
+    finally:
+        agent_service.unbind_turn(handle)
+    handle = agent_service.bind_turn("warm-a", agent_service.TurnBinding(run_flags=turn_b))
+    try:
+        assert agent_service.viewed_previews() == frozenset()
+    finally:
+        agent_service.unbind_turn(handle)
+
+    assert turn_a == {"viewed_previews": {_preview(1)}}
+    assert turn_b == {}
