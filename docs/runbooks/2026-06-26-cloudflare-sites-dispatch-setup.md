@@ -245,6 +245,8 @@ sites can rename too.
 
 ## Custom domains
 
+Owner and operator guide, with verify and remove steps: `docs/paw-sites/custom-domains.md`.
+
 **Updated 2026-08-12.** Custom domains now work — but only in `workers` deploy mode
 (`PAW_CF_DEPLOY_MODE=workers`), not on the dispatch-worker path this runbook sets up.
 
