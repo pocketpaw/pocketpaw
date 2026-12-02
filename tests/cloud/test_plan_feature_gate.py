@@ -94,9 +94,15 @@ class TestSitesFeatureGate:
         assert resp.status_code == 200
         assert resp.json() == {"ok": True}
 
-    def test_member_on_free_plan_is_denied_sites(self, patch_plan):
-        """The free floor has no Sites — 403 with plan.feature_denied."""
+    def test_member_on_free_plan_can_access_sites(self, patch_plan):
+        """The free floor carries Sites: free-tier sites, paid tiers from the wallet."""
         patch_plan("free")
+        client = TestClient(_build_app("sites"), raise_server_exceptions=False)
+        assert client.get("/guarded").status_code == 200
+
+    def test_plan_outside_the_catalog_is_denied_sites(self, patch_plan):
+        """A retired or unknown plan string has no features — 403 plan.feature_denied."""
+        patch_plan("retired")
         client = TestClient(_build_app("sites"), raise_server_exceptions=False)
         resp = client.get("/guarded")
         assert resp.status_code == 403
@@ -109,13 +115,13 @@ class TestSitesFeatureGate:
             client = TestClient(_build_app("sites"), raise_server_exceptions=False)
             assert client.get("/guarded").status_code == 200, plan
 
-    def test_error_message_names_go_as_minimum(self, patch_plan):
-        """The free-plan denial names "go" as the minimum tier that unlocks Sites."""
-        patch_plan("free")
+    def test_error_message_names_free_as_minimum(self, patch_plan):
+        """The denial names "free", the cheapest tier that carries Sites."""
+        patch_plan("retired")
         client = TestClient(_build_app("sites"), raise_server_exceptions=False)
         resp = client.get("/guarded")
         assert resp.status_code == 403
-        assert "go" in resp.json()["error"]["message"]
+        assert "free" in resp.json()["error"]["message"]
 
 
 # ---------------------------------------------------------------------------

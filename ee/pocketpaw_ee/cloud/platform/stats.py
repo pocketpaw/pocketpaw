@@ -434,11 +434,10 @@ class EarlyAccessStatsOut(BaseModel):
 async def _unpaid_burn_by_day(since: datetime) -> dict[str, int]:
     """Micro-credits spent per UTC day on unpaid workspaces since ``since``.
 
-    Unpaid mirrors the database legs of ``guards.is_platform_funded_free``: a
-    workspace whose plan resolves to ``free`` (no plan, or one outside the
-    catalog, counts as free) and whose ledger holds no applied paid credits.
-    The ``payments_open`` leg is left out so the series still means something
-    after payments open.
+    Unpaid mirrors ``guards.is_platform_funded_free``: a workspace whose plan
+    resolves to ``free`` (no plan, or one outside the catalog, counts as free)
+    and whose ledger holds no applied paid credits. The series means the same
+    thing before and after payments open.
     """
     # global-read: platform stats, every tenant by design.
     paid = await CreditLedgerEntry.get_pymongo_collection().distinct(

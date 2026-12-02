@@ -17,7 +17,7 @@
     "find": "\n    await sites_service.require_sites_plan(workspace_id)\n    source = ",
     "replace": "\n    source = ",
     "tests": [
-      "tests/cloud/site_templates/test_site_templates.py::test_free_plan_cannot_save",
+      "tests/cloud/site_templates/test_site_templates.py::test_plan_without_sites_cannot_save",
       "tests/cloud/site_templates/test_site_templates.py::test_routes_refusals"
     ]
   },

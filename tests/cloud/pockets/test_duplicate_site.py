@@ -86,7 +86,7 @@ async def _site(workspace: str = WS, **fields: Any) -> PocketDoc:
 def sites_plan(monkeypatch) -> dict[str, str]:
     """The workspaces here are synthetic ids with no Workspace doc, so answer the
     real ``require_sites_plan`` gate with a plan that has Sites ("go"). Set
-    ``["plan"]`` to "free" to make it deny."""
+    ``["plan"]`` to a plan outside the catalog ("retired") to make it deny."""
     from pocketpaw_ee.cloud.workspace import service as workspace_service
 
     state = {"plan": "go"}
@@ -213,7 +213,7 @@ async def test_duplicate_writes_one_audit_row() -> None:
 @pytest.mark.asyncio
 async def test_refused_duplicate_writes_no_audit_row(sites_plan: dict[str, str]) -> None:
     src = await _site(**SITES["svelte"])
-    sites_plan["plan"] = "free"
+    sites_plan["plan"] = "retired"
     with pytest.raises(Forbidden):
         await pockets_service.duplicate_pocket(WS, OWNER, str(src.id), {})
     private = await _site(visibility="private", **SITES["svelte"])
@@ -265,7 +265,7 @@ async def test_at_pocket_cap_writes_nothing(monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_plan_without_sites_writes_nothing(sites_plan: dict[str, str]) -> None:
     src = await _site(**SITES["svelte"])
-    sites_plan["plan"] = "free"
+    sites_plan["plan"] = "retired"
     with pytest.raises(Forbidden) as exc:
         await pockets_service.duplicate_pocket(WS, OWNER, str(src.id), {})
     assert exc.value.code == "plan.feature_denied"
@@ -275,7 +275,7 @@ async def test_plan_without_sites_writes_nothing(sites_plan: dict[str, str]) -> 
 
 @pytest.mark.asyncio
 async def test_template_copy_is_plan_gated_too(sites_plan: dict[str, str]) -> None:
-    sites_plan["plan"] = "free"
+    sites_plan["plan"] = "retired"
     with pytest.raises(Forbidden):
         await pockets_service.copy_site_snapshot(
             {"engine": "svelte", "source": SVELTE_SOURCE}, workspace_id=WS, owner=OWNER, name="T"

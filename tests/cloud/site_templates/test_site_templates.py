@@ -94,7 +94,8 @@ async def _saved(src: PocketDoc | None = None, user: str = OWNER, **body: Any) -
 def sites_plan(monkeypatch) -> dict[str, str]:
     """Synthetic workspaces have no Workspace doc, so answer the real
     ``require_sites_plan`` gate with a Sites plan ("go"). Set ``["plan"]`` to
-    "free" to make it deny everywhere, or ``[<workspace id>]`` for one workspace."""
+    "retired" (a plan outside the catalog) to make it deny everywhere, or
+    ``[<workspace id>]`` for one workspace."""
     from pocketpaw_ee.cloud.workspace import service as workspace_service
 
     state = {"plan": "go"}
@@ -295,9 +296,9 @@ async def test_malformed_id_is_not_found() -> None:
 
 
 @pytest.mark.asyncio
-async def test_free_plan_cannot_save(sites_plan: dict[str, str]) -> None:
+async def test_plan_without_sites_cannot_save(sites_plan: dict[str, str]) -> None:
     src = await _site()
-    sites_plan["plan"] = "free"
+    sites_plan["plan"] = "retired"
     with pytest.raises(Forbidden) as exc:
         await _saved(src)
     assert exc.value.code == "plan.feature_denied"
@@ -306,9 +307,9 @@ async def test_free_plan_cannot_save(sites_plan: dict[str, str]) -> None:
 
 
 @pytest.mark.asyncio
-async def test_free_plan_cannot_use(sites_plan: dict[str, str]) -> None:
+async def test_plan_without_sites_cannot_use(sites_plan: dict[str, str]) -> None:
     meta = await _saved()
-    sites_plan["plan"] = "free"
+    sites_plan["plan"] = "retired"
     with pytest.raises(Forbidden) as exc:
         await svc.use_template(WS, OWNER, meta["id"], {})
     assert exc.value.code == "plan.feature_denied"
@@ -511,7 +512,7 @@ async def test_routes_refusals(client: AsyncClient, sites_plan: dict[str, str]) 
     resp = await client.post("/api/v1/site-templates", json={"pocket_id": "x", "name": ""})
     assert resp.status_code == 422, resp.text
 
-    sites_plan["plan"] = "free"
+    sites_plan["plan"] = "retired"
     src = await _site()
     resp = await client.post(
         "/api/v1/site-templates", json={"pocket_id": str(src.id), "name": "Tpl"}
@@ -642,7 +643,7 @@ async def test_public_use_lands_in_the_callers_workspace(recording_bus) -> None:
 @pytest.mark.asyncio
 async def test_public_use_obeys_the_callers_plan(sites_plan: dict[str, str]) -> None:
     meta = await _saved(visibility="public")
-    sites_plan[OTHER_WS] = "free"
+    sites_plan[OTHER_WS] = "retired"
     with pytest.raises(Forbidden) as exc:
         await svc.use_template(OTHER_WS, STRANGER, meta["id"], {})
     assert exc.value.code == "plan.feature_denied"
@@ -765,7 +766,7 @@ async def test_patch_to_public_ignores_the_source_sites_tier(source_gate: dict[s
 @pytest.mark.asyncio
 async def test_patch_to_public_runs_the_plan_gate(sites_plan: dict[str, str]) -> None:
     meta = await _saved()
-    sites_plan["plan"] = "free"
+    sites_plan["plan"] = "retired"
     with pytest.raises(Forbidden) as exc:
         await svc.update_template(WS, OWNER, meta["id"], {"visibility": "public"})
     assert exc.value.code == "plan.feature_denied"

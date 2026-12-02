@@ -94,10 +94,12 @@ async def test_paid_workspace_is_not_denied(mongo_db, monkeypatch):  # noqa: ARG
     assert await guards.early_access_denial(ws) is None
 
 
-async def test_payments_open_lifts_the_deny(mongo_db, monkeypatch):  # noqa: ARG001
+async def test_payments_open_keeps_the_deny_until_the_workspace_pays(mongo_db, monkeypatch):  # noqa: ARG001
     _posture(monkeypatch, payments_open=True)
-    ws = await _workspace("free")
-    assert await guards.early_access_denial(ws) is None
+    unpaid, paid = await _workspace("free"), await _workspace("free")
+    await credits.grant(paid, 500, cause="top_up", idempotency_key="offledger-top-up")
+    assert (await guards.early_access_denial(unpaid)).code == _CODE
+    assert await guards.early_access_denial(paid) is None
 
 
 async def test_deny_is_off_until_credits_are_enforced(mongo_db, monkeypatch):  # noqa: ARG001

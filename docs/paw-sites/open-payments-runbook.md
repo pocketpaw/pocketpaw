@@ -33,15 +33,16 @@ back out. Env key names only; values live in the secret store.
 4. Each month the renewal sweep debits the wallet again; a short wallet lapses
    the site to free.
 
-Who can buy a site plan from the wallet, per the code on `dev`: only a workspace
-on Go, Pro or Pro Max, after it has used the sites its plan carries (Go 1, Pro 3,
-Pro Max 10, all at `staff`, no charge). The `free` workspace plan has no `sites`
-feature (`guards/abac.py` `PLAN_FEATURES`), so a free workspace cannot publish a
-site or buy a site plan at all. A workspace's plan only changes through a
-subscription webhook or an operator. Not checked against prod: run
-`GET /api/v1/entitlements` on a workspace that owns a free site to confirm. To get a first site,
-a free user subscribes to Go (`POST /api/v1/billing/subscribe`, needs
-`dodo_plan_products`).
+Who can buy a site plan from the wallet: any workspace, free included. Every
+workspace plan carries the `sites` feature (`guards/abac.py` `PLAN_FEATURES`).
+A free workspace publishes free-tier sites with the badge and pays the full
+price for a paid tier (`site` 700, `staff` 1,900 credits a month); it carries no
+plan sites. Go, Pro and Pro Max pay only after using the sites their plan
+carries (Go 1, Pro 3, Pro Max 10, all at `staff`, no charge).
+
+The wallet is one balance. A site-plan debit does not tell early-access grant
+credits from paid ones and does not check `PAYMENTS_OPEN`, so a free workspace
+can spend its `EARLY_ACCESS_GRANT_CREDITS` on a `site` plan before payments open.
 
 `tests/cloud/billing/test_open_payments_e2e.py` runs steps 1 to 3 against the
 real routers with only Dodo's HTTP mocked.
@@ -72,23 +73,19 @@ Treat every key here as a deploy env change followed by a redeploy, both ways.
 
 ## Decide before you flip
 
-1. **Opening payments ends early access for everyone at once.**
-   `credits.guards.is_platform_funded_free` returns False for every workspace the
-   moment `PAYMENTS_OPEN` is on, before it looks at the ledger. A free workspace
-   that never paid loses the early-access guards: the free-model allowlist, the
-   free-run turn cap and token limit, the daily early-access ceiling, the
-   one-run-at-a-time rule, and the `free_usage_paused` kill switch. Its remaining
-   grant credits become spendable on any model. New signups still get
-   `EARLY_ACCESS_GRANT_CREDITS`. This is pinned by
-   `tests/cloud/credits/test_platform_funded_free.py::test_payments_open_means_not_platform_funded`.
-   Either accept it, set `EARLY_ACCESS_GRANT_CREDITS` lower first, or change the
-   guard to key on the ledger before LP-5.
+1. **Decided: early access keys on the ledger, not on `PAYMENTS_OPEN`.**
+   `credits.guards.is_platform_funded_free` is true for a workspace on the free
+   plan with no applied `top_up` or `subscription_grant`, with payments open or
+   closed. Such a workspace keeps the early-access guards (free-model allowlist,
+   free-run turn cap and token limit, daily early-access ceiling, one run at a
+   time, the `free_usage_paused` kill switch) until it tops up or subscribes.
+   `GET /api/v1/entitlements` reports it per workspace as `early_access`.
 2. **The client still says "Notify me" when a paid workspace runs out of chat
    credits** (see Known gaps). Ship that client fix first or accept a dead end in
    chat for paying users.
-3. **Free workspaces cannot buy a site** (per `dev` code, unverified in prod). Decide whether that is the product
-   (Go is the entry to Sites) or whether `free` should carry `sites` so the $7
-   plan is reachable without a subscription.
+3. **Decided: free carries `sites`.** A free workspace can buy the $7 `site`
+   plan from its wallet without a subscription. Open question: grant credits
+   can pay for it too (see above).
 
 ## Flip order
 
@@ -104,8 +101,9 @@ Do these in order. Each step is safe to stop after.
    `DODO_PLAN_PRODUCTS`, `DODO_CHECKOUT_RETURN_BASE`, then
    `DODO_ENVIRONMENT=live_mode`. Redeploy. Nothing changes for users: checkout is
    still refused.
-3. **Open payments.** Set `PAYMENTS_OPEN=true`, redeploy. Buy buttons appear;
-   early access ends (see Decide, 1).
+3. **Open payments.** Set `PAYMENTS_OPEN=true`, redeploy. Buy buttons appear.
+   Early access does not end: unpaid free workspaces keep its guards until they
+   pay (see Decide, 1).
 4. **One real purchase.** Top up the smallest amount on your own workspace, then
    buy a `site` plan on a site past the plan's carried slots.
 5. **Enforce the site paywall.** Set `SITES_BILLING_ENFORCED=true`. Leave
@@ -145,10 +143,10 @@ the publish path redeploys at once; a downgrade does not.
 | 2 | `GET /api/v1/entitlements` | `payments_open: false` |
 | 2 | `POST /api/v1/billing/topup` as owner | 403 `payments.closed` |
 | 2 | Dodo dashboard, webhook endpoint, send test event | 200 from our endpoint (a test event grants nothing) |
-| 3 | `GET /api/v1/entitlements` | `payments_open: true` |
+| 3 | `GET /api/v1/entitlements` | `payments_open: true`; `early_access: true` on an unpaid free workspace |
 | 3 | Settings, Billing | Plans and Billing tabs, "Add $N" buttons |
 | 4 | Top-up | Dodo live checkout opens; after paying you land on `/settings/billing?checkout=success` |
-| 4 | Settings, Billing, Usage tab | balance up by the amount; a `top_up` ledger row |
+| 4 | Settings, Billing, Usage tab | balance up by the amount; a `top_up` ledger row; `early_access: false` |
 | 4 | Backend logs | no `while payments are closed` error line |
 | 4 | Site Billing tab, apply `site` | site shows Site plan, badge gone after redeploy, `site_plan -700` in the ledger |
 | 5 | A free site's Domains and concierge | paywall copy, not the feature |
@@ -161,8 +159,8 @@ real grant is step 4.
 ## Roll back
 
 - **Close payments:** `PAYMENTS_OPEN=false`, redeploy. Checkouts stop. Credits
-  already granted stay. Early-access guards come back for free workspaces with no
-  paid credits; anyone who paid keeps paid status (the ledger leg).
+  already granted stay. Early access does not change: it reads the ledger, so
+  unpaid free workspaces stay under the guards and anyone who paid stays paid.
 - **Payments in flight when you close:** Dodo still delivers them; they are
   recorded with `credits_granted=0` and logged at ERROR
   (`billing.webhook: payment.succeeded while payments are closed`). Find them by

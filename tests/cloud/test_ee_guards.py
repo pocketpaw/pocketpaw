@@ -429,15 +429,15 @@ class TestPolicyResult:
 class TestPlanFeatureTable:
     """Validate the PLAN_FEATURES table contract (consumer ladder)."""
 
-    def test_free_is_chat_and_pockets_plus_the_approval_gate(self):
-        """The floor is the canvas, sessions, and the gate those sessions need.
+    def test_free_is_chat_pockets_sites_and_the_approval_gate(self):
+        """The floor is the canvas, sessions, sites, and the gate sessions need.
 
-        ``instinct`` joined the floor in fix/instinct-is-a-gate-not-a-tier. It is
-        not a paid capability that leaked down — it is the approval gate agents
-        propose through, and ``sessions`` on this tier means agents ACT here. A
-        floor that can create proposals but not approve them strands them.
+        ``instinct`` is not a paid capability that leaked down: it is the approval
+        gate agents propose through, and ``sessions`` on this tier means agents
+        ACT here. ``sites`` lets a free workspace publish free-tier sites and buy
+        a paid site tier from its wallet.
         """
-        assert PLAN_FEATURES["free"] == {"pockets", "sessions", "instinct"}
+        assert PLAN_FEATURES["free"] == {"pockets", "sessions", "instinct", "sites"}
 
     def test_go_has_core_four(self):
         assert {"pockets", "sessions", "agents", "memory"} <= PLAN_FEATURES["go"]
@@ -446,10 +446,9 @@ class TestPlanFeatureTable:
         assert "automations" in PLAN_FEATURES["pro"]
         assert "sites" in PLAN_FEATURES["pro"]
 
-    def test_sites_flag_is_go_onward(self):
-        # Sites/Leads gate on the dedicated "sites" flag (go+), NOT "fabric".
-        assert "sites" not in PLAN_FEATURES["free"]
-        for tier in ("go", "pro", "pro_max", "enterprise"):
+    def test_sites_flag_is_on_every_tier(self):
+        # Sites/Leads gate on the dedicated "sites" flag (every tier), NOT "fabric".
+        for tier in ("free", "go", "pro", "pro_max", "enterprise"):
             assert "sites" in PLAN_FEATURES[tier], tier
 
     def test_fabric_ontology_flag_is_enterprise_only(self):

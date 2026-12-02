@@ -2802,11 +2802,12 @@ class Settings(BaseSettings):
     payments_open: bool = Field(
         default=False,
         description=(
-            "Whether customers can pay (plans, top-ups). While False, a "
-            "workspace on the free plan with no purchased top_up or "
-            "subscription_grant in its ledger is platform-funded early access "
-            "(credits.guards.is_platform_funded_free), and the early-access "
-            "guards apply to it. While False the billing service also refuses "
+            "Whether customers can pay (plans, top-ups). It does not decide "
+            "early access: a workspace on the free plan with no applied top_up "
+            "or subscription_grant in its ledger is platform-funded early access "
+            "(credits.guards.is_platform_funded_free) whether this is on or off, "
+            "and the early-access guards apply to it until it pays. While False "
+            "the billing service refuses "
             "every checkout (top-up, subscribe, partner pay link) with 403 "
             "payments.closed, and the Dodo webhook grants no credits and changes "
             "no plan. Flip it together with live payment provider credentials "

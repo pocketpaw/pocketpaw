@@ -71,7 +71,9 @@ logger = logging.getLogger(__name__)
 # on top. Two kinds of feature string live here:
 #   * ENFORCED flags — checked at a call site (the ABAC gate's ``_feature_for_action``,
 #     ``require_plan_feature``, the Sites/Leads ``sites`` gate). Keep them on the
-#     tiers that should have them: ``sites`` (Sites + Leads) on go+, ``automations``
+#     tiers that should have them: ``sites`` (Sites + Leads) on every tier including
+#     free (a free workspace publishes free-tier sites and buys paid site tiers from
+#     its credit wallet; per-site tier rules gate the rest), ``automations``
 #     on pro+, ``fabric`` (the Fabric ONTOLOGY only) enterprise-only, and
 #     ``audit``/``sso``/``instinct``/``custom_roles`` enterprise-only.
 #   * DISPLAY-ONLY flags — surfaced to the billing UI to describe what a tier
@@ -83,7 +85,10 @@ PLAN_FEATURES: dict[str, set[str]] = {
     # ability to run sessions, nothing that costs the platform a paid upstream.
     # ``instinct`` is here because the floor RUNS AGENTS (``sessions``), and the
     # approval gate has to exist wherever agents act — see the note above.
-    "free": {"pockets", "sessions", "instinct"},
+    # ``sites`` is here so a free workspace can publish free-tier sites (with the
+    # badge) and buy a paid site tier from its wallet. It carries no plan sites
+    # (``billing.plans._INCLUDED_SITES["free"]`` is 0).
+    "free": {"pockets", "sessions", "instinct", "sites"},
     # Paw Go — everyday: chat, pockets, agents, memory + Studio + Sites. ``sites``
     # is ENFORCED here (go gets a site); ``fabric`` (the ontology) is NOT.
     "go": {

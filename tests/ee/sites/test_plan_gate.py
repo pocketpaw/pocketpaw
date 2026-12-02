@@ -9,19 +9,13 @@
 # read path gated). This suite asserts the in-process write paths are now gated at
 # the SERVICE chokepoint, identically to HTTP:
 #   1. publish_pocket() / publish() raise Forbidden("plan.feature_denied") on a
-#      free plan, and succeed on go/pro/pro_max/enterprise.
+#      plan outside the catalog, and succeed on every catalog tier.
 #   2. The create MCP handlers (landing / svelte) surface the same
-#      plan.feature_denied as an MCP error on a free plan, and create on go.
-# (origin/dev ships the landing + svelte create tools; the dynamic create tool is
-# not yet on dev, so it is out of scope for this PR.)
-# The plan is controlled by patching workspace_service.get_workspace_plan (same
-# technique as tests/cloud/test_plan_feature_gate.py) so no plan-seeding is needed.
-# Updated 2026-06-25 (feat/consumer-plan-ladder): rekeyed to the consumer ladder.
-# Updated 2026-06-25 (decouple-sites-from-fabric): Sites now gates on the dedicated
-#   "sites" flag (go+), NOT the overloaded "fabric" flag. The consumer ladder gives
-#   Paw Go a site, so the gated/ungated split is {free DENIED, go ALLOWED} — go is
-#   now allowed (previously denied under the fabric coupling). The Fabric ONTOLOGY
-#   stays on "fabric" (enterprise-only) and is covered by its own suite.
+#      plan.feature_denied as an MCP error on such a plan, and create on go.
+# Every catalog tier, free included, carries "sites", so the denied population is a
+# retired or unknown plan string ("retired" here). The plan is controlled by
+# patching workspace_service.get_workspace_plan (same technique as
+# tests/cloud/test_plan_feature_gate.py) so no plan-seeding is needed.
 
 from __future__ import annotations
 
@@ -99,8 +93,8 @@ def recording_bus():
 
 class TestPublishPlanGate:
     @pytest.mark.asyncio
-    async def test_publish_pocket_on_free_plan_is_forbidden(self) -> None:
-        """The shared publish path must reject a free-plan workspace with
+    async def test_publish_pocket_on_retired_plan_is_forbidden(self) -> None:
+        """The shared publish path must reject a workspace whose plan lacks Sites with
         plan.feature_denied, BEFORE reading the pocket or invoking the generator
         (so this proves the gate, not an incidental missing-pocket error)."""
         from bson import ObjectId
@@ -110,7 +104,7 @@ class TestPublishPlanGate:
         workspace_id = str(ObjectId())
         user_id = str(ObjectId())
 
-        with _patch_plan("free"):
+        with _patch_plan("retired"):
             with pytest.raises(Forbidden) as ei:
                 await sites_service.publish_pocket(
                     workspace_id=workspace_id,
@@ -121,14 +115,14 @@ class TestPublishPlanGate:
         assert ei.value.status_code == 403
 
     @pytest.mark.asyncio
-    async def test_publish_on_free_plan_is_forbidden(self) -> None:
+    async def test_publish_on_retired_plan_is_forbidden(self) -> None:
         """publish() (the inner funnel the REST endpoint also reaches) is gated
         too, so a direct service caller can't slip past the publish_pocket guard."""
         from bson import ObjectId
         from pocketpaw_ee.cloud._core.errors import Forbidden
         from pocketpaw_ee.sites import service as sites_service
 
-        with _patch_plan("free"):
+        with _patch_plan("retired"):
             with pytest.raises(Forbidden) as ei:
                 await sites_service.publish(
                     workspace_id=str(ObjectId()),
@@ -218,7 +212,7 @@ def _svelte_source() -> dict:
 
 class TestCreateHandlersPlanGate:
     @pytest.mark.asyncio
-    async def test_create_landing_site_on_free_plan_is_error(self, recording_bus) -> None:
+    async def test_create_landing_site_on_retired_plan_is_error(self, recording_bus) -> None:
         # recording_bus is installed so that, on the BUGGY (pre-fix) code, the
         # handler proceeds past the absent gate and into agent_create instead of
         # raising "EventBus not initialized" — making the failure a clean
@@ -228,17 +222,17 @@ class TestCreateHandlersPlanGate:
 
         workspace_id, user_id = "ws_free", "u_1"
         pw, pu = _patch_identity(workspace_id, user_id)
-        with _patch_plan("free"), pw, pu:
+        with _patch_plan("retired"), pw, pu:
             out = await mcp._create_landing_site_handler({"content": _landing_content()})
         assert out.get("is_error") is True
         assert "plan.feature_denied" in out["content"][0]["text"]
 
     @pytest.mark.asyncio
-    async def test_create_svelte_site_on_free_plan_is_error(self, recording_bus) -> None:
+    async def test_create_svelte_site_on_retired_plan_is_error(self, recording_bus) -> None:
         from pocketpaw_ee.agent.mcp_servers import sites_create as mcp
 
         pw, pu = _patch_identity("ws_free", "u_1")
-        with _patch_plan("free"), pw, pu:
+        with _patch_plan("retired"), pw, pu:
             out = await mcp._create_svelte_site_handler({"source": _svelte_source()})
         assert out.get("is_error") is True
         assert "plan.feature_denied" in out["content"][0]["text"]

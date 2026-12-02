@@ -19,12 +19,12 @@
     ]
   },
   {
-    "label": "payments_open is ignored by the unpaid helper",
+    "label": "the ledger leg is dropped, so a free workspace that paid stays in early access",
     "file": "ee/pocketpaw_ee/cloud/credits/guards.py",
-    "find": "    if get_settings().payments_open:\n        return False\n",
-    "replace": "",
+    "find": "    return not await credits_service.has_paid_credits(workspace_id)\n",
+    "replace": "    return True\n",
     "tests": [
-      "tests/cloud/credits/test_platform_funded_free.py::test_payments_open_means_not_platform_funded"
+      "tests/cloud/credits/test_platform_funded_free.py::test_payments_open_top_up_ends_early_access"
     ]
   },
   {
