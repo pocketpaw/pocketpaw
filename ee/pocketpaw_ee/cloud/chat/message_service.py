@@ -1326,8 +1326,15 @@ async def get_thread_messages(
     if has_more:
         replies = replies[:limit]
 
+    reply_domains = [_message_doc_to_domain(r) for r in replies]
+    parent_ids = [m.reply_to for m in reply_domains if m.reply_to]
+    parent_domains = await _message_get_many_domain(parent_ids) if parent_ids else []
+    parents_by_id = {p.id: p for p in parent_domains}
     items = [message_to_wire_dict(parent)]
-    items.extend(message_to_wire_dict(_message_doc_to_domain(r)) for r in replies)
+    items.extend(
+        message_to_wire_dict(m, parent=parents_by_id.get(m.reply_to) if m.reply_to else None)
+        for m in reply_domains
+    )
 
     next_cursor: str | None = None
     if has_more and replies:
