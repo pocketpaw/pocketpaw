@@ -6,6 +6,7 @@ attachments are copied, mentions / reply_to / thread are dropped, and the copy
 carries ``forwardedFrom`` (source id + the original author's name, which a
 forward of a forward keeps). Every membership check runs before anything is
 written. A reply whose parent sits in a room the caller is not in is refused.
+Thread history carries the reply quote of a reply inside the thread.
 """
 
 from __future__ import annotations
@@ -235,3 +236,19 @@ async def test_cross_room_reply_allowed_when_member_of_parent_room(people):
     assert wire["replyTo"] == parent
     assert wire["replyPreview"]["id"] == parent
     assert wire["forwardedFrom"] is None
+
+
+async def test_thread_history_carries_reply_preview(client, caller, people):
+    alice, bob = people["alice"], people["bob"]
+    room = await _room([alice, bob])
+    root = await _msg(room, alice, content="root")
+    first = await _msg(room, bob, content="first", thread_id=root)
+    await _msg(room, alice, content="answer", thread_id=root, reply_to=first)
+    caller.id = alice
+
+    r = await client.get(f"/api/v1/chat/groups/{room}/threads/{root}/messages")
+
+    previews = {m["content"]: m.get("replyPreview") for m in r.json()["items"]}
+    assert previews["answer"]["id"] == first
+    assert previews["answer"]["group"] == room
+    assert previews["first"] is None
