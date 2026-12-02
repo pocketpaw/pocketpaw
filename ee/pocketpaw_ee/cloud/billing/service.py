@@ -327,6 +327,7 @@ async def create_topup(
     customer_email: str | None = None,
     provider: IPaymentsProvider | None = None,
     currency: str = "USD",
+    origin: str | None = None,
 ) -> dict:
     """Create a one-time top-up and return ``{"checkout_url": ...}``.
 
@@ -335,6 +336,7 @@ async def create_topup(
     PAISE for INR (the credits an INR charge buys are settled by the webhook —
     see ``_inr_base_credits``). ``workspace_id`` is stamped onto the gateway
     metadata so the success webhook can route the grant back to the right wallet.
+    ``origin`` (the buyer's app) builds the return url, as ``subscribe`` does.
     """
     require_payments_open()
     # Rule 6 — validate at entry.
@@ -351,12 +353,14 @@ async def create_topup(
         raise ValidationError("billing.invalid_currency", "currency must be USD or INR")
 
     prov = provider or _default_provider()
+    return_url, _cancel_url = _checkout_return_urls(origin)
     checkout = await prov.create_one_time(
         amount_credits=amount_credits,
         workspace_id=workspace_id,
         customer_email=customer_email,
         metadata={"workspace_id": workspace_id, "user_id": user_id or ""},
         currency=currency,
+        return_url=return_url,
     )
     return {"checkout_url": checkout.checkout_url}
 
@@ -436,7 +440,7 @@ def _configured_return_base() -> str:
 
 
 def _checkout_return_urls(origin: str | None) -> tuple[str | None, str | None]:
-    """Build (return_url, cancel_url) for the subscription checkout, or (None, None).
+    """Build (return_url, cancel_url) for a hosted checkout, or (None, None).
 
     After paying on Dodo the buyer must land back in the app. The app base is the
     buyer's ``origin`` (the route reads it from the Origin / Referer header); when

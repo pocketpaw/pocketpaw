@@ -1,46 +1,16 @@
-# ee/pocketpaw_ee/cloud/billing/providers/base.py — the payment-provider port
-# (BC-2, the Gateway primitive; BC-7, the Subscription primitive).
+# ee/pocketpaw_ee/cloud/billing/providers/base.py — the payment-provider port.
 #
-# ``IPaymentsProvider`` is the ABC every gateway implements. It carries the BC-2
-# surface — a one-time top-up checkout and an inbound webhook verify+parse — plus
-# the BC-7 RECURRING-subscription surface: open a subscription checkout, cancel a
-# subscription, and parse a verified subscription webhook into a normalized event.
-# The billing service depends only on this ABC, so swapping Dodo for Razorpay (or
-# running both) never touches the service.
+# ``IPaymentsProvider`` is the ABC every gateway implements: a one-time checkout
+# (top-ups, partner pay links; ``currency`` USD or INR paise, ``pin_currency`` for
+# pay links, ``return_url`` for the post-payment redirect), a recurring
+# subscription checkout, plan change, cancel, and one ``verify_and_parse_webhook``
+# that checks the signature first and returns the normalized event for the
+# delivery's ``type``. The billing service depends only on this ABC, so swapping
+# or adding a gateway never touches the service.
 #
-# Updated 2026-10-02 (feat/partners-commissions, PH-13 review): ``create_one_time``
-# takes ``pin_currency`` — a partner client pay link pins its charge currency
-# (``billing_currency``) so the payment matches the link exactly. Top-ups unchanged.
-#
-# Every method speaks in the framework-free ``domain`` value objects
-# (``OneTimeCheckout`` / ``GatewayEvent`` / ``SubscriptionCheckout`` /
-# ``SubscriptionEvent``), never a vendor SDK type — that is the whole point of the
-# port. The single ``verify_and_parse_webhook`` handles BOTH one-time AND
-# subscription deliveries (the signature check is the same), returning whichever
-# normalized event the delivery's ``type`` indicates.
-#
-# Created 2026-06-24 (integration/billing-credits, BC-2): new module.
-# Updated 2026-06-24 (security): name the bad-signature exception in the port
-#   docstring — ``BadRequest`` (400), not ``ValidationError`` (422).
-# Updated 2026-10-02 (feat/partners-inr-topup, PH-4): ``create_one_time`` takes a
-#   ``currency`` ("USD" default, or "INR"); for INR the amount is paise.
-# Updated 2026-06-24 (BC-7): added the subscription surface —
-#   ``create_subscription`` + ``cancel_subscription``, and documented that
-#   ``verify_and_parse_webhook`` now also returns a ``SubscriptionEvent`` for a
-#   verified subscription.* delivery.
-#
-# Updated 2026-08-26 (feat/site-plans-as-addons): ``change_plan`` gained a
-#   REQUIRED ``addons`` argument carrying the subscription's COMPLETE add-on cart.
-#   Required, not defaulted, because the gateway treats the list as declarative —
-#   omitting it removes every add-on the subscription holds. A default would make
-#   the destructive case the quiet one, and the destruction is invisible until the
-#   next invoice.
-#
-# Updated 2026-09-02 (fix/billing-reversals-and-dunning, M1):
-#   ``verify_and_parse_webhook`` may now also return a ``ReversalEvent`` — the
-#   normalized ``refund.*`` / ``dispute.*`` delivery. No new port METHOD: a
-#   reversal arrives on the same signed webhook every other family does, so it
-#   is a third return shape rather than a fourth gateway call.
+# Every method speaks in the framework-free ``domain`` value objects, never a
+# vendor SDK type. A bad signature is ``BadRequest`` (400).
+
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
@@ -71,8 +41,12 @@ class IPaymentsProvider(ABC):
         metadata: dict,
         currency: str = "USD",
         pin_currency: bool = False,
+        return_url: str | None = None,
     ) -> OneTimeCheckout:
         """Create a one-time payment and return its hosted checkout.
+
+        ``return_url`` is where the gateway sends the buyer after paying (None:
+        the gateway's own success page).
 
         ``amount_credits`` is the charge in ``currency``'s lowest denomination:
         integer credits for USD (1 credit == $0.01 == 1 cent), paise for INR.

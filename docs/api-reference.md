@@ -2898,11 +2898,12 @@ GET  /api/v1/billing/checkout/return/{outcome}?to=<app origin>
 POST /api/v1/billing/checkout/return/{outcome}?to=<app origin>
 ```
 
-Where a plan checkout sends the buyer after paying or cancelling. `POST
+Where a plan or top-up checkout sends the buyer after paying or cancelling. `POST
 /billing/subscribe` sets the Dodo checkout's `return_url` to
 `<POCKETPAW_PUBLIC_BASE_URL>/api/v1/billing/checkout/return/success?to=<app>` and
-`cancel_url` to the same path ending in `/cancel`. `<app>` is the request's
-`Origin` (or the scheme and host of its `Referer`), falling back to
+`cancel_url` to the same path ending in `/cancel`. `POST /billing/topup` sets the
+same `return_url` (a Dodo payment link takes no cancel url). `<app>` is the
+request's `Origin` (or the scheme and host of its `Referer`), falling back to
 `POCKETPAW_DODO_CHECKOUT_RETURN_BASE`. With neither, no return url is set.
 
 The buyer used to be sent straight to `<app>/settings/billing`. Dodo processes

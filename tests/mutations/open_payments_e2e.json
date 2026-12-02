@@ -1,0 +1,29 @@
+[
+  {
+    "label": "test-mode deliveries grant credits: a public test card mints real credits",
+    "file": "ee/pocketpaw_ee/cloud/billing/service.py",
+    "find": "    return bool(settings.payments_open) and settings.dodo_environment == \"live_mode\"",
+    "replace": "    return bool(settings.payments_open)",
+    "tests": [
+      "tests/cloud/billing/test_open_payments_e2e.py::test_test_mode_delivery_grants_nothing"
+    ]
+  },
+  {
+    "label": "the checkout stops stamping the workspace on Dodo metadata, so the webhook cannot route the grant",
+    "file": "ee/pocketpaw_ee/cloud/billing/providers/dodo.py",
+    "find": "        # The provider stamps it authoritatively, overriding any caller value.\n        meta = {k: str(v) for k, v in dict(metadata or {}).items()}\n        meta[\"workspace_id\"] = str(workspace_id)\n",
+    "replace": "        # The provider stamps it authoritatively, overriding any caller value.\n        meta = {k: str(v) for k, v in dict(metadata or {}).items() if k != \"workspace_id\"}\n",
+    "tests": [
+      "tests/cloud/billing/test_open_payments_e2e.py"
+    ]
+  },
+  {
+    "label": "a site plan purchase may overdraw the wallet, so an empty wallet still buys a plan",
+    "file": "ee/pocketpaw_ee/cloud/billing/service.py",
+    "find": "        allow_negative=False,\n    )\n\n\nasync def site_plan_charged(",
+    "replace": "        allow_negative=True,\n    )\n\n\nasync def site_plan_charged(",
+    "tests": [
+      "tests/cloud/billing/test_open_payments_e2e.py::test_open_payments_topup_then_buy_a_site_plan"
+    ]
+  }
+]
