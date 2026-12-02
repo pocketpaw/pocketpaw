@@ -114,11 +114,11 @@ EXPECTED_MAX_CALL_SECONDS_PER_DAY: dict[str, int | None] = {
     "enterprise": None,
 }
 # The workspace S3 STORAGE cap per tier, in BYTES (feat/billing-storage-caps,
-# 2026-08-08). Decimal GB — Free = 5 GB, Go = 15 GB, Pro = 50 GB, Pro Max =
+# 2026-08-08). Decimal GB — Free = 1 GB, Go = 15 GB, Pro = 50 GB, Pro Max =
 # 100 GB, Enterprise = None (uncapped). Enforced by the uploads pipeline at
 # upload time; GET /storage/usage surfaces used vs cap.
 EXPECTED_MAX_STORAGE_BYTES: dict[str, int | None] = {
-    "free": 5_000_000_000,
+    "free": 1_000_000_000,
     "go": 15_000_000_000,
     "pro": 50_000_000_000,
     "pro_max": 100_000_000_000,
@@ -274,9 +274,9 @@ def test_daily_call_budget_is_the_consumer_ladder():
 
 
 def test_storage_cap_is_the_consumer_ladder():
-    """The S3 storage cap: Free=5 GB, Go=15 GB, Pro=50 GB, Pro Max=100 GB,
+    """The S3 storage cap: Free=1 GB, Go=15 GB, Pro=50 GB, Pro Max=100 GB,
     Enterprise=None (uncapped). Decimal GB — the SI consumer convention."""
-    assert plans.get_plan("free").max_storage_bytes == 5_000_000_000
+    assert plans.get_plan("free").max_storage_bytes == 1_000_000_000
     assert plans.get_plan("go").max_storage_bytes == 15_000_000_000
     assert plans.get_plan("pro").max_storage_bytes == 50_000_000_000
     assert plans.get_plan("pro_max").max_storage_bytes == 100_000_000_000
@@ -296,7 +296,7 @@ def test_non_enterprise_smb_caps_are_non_negative_ints():
         assert isinstance(by_key[key].max_connectors, int) and by_key[key].max_connectors > 0, key
         # The daily call budget is a concrete non-negative int on every capped
         # tier too (Free = 0 — "no calls" is a valid ceiling); the storage cap
-        # is a positive byte count (Free = 5 GB).
+        # is a positive byte count (Free = 1 GB).
         assert (
             isinstance(by_key[key].max_call_seconds_per_day, int)
             and by_key[key].max_call_seconds_per_day >= 0
@@ -320,10 +320,10 @@ def test_build_unknown_key_fails_closed_to_free_smb_caps():
     # (no calls), never None/uncapped.
     assert bogus.max_call_seconds_per_day == EXPECTED_MAX_CALL_SECONDS_PER_DAY["free"]
     assert bogus.max_call_seconds_per_day == 0
-    # The storage cap fails closed too: an unknown key gets Free's 5 GB, never
+    # The storage cap fails closed too: an unknown key gets Free's 1 GB, never
     # None/uncapped.
     assert bogus.max_storage_bytes == EXPECTED_MAX_STORAGE_BYTES["free"]
-    assert bogus.max_storage_bytes == 5_000_000_000
+    assert bogus.max_storage_bytes == 1_000_000_000
     assert bogus.max_seats is not None
     assert bogus.max_pockets is not None
     assert bogus.max_connectors is not None

@@ -1,147 +1,39 @@
 # ee/pocketpaw_ee/cloud/billing/providers/dodo.py — the Dodo Payments
-# implementation of ``IPaymentsProvider`` (BC-2, the Gateway primitive).
+# implementation of ``IPaymentsProvider``, adapting the real SDK to the
+# framework-free ``domain`` shapes.
 #
-# Two responsibilities, both adapting the real SDK to the framework-free
-# ``domain`` shapes:
-#
-#   * ``create_one_time`` — builds an async ``DodoPayments`` client from settings
-#     and calls ``payments.create(...)`` with ``payment_link=True`` to get a
-#     HOSTED checkout url back, ``metadata={"workspace_id": ...}`` so the webhook
-#     can route the grant, and a pay-what-you-want cart line on the configured
-#     credit product whose ``amount`` == the purchased credits (1 credit == $0.01
-#     == 1 cent == the currency's lowest denomination, so amount_credits maps
-#     1:1 onto Dodo's cents — NO division).
-#
+#   * ``create_one_time`` — ``payments.create(payment_link=True)`` with a
+#     pay-what-you-want line on the configured credits product (USD:
+#     ``dodo_credit_product_id``, 1 credit == 1 cent, no division; INR: the
+#     separate ``dodo_credit_product_id_inr`` in paise, with ``billing_currency``
+#     pinned so Dodo refuses rather than converts). ``metadata.workspace_id`` is
+#     stamped authoritatively so the webhook can route the grant;
+#     ``topup_currency`` is informational only (a payment link lets a buyer set
+#     metadata, so metadata never sizes a grant). ``return_url`` is sent only when
+#     known. The SDK marks ``payments.create`` deprecated in favour of checkout
+#     sessions; it still works.
+#   * ``create_subscription`` — a CHECKOUT SESSION (``checkout_sessions.create``)
+#     with a recurring product line, return/cancel urls and
+#     ``metadata={workspace_id, plan_key[, site_id]}``. The real subscription id
+#     arrives on the ``subscription.active`` webhook, not from this call.
+#   * ``change_plan`` forwards the ``addons`` cart ALWAYS: an omitted add-on list
+#     empties the cart at this gateway. ``cancel_subscription`` is a status PATCH.
 #   * ``verify_and_parse_webhook`` — verifies the Standard-Webhooks signature
-#     with ``standardwebhooks.Webhook(...).verify(payload, headers)`` (raises on a
-#     bad/missing signature, malformed headers, or a stale timestamp) BEFORE the
-#     body is trusted, then normalizes the verified event into a ``GatewayEvent``.
-#     ``event_id`` is the Standard-Webhooks ``webhook-id`` header (the idempotency
-#     key); ``workspace_id`` is pulled from the payment's ``metadata``.
+#     (``Webhook(whsecret)``) on the RAW bytes BEFORE trusting anything, then
+#     returns a ``GatewayEvent`` (payment.*, with settlement amount/currency and
+#     the cart's product ids for the INR path), a ``SubscriptionEvent``
+#     (subscription.*; plan_key from metadata, else reverse-mapped from
+#     ``data.product_id``; ``site_id`` marks a per-site sub), or a
+#     ``ReversalEvent`` (refund.* / dispute.*; amount read from either shape, 0 =
+#     unstated, which the service reads as a full reversal).
 #
-# SDK-API NOTES (discovered by reading the installed packages, NOT the brief):
-#   * ``standardwebhooks.Webhook`` takes ``whsecret=`` (it strips a ``whsec_``
-#     prefix and base64-decodes), NOT ``base64_secret=`` as the brief stated.
-#   * Dodo's ``payments.create`` / ``checkout_sessions.create`` do NOT accept a
-#     raw amount — they require a ``product_cart`` of pre-existing Dodo product
-#     ids plus ``billing`` (country) and ``customer`` (email). A one-time top-up
-#     for an arbitrary credit amount is therefore modeled as a pay-what-you-want
-#     line on a configured credits product (``dodo_credit_product_id``), with the
-#     amount carried on the cart item.
-#   * The ``billing`` country defaults to ``US`` but is configurable via
-#     ``dodo_billing_country`` (POCKETPAW_DODO_BILLING_COUNTRY) — set ``IN`` with
-#     INR products to surface UPI; the buyer can still change it on the hosted page.
-#   * The hosted url comes back as ``response.payment_link`` (only populated when
-#     ``payment_link=True``); ``response.payment_id`` is the gateway ref.
-#   * The webhook body is ``{business_id, data: Payment, timestamp, type}``; the
-#     buyer's metadata lives at ``data.metadata`` and the money amount at
-#     ``data.total_amount`` (lowest denomination) with ``data.currency``.
+# SDK notes: ``customer`` needs ``{email, name}``; ``billing.country`` comes from
+# ``dodo_billing_country`` (IN + INR surfaces UPI). Every SDK failure is mapped
+# to a ``CloudError`` by ``_gateway_failure`` (409 PENDING_PLAN_CHANGE_EXISTS ->
+# ``billing.plan_change_pending``; 401/403 -> our misconfiguration, 500).
 #
-# SUBSCRIPTIONS (BC-7), again adapting the real SDK:
-#
-#   * ``create_subscription`` — opens a CHECKOUT SESSION via
-#     ``client.checkout_sessions.create(...)``: a recurring ``product_cart`` line
-#     ([{product_id, quantity:1}]) creates the SUBSCRIPTION at payment time,
-#     ``return_url`` / ``cancel_url`` send the buyer back to the app afterward,
-#     ``customer`` carries the email, ``billing_address.country`` keeps the
-#     configurable billing country (IN+INR → UPI), and ``metadata={"workspace_id",
-#     "plan_key"}`` lets the renewal webhook route the grant. The response is a
-#     SESSION: the hosted url is ``response.checkout_url`` and ``response.session_id``
-#     is carried on ``SubscriptionCheckout.subscription_id`` (the real gateway
-#     subscription id is created at payment and arrives on the subscription.active
-#     webhook body, NOT from this create call).
-#
-#     WHY checkout sessions (the fix): the prior ``subscriptions.create(
-#     payment_link=True)`` call accepted NO return_url, so after paying on Dodo the
-#     buyer was stranded — the app never got them back. Checkout Sessions is the
-#     Dodo API that supports return_url + cancel_url.
-#
-#   * ``cancel_subscription`` — calls ``client.subscriptions.update(<id>,
-#     status="cancelled")`` (the SDK has no ``.cancel`` — cancellation is a status
-#     PATCH). The entitlement revert is driven by the resulting webhook, not here.
-#
-#   * ``verify_and_parse_webhook`` ALSO recognizes the subscription event family.
-#     The real Dodo event names (verified against the SDK's WebhookEventType
-#     literal in ``types/webhook_event_type.py``) are ``subscription.active``,
-#     ``subscription.renewed``, ``subscription.cancelled`` (among others). The
-#     event body is ``{business_id, data: Subscription, timestamp, type}``; the
-#     buyer's metadata lives at ``data.metadata`` (carrying ``workspace_id`` +
-#     ``plan_key``), the recurring product at ``data.product_id`` (the reverse-map
-#     fallback for the tier), and the subscription id at ``data.subscription_id``.
-#
-# INR TOP-UPS (PH-4, feat/partners-inr-topup): ``create_one_time(currency="INR")``
-#   puts the amount (PAISE) on a SEPARATE INR-priced credits product
-#   (``dodo_credit_product_id_inr``) — a pay-what-you-want ``amount`` is in the
-#   PRODUCT's currency, so the USD product cannot carry an exact rupee figure —
-#   and pins ``billing_currency="INR"`` so Dodo refuses (a legible 4xx via
-#   ``_gateway_failure``) rather than silently converting. The webhook parse also
-#   lifts ``data.settlement_amount`` / ``data.settlement_currency`` onto the
-#   ``GatewayEvent`` so the service can grant an INR charge from Dodo's own USD
-#   settlement figure, and lifts ``data.product_cart`` product ids onto
-#   ``GatewayEvent.product_ids`` — Dodo's own record of what was bought, which is
-#   what the INR path routes on. ``topup_currency`` is stamped on checkout
-#   metadata as an informational tag only: a static payment link lets a buyer set
-#   ``metadata_*`` params, so metadata never gates or sizes a grant.
-#
-# SECURITY: the signature is verified before the payload is parsed. The webhook
-# secret and the API key are NEVER logged.
-#
-# Created 2026-06-24 (integration/billing-credits, BC-2): new module.
-# Updated 2026-09-02 (fix/site-plan-change-gateway-conflict): every SDK call is
-#   now translated into a ``CloudError`` on failure. Nothing was, so the SDK's own
-#   exception escaped the provider, escaped the service, and reached the client as
-#   a 500 with a traceback. Changing a site's plan while the previous change was
-#   still awaiting payment is the case that surfaced it: Dodo answers ``409
-#   PENDING_PLAN_CHANGE_EXISTS``, which is a legible thing to tell a buyer, and
-#   ``POST /api/v1/sites/publish`` returned "Internal Server Error" instead. The
-#   mapping keeps the gateway's own message on the 4xx paths and refuses to
-#   dress an unclassifiable failure up as the caller's mistake.
-# Updated 2026-06-24 (security): warn (don't silently swallow) when a
-#   payment.succeeded event carries a non-int / missing ``total_amount`` — the
-#   safe-coerce-to-0 behavior is unchanged, but ops now get a log to triage.
-# Updated 2026-06-24 (BC-7): implemented the subscription surface
-#   (``create_subscription`` + ``cancel_subscription``) over
-#   ``client.subscriptions.*``, and extended ``verify_and_parse_webhook`` to
-#   return a ``SubscriptionEvent`` for a verified ``subscription.*`` delivery
-#   (plan_key from metadata, with a product_id reverse-map fallback off the
-#   configured plan->product mapping).
-# Updated 2026-10-02 (feat/partners-commissions, PH-13 review): ``create_one_time``
-# takes ``pin_currency`` — a partner client pay link pins its charge currency
-# (``billing_currency``) so the payment matches the link exactly. Top-ups unchanged.
-#
-# Updated 2026-06-24 (BC-9): ``verify_and_parse_webhook`` now also reads
-#   ``data.metadata.site_id`` onto the ``SubscriptionEvent`` — the discriminator
-#   that tells a PER-SITE annual sub (each published site has its own plan) from a
-#   WORKSPACE-plan sub. A per-site subscribe stamps ``site_id`` on the metadata;
-#   the service routes a delivery with one to the site, without one to the
-#   workspace path. No new SDK call — site subs reuse ``create_subscription``.
-# Updated 2026-06-28 (fix/billing-checkout-sessions): ``create_subscription`` now
-#   opens a Dodo CHECKOUT SESSION (``checkout_sessions.create``) instead of
-#   ``subscriptions.create(payment_link=True)``. The old call accepted no
-#   return_url, stranding the buyer after payment; the session carries return_url +
-#   cancel_url (threaded in from the caller's Origin) so the buyer is returned to
-#   the app. The recurring product rides as a ``product_cart`` line and the
-#   subscription is created at payment; the response ``session_id`` is carried on
-#   ``SubscriptionCheckout.subscription_id``. The webhook grant is untouched (it
-#   reads the subscription_id + metadata off the event body, not this response).
-#
-# Updated 2026-08-26 (feat/site-plans-as-addons): ``change_plan`` now forwards an
-#   ``addons`` cart to ``subscriptions.change_plan``, ALWAYS — including when it is
-#   empty. The SDK omits an unset parameter, and an omitted add-on list is not
-#   "leave the cart alone" at this gateway, it is "empty the cart". Forwarding
-#   unconditionally means the destructive case only happens when a caller asked
-#   for it.
-#
-# Updated 2026-09-02 (fix/billing-reversals-and-dunning, M1):
-#   ``verify_and_parse_webhook`` now recognizes a THIRD family — ``refund.*`` and
-#   ``dispute.*`` normalize to a ``ReversalEvent``. They cannot ride
-#   ``GatewayEvent``: a ``Refund`` puts its money on ``data.amount`` (optional
-#   int) while a ``Dispute`` puts it on ``data.amount`` as a STRING, neither has
-#   ``total_amount``, and a ``Dispute`` carries no ``metadata`` at all — so
-#   ``data.payment_id`` is the only field that can route a clawback back to a
-#   workspace. ``_reversal_amount`` reads both shapes and returns 0 for anything
-#   it cannot parse, which the service treats as "reverse the whole grant"
-#   rather than as a partial figure nobody stated.
+# SECURITY: the webhook secret and API key are never logged.
+
 from __future__ import annotations
 
 import json
@@ -406,6 +298,7 @@ class DodoProvider:
         metadata: dict,
         currency: str = "USD",
         pin_currency: bool = False,
+        return_url: str | None = None,
     ) -> OneTimeCheckout:
         if (
             not isinstance(amount_credits, int)
@@ -451,6 +344,9 @@ class DodoProvider:
         # ``pin_currency`` (PH-13 partner pay links) pins USD too: the payment must
         # be charged in exactly the currency and amount the link was made for.
         extra = {"billing_currency": currency} if currency == "INR" or pin_currency else {}
+        # Only when known: an empty return_url is not "no redirect" to Dodo.
+        if return_url:
+            extra["return_url"] = return_url
 
         client = self._client()
         try:
