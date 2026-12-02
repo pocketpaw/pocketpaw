@@ -530,6 +530,39 @@ async def test_remove_domain_writes_only_the_domain_fields(beanie_test_db):
     assert site.url == "https://live.example"
 
 
+async def test_domain_status_writes_only_the_domain_fields(beanie_test_db):
+    """The status poll must not roll back a concurrent publish either.
+
+    The Domains page calls ``domain_status`` every 15 s until a domain is live, which
+    is exactly when an owner is also likely to republish. The poll loads the row,
+    waits on Cloudflare, then writes; a full ``save()`` there carries the stale
+    ``url`` / ``build_status`` back over whatever the build wrote meanwhile.
+
+    MUTATION THAT BREAKS THIS: swapping the targeted ``set`` in ``domain_status`` back
+    to ``site.save()``.
+    """
+    site_id = await _make_site(pocket_id="pk-poll-race")
+    await sites_service.add_domain(
+        workspace_id="ws1", site_id=site_id, hostname="www.example.com", _cloudflare=_FakeCF()
+    )
+
+    class _RacingCF(_FakeCF):
+        async def get_hostname_status(self, hostname_id):
+            doc = await sites_service._load("ws1", site_id)
+            await doc.set({"build_status": "ok", "url": "https://live.example"})
+            return HostnameStatus.LIVE
+
+    status = await sites_service.domain_status(
+        workspace_id="ws1", site_id=site_id, hostname="www.example.com", _cloudflare=_RacingCF()
+    )
+
+    assert status.status == "live"
+    site = await sites_service._load("ws1", site_id)
+    assert site.domains[0].status == "live"
+    assert site.build_status == "ok"
+    assert site.url == "https://live.example"
+
+
 async def test_remove_domain_on_an_unconnected_hostname_is_a_404(beanie_test_db):
     """A hostname this site does not have is NotFound, not a silent success — a
     no-op here would let a typo report that a domain was disconnected while it kept

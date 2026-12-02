@@ -6999,7 +6999,10 @@ async def domain_status(
     status: HostnameStatus = await cf.get_hostname_status(dom.cf_hostname_id)
     was_live = dom.status == "live"
     dom.status = status.value
-    await site.save()
+    # Targeted ``set`` for the same reason ``add_domain`` uses one: the Domains page
+    # polls this every 15 s, and a full save from a doc loaded before the Cloudflare
+    # call rolls back a concurrent publish's url / build_status.
+    await site.set({"domains": [d.model_dump() for d in site.domains]})
     if was_live != (dom.status == "live"):
         # Into or out of ``live``: a DO site's allowed WebSocket origins changed,
         # and so did the hosts its Turnstile widget must cover.

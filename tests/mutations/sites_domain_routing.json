@@ -207,5 +207,14 @@
     "tests": [
       "tests/ee/sites/test_domain_routing.py::test_an_unstamped_site_that_never_deployed_gets_no_route"
     ]
+  },
+  {
+    "label": "status poll persists with a full save — rolls back a concurrent publish's url / build_status every 15 s while a domain is unfinished",
+    "file": "ee/pocketpaw_ee/sites/service.py",
+    "find": "    await site.set({\"domains\": [d.model_dump() for d in site.domains]})\n    if was_live != (dom.status == \"live\"):",
+    "replace": "    await site.save()\n    if was_live != (dom.status == \"live\"):",
+    "tests": [
+      "tests/ee/sites/test_domain_routing.py::test_domain_status_writes_only_the_domain_fields"
+    ]
   }
 ]
