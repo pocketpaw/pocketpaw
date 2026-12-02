@@ -1338,6 +1338,10 @@ renewal_date, partner_client_id, subscription_status, invoice_id}`.
   for a member, and **403** `partner.not_active` without an ACTIVE profile.
 - Short wallet: **402** `credits.insufficient`, nothing charged, the site keeps
   its plan.
+- Unpaid early-access workspace (free plan, nothing paid yet): **403**
+  `early_access.not_available`, nothing charged. This applies to every paid site
+  tier bought from the wallet (publish with a tier, a tier change, a renewal,
+  which lapses to free instead), because grant credits buy no paid tier.
 - Selling the sku a site already holds and pays for is a no-op apart from the
   client stamp: no second debit, no redeploy.
 - **409** `partners.site_on_plan` when the site is carried by the workspace
@@ -5909,6 +5913,7 @@ Refusals, all of them before a row exists and before money moves:
 | 422 | `sites.origin_required` | no usable origin survived normalization |
 | 422 | `sites.foreign_concierge_unsellable` | the catalog rung stopped selling a priced concierge |
 | 402 | `credits.insufficient` | the wallet cannot cover the month |
+| 403 | `early_access.not_available` | the workspace is unpaid early access; grant credits buy no paid tier |
 
 The two 403s on verification are **different codes on purpose**: "re-verify your
 domain" and "you never claimed this domain" are different instructions, and a

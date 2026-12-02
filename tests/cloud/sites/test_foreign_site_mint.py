@@ -199,13 +199,16 @@ async def test_a_failed_charge_leaves_no_site(mongo_db):  # noqa: ARG001
     carries ``plan_tier="staff"`` and is byte-identical to one somebody paid for,
     so nothing downstream could ever tell them apart."""
     ws = "ws-mint-broke"
-    await _verify_origin(ws)  # funded with nothing at all
+    # A paid workspace whose wallet is short. One credit of top_up makes it paid,
+    # so the refusal is the short wallet rather than the early-access rule.
+    await _fund(ws, 1)
+    await _verify_origin(ws)
 
     with pytest.raises(InsufficientCredits):
         await _mint(ws)
 
     assert await Site.find_one(Site.workspace == ws) is None, "no row survives a failed charge"
-    assert await credits_service.balance(ws) == 0
+    assert await credits_service.balance(ws) == 1
 
 
 async def test_a_charge_that_errors_for_any_other_reason_also_leaves_no_site(

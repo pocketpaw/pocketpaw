@@ -40,9 +40,13 @@ price for a paid tier (`site` 700, `staff` 1,900 credits a month); it carries no
 plan sites. Go, Pro and Pro Max pay only after using the sites their plan
 carries (Go 1, Pro 3, Pro Max 10, all at `staff`, no charge).
 
-The wallet is one balance. A site-plan debit does not tell early-access grant
-credits from paid ones and does not check `PAYMENTS_OPEN`, so a free workspace
-can spend its `EARLY_ACCESS_GRANT_CREDITS` on a `site` plan before payments open.
+Early-access grant credits cannot buy a paid tier. While a workspace is unpaid
+early access (free plan, no applied `top_up` or `subscription_grant`), buying,
+changing to or renewing `site`, `staff` or a partner rung answers 403
+`early_access.not_available` before any debit, with no flag needed. A due
+renewal on such a workspace lapses to the free floor; the site stays up. One
+top-up lifts it. Go, Pro and Pro Max are never early access, so their wallets
+pay as before, grant credits included.
 
 `tests/cloud/billing/test_open_payments_e2e.py` runs steps 1 to 3 against the
 real routers with only Dodo's HTTP mocked.
@@ -84,8 +88,8 @@ Treat every key here as a deploy env change followed by a redeploy, both ways.
    credits** (see Known gaps). Ship that client fix first or accept a dead end in
    chat for paying users.
 3. **Decided: free carries `sites`.** A free workspace can buy the $7 `site`
-   plan from its wallet without a subscription. Open question: grant credits
-   can pay for it too (see above).
+   plan from its wallet without a subscription, once it has paid credits (see
+   above: grant credits do not buy paid tiers).
 
 ## Flip order
 

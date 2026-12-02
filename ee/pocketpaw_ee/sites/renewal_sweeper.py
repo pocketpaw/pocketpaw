@@ -10,8 +10,9 @@
 # ``period_paid_usd`` records what was actually charged. Runs on the shared
 # 5-minute heartbeat (``pocketpaw_ee.extensions``).
 #
-# LAPSING IS GENTLE. A wallet that cannot cover the period, or a partner rung with
-# no price left to renew at, drops the site to the free floor (``cancelled``): the
+# LAPSING IS GENTLE. A wallet that cannot cover the period, an unpaid early-access
+# workspace (grant credits buy no paid tier), or a partner rung with no price left
+# to renew at, drops the site to the free floor (``cancelled``): the
 # badge returns, the custom domain stops resolving, the concierge goes quiet — but
 # THE SITE ITSELF IS NEVER TAKEN DOWN. Client-paid partner sites
 # (``billing_rail == "client"``) are never charged here; at their renewal date
@@ -39,7 +40,11 @@ from datetime import UTC, datetime
 
 from dateutil.relativedelta import relativedelta
 
-from pocketpaw_ee.cloud._core.errors import ConflictError, InsufficientCredits
+from pocketpaw_ee.cloud._core.errors import (
+    ConflictError,
+    EarlyAccessNotAvailable,
+    InsufficientCredits,
+)
 from pocketpaw_ee.cloud.models.site import Site as _SiteDoc
 
 logger = logging.getLogger(__name__)
@@ -268,7 +273,9 @@ async def sweep_site_renewals(*, now: datetime | None = None) -> dict[str, int]:
                 period_start=period,
                 member_id=None,
             )
-        except InsufficientCredits:
+        # An unpaid early-access workspace lapses like a short wallet: its grant
+        # credits buy no paid tier, and retrying would keep the paid extras on.
+        except (InsufficientCredits, EarlyAccessNotAvailable):
             # LAPSED. Drop to the free floor and stop trying; the site stays up.
             doc.subscription_status = "cancelled"
             doc.renewal_date = None
