@@ -26,12 +26,14 @@ WS = "ws_client_contract"
 
 
 def _settings(monkeypatch, **flags) -> None:
+    from pocketpaw_ee.cloud.credits import guards
     from pocketpaw_ee.cloud.entitlements import dto
 
     from pocketpaw.config import get_settings
 
     settings = get_settings().model_copy(update=flags)
     monkeypatch.setattr(dto, "get_settings", lambda: settings)
+    monkeypatch.setattr(guards, "get_settings", lambda: settings)
 
 
 def _entitlements_client() -> AsyncClient:

@@ -2619,10 +2619,11 @@ With both billing flags off the route skips the key lookup entirely. A stored
 gateway address the egress guard rejects refuses the turn with 422
 `byok.base_url_rejected` (route) or that code on the terminal frame (worker).
 
-`payments_open` (default off) tells the server whether customers can pay. While
-it is off, a workspace on the `free` plan whose ledger holds no applied `top_up`
-or `subscription_grant` is platform-funded early access, the group the
-early-access limits apply to. The server also takes no money while it is off:
+`payments_open` (default off) tells the server whether customers can pay. It
+does not decide early access: a workspace on the `free` plan whose ledger holds
+no applied `top_up` or `subscription_grant` is platform-funded early access, the
+group the early-access limits apply to, with payments open or closed. The server
+takes no money while `payments_open` is off:
 `POST /billing/topup`, `POST /billing/subscribe` and `POST /api/v1/partners/pay-link`
 return 403 `payments.closed` (an approved plan-change proposal records that as a
 failed outcome), and the Dodo
@@ -2699,8 +2700,8 @@ claim in `early_access_workspace_id` and `early_access_granted_at`.
 Some features spend on models or providers without writing to the credit
 ledger, so the wallet cannot bound them. For a platform-funded early-access
 workspace (the group defined above) they are refused instead, while the run-start
-gate is on (`billing_enforced` or `credits_enforced`). A paid workspace, or any
-workspace once `payments_open` is on, is not affected.
+gate is on (`billing_enforced` or `credits_enforced`). A paid workspace is not
+affected; opening payments alone does not lift the refusal.
 
 | Surface | What the caller gets |
 |---------|----------------------|
@@ -2820,16 +2821,20 @@ display only: every limit is enforced on the server.
 
 `GET /entitlements` carries the deployment's payment posture and the models a
 free workspace may use, both read from settings (`POCKETPAW_PAYMENTS_OPEN`,
-`POCKETPAW_FREE_MODEL_ALLOWLIST`) and the same for every workspace:
+`POCKETPAW_FREE_MODEL_ALLOWLIST`) and the same for every workspace, plus
+`early_access`, this workspace's own status: true while it is on the free plan
+with no applied `top_up` or `subscription_grant` in its ledger, whether payments
+are open or not:
 
 ```json
 {
   "workspace_id": "...",
   "plan": "free",
   "monthly_credit_allotment": 0,
-  "features": [],
+  "features": ["instinct", "pockets", "sessions", "sites"],
   "payments_open": false,
-  "free_model_allowlist": ["claude-haiku-4-5", "claude-haiku-4-5-20251001", "claude-sonnet-4-6"]
+  "free_model_allowlist": ["claude-haiku-4-5", "claude-haiku-4-5-20251001", "claude-sonnet-4-6"],
+  "early_access": true
 }
 ```
 

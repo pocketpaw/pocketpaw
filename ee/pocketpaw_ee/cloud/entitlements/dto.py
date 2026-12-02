@@ -105,7 +105,7 @@ class EntitlementsResponse(BaseModel):
     # own tier. Per-pocket visibility is ``sourceVisible`` on the pocket wire dict,
     # which is what a client should gate a Code tab on.
     site_source_visible: bool | None = None
-    # Deployment-wide early-access posture, from settings. ``payments_open``
+    # Deployment-wide payment posture, from settings. ``payments_open``
     # false means the client renders no upgrade, pricing or top-up surface;
     # ``free_model_allowlist`` is what a model picker offers a free workspace.
     # Both are display only: the server gates every refusal itself.

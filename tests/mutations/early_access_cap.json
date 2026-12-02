@@ -53,5 +53,35 @@
     "tests": [
       "tests/cloud/credits/test_platform_funded_free.py::test_unapplied_paid_entry_does_not_count"
     ]
+  },
+  {
+    "label": "payments_open ends early access for every workspace again",
+    "file": "ee/pocketpaw_ee/cloud/credits/guards.py",
+    "find": "    from pocketpaw_ee.cloud.credits import service as credits_service\n    from pocketpaw_ee.cloud.entitlements import service as entitlements_service\n\n    ent = await entitlements_service.resolve_entitlements(workspace_id)\n",
+    "replace": "    if get_settings().payments_open:\n        return False\n    from pocketpaw_ee.cloud.credits import service as credits_service\n    from pocketpaw_ee.cloud.entitlements import service as entitlements_service\n\n    ent = await entitlements_service.resolve_entitlements(workspace_id)\n",
+    "tests": [
+      "tests/cloud/credits/test_platform_funded_free.py::test_payments_open_keeps_unpaid_free_in_early_access",
+      "tests/cloud/credits/test_early_access_offledger.py::test_payments_open_keeps_the_deny_until_the_workspace_pays",
+      "tests/cloud/credits/test_early_access_client_contract.py::test_entitlements_early_access_follows_the_ledger"
+    ]
+  },
+  {
+    "label": "GET /entitlements drops early_access, so the client always reads false",
+    "file": "ee/pocketpaw_ee/cloud/entitlements/dto.py",
+    "find": "        early_access=early_access,\n",
+    "replace": "",
+    "tests": [
+      "tests/cloud/credits/test_early_access_client_contract.py::test_entitlements_early_access_follows_the_ledger"
+    ]
+  },
+  {
+    "label": "the free plan loses sites, so a free workspace cannot publish or buy a site",
+    "file": "ee/pocketpaw_ee/guards/abac.py",
+    "find": "    \"free\": {\"pockets\", \"sessions\", \"instinct\", \"sites\"},",
+    "replace": "    \"free\": {\"pockets\", \"sessions\", \"instinct\"},",
+    "tests": [
+      "tests/cloud/sites/test_free_workspace_sites.py",
+      "tests/cloud/test_plan_feature_gate.py::TestSitesFeatureGate::test_member_on_free_plan_can_access_sites"
+    ]
   }
 ]
