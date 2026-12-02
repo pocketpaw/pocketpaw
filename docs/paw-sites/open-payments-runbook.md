@@ -33,10 +33,13 @@ back out. Env key names only; values live in the secret store.
 4. Each month the renewal sweep debits the wallet again; a short wallet lapses
    the site to free.
 
-Who can buy a site plan from the wallet: only a workspace on Go, Pro or Pro Max,
-after it has used the sites its plan carries (Go 1, Pro 3, Pro Max 10, all at
-`staff`, no charge). The `free` workspace plan has no `sites` feature, so a free
-workspace cannot publish a site or buy a site plan at all. To get a first site,
+Who can buy a site plan from the wallet, per the code on `dev`: only a workspace
+on Go, Pro or Pro Max, after it has used the sites its plan carries (Go 1, Pro 3,
+Pro Max 10, all at `staff`, no charge). The `free` workspace plan has no `sites`
+feature (`guards/abac.py` `PLAN_FEATURES`), so a free workspace cannot publish a
+site or buy a site plan at all. A workspace's plan only changes through a
+subscription webhook or an operator. Not checked against prod: run
+`GET /api/v1/entitlements` on a workspace that owns a free site to confirm. To get a first site,
 a free user subscribes to Go (`POST /api/v1/billing/subscribe`, needs
 `dodo_plan_products`).
 
@@ -47,25 +50,25 @@ real routers with only Dodo's HTTP mocked.
 
 All read as `POCKETPAW_<NAME>` from the backend environment.
 
-| Key | What it does | Runtime-writable? |
-|---|---|---|
-| `DODO_PAYMENTS_API_KEY` | Dodo API key. Must belong to the same environment as `DODO_ENVIRONMENT`. | platform settings route |
-| `DODO_ENVIRONMENT` | `test_mode` (default) or `live_mode`. Picks the Dodo host. Webhooks grant only in `live_mode`. | platform settings route |
-| `DODO_WEBHOOK_SECRET` | Standard-Webhooks secret for the endpoint above. Per environment. | platform settings route |
-| `DODO_CREDIT_PRODUCT_ID` | Pay-what-you-want USD credits product. | platform settings route |
-| `DODO_CREDIT_PRODUCT_ID_INR` | Same, INR priced (partner INR top-ups). Optional. | env |
-| `FX_INR_PER_USD` | INR to credits conversion fallback. | env |
-| `DODO_PLAN_PRODUCTS` | JSON map plan key to recurring product id (`go`, `pro`, `pro_max`). Without it subscribe answers `billing.plan_product_unconfigured`. | platform settings route |
-| `DODO_BILLING_COUNTRY` | Prefilled checkout country (default `US`). | platform settings route |
-| `DODO_CHECKOUT_RETURN_BASE` | App origin to send buyers back to when the request had no Origin. | platform settings route |
-| `PUBLIC_BASE_URL` | Backend origin. Builds the return hop url; must be the public https host. | env |
-| `PAYMENTS_OPEN` | Master switch. Off: every checkout 403 `payments.closed`, webhooks grant nothing, client shows "Notify me". | env only (route refuses writes) |
-| `CREDITS_ENFORCED` | Chat runs refused at 0 credits or at the monthly ceiling. Nothing else. | env only |
-| `SITES_BILLING_ENFORCED` | Per-site paywall: custom domain gate and count cap, concierge, project download, badge removal toggle. | platform settings route |
-| `BILLING_ENFORCED` | Everything `CREDITS_ENFORCED` and `SITES_BILLING_ENFORCED` do, plus seat, pocket, connector, upload, storage and call caps for every workspace. | platform settings route |
-| `EARLY_ACCESS_GRANT_CREDITS` | One-time credits for new verified users (default 1,000). | env |
+| Key | What it does |
+|---|---|
+| `DODO_PAYMENTS_API_KEY` | Dodo API key. Must belong to the same environment as `DODO_ENVIRONMENT`. |
+| `DODO_ENVIRONMENT` | `test_mode` (default) or `live_mode`. Picks the Dodo host. Webhooks grant only in `live_mode`. |
+| `DODO_WEBHOOK_SECRET` | Standard-Webhooks secret for the endpoint above. Per environment. |
+| `DODO_CREDIT_PRODUCT_ID` | Pay-what-you-want USD credits product. |
+| `DODO_CREDIT_PRODUCT_ID_INR` | Same, INR priced (partner INR top-ups). Optional. |
+| `FX_INR_PER_USD` | INR to credits conversion fallback. |
+| `DODO_PLAN_PRODUCTS` | JSON map plan key to recurring product id (`go`, `pro`, `pro_max`). Without it subscribe answers `billing.plan_product_unconfigured`. |
+| `DODO_BILLING_COUNTRY` | Prefilled checkout country (default `US`). |
+| `DODO_CHECKOUT_RETURN_BASE` | App origin to send buyers back to when the request had no Origin. |
+| `PUBLIC_BASE_URL` | Backend origin. Builds the return hop url; must be the public https host. |
+| `PAYMENTS_OPEN` | Master switch. Off: every checkout 403 `payments.closed`, webhooks grant nothing, client shows "Notify me". The platform settings route refuses writes; change it in the deploy env. |
+| `CREDITS_ENFORCED` | Chat runs refused at 0 credits or at the monthly ceiling. Nothing else. The platform settings route refuses writes; change it in the deploy env. |
+| `SITES_BILLING_ENFORCED` | Per-site paywall: custom domain gate and count cap, concierge, project download, badge removal toggle. |
+| `BILLING_ENFORCED` | Everything `CREDITS_ENFORCED` and `SITES_BILLING_ENFORCED` do, plus seat, pocket, connector, upload, storage and call caps for every workspace. |
+| `EARLY_ACCESS_GRANT_CREDITS` | One-time credits for new verified users (default 1,000). |
 
-"Env only" means a change is a redeploy, both ways.
+Treat every key here as a deploy env change followed by a redeploy, both ways.
 
 ## Decide before you flip
 
@@ -83,7 +86,7 @@ All read as `POCKETPAW_<NAME>` from the backend environment.
 2. **The client still says "Notify me" when a paid workspace runs out of chat
    credits** (see Known gaps). Ship that client fix first or accept a dead end in
    chat for paying users.
-3. **Free workspaces cannot buy a site.** Decide whether that is the product
+3. **Free workspaces cannot buy a site** (per `dev` code, unverified in prod). Decide whether that is the product
    (Go is the entry to Sites) or whether `free` should carry `sites` so the $7
    plan is reachable without a subscription.
 
@@ -138,7 +141,7 @@ the publish path redeploys at once; a downgrade does not.
 ## Verify
 
 | After step | Check | Expect |
-|---|---|---|
+|---|---|
 | 2 | `GET /api/v1/entitlements` | `payments_open: false` |
 | 2 | `POST /api/v1/billing/topup` as owner | 403 `payments.closed` |
 | 2 | Dodo dashboard, webhook endpoint, send test event | 200 from our endpoint (a test event grants nothing) |

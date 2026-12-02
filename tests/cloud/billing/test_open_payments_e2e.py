@@ -6,8 +6,8 @@
 # an ``httpx.MockTransport`` answers it, so the URL, body and metadata the SDK
 # would put on the wire are what get asserted. The webhook is signed with the
 # configured secret and POSTed to the real public webhook router. Settings are
-# patched for EVERY module that bound ``get_settings``, so the router-built
-# provider, the billing service and the entitlements read all see one posture.
+# patched on the cached instance, so the router-built provider, the billing
+# service and the entitlements read all see one posture.
 #
 # Test mode never grants: ``_webhook_grants_allowed`` needs ``live_mode`` so a
 # public test card cannot mint real credits. A test-mode rehearsal therefore
@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import base64
 import json
-import sys
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -46,24 +45,24 @@ DODO_HOSTS = {"live_mode": "live.dodopayments.com", "test_mode": "test.dodopayme
 
 
 def _posture(monkeypatch, env: str) -> None:
-    """Open payments in ``env`` for every reader of ``pocketpaw.config.get_settings``."""
+    """Open payments in ``env`` for every reader of ``pocketpaw.config.get_settings``.
+
+    Patches the cached Settings instance itself, so every module sees the same
+    posture and monkeypatch restores it afterwards (nothing leaks to later tests).
+    """
     import pocketpaw.config as config
 
-    real = config.get_settings
-    settings = real().model_copy(
-        update={
-            "payments_open": True,
-            "dodo_environment": env,
-            "dodo_payments_api_key": "dodo_e2e_fake_key",
-            "dodo_webhook_secret": SECRET,
-            "dodo_credit_product_id": CREDIT_PRODUCT,
-        }
-    )
-    for mod in list(sys.modules.values()):
-        if getattr(mod, "get_settings", None) is real:
-            monkeypatch.setattr(mod, "get_settings", lambda *a, **k: settings)
-    # The billing conftest wraps this one; replace the wrapper too.
-    monkeypatch.setattr(billing_service, "get_settings", lambda *a, **k: settings)
+    settings = config.get_settings()
+    for key, value in {
+        "payments_open": True,
+        "dodo_environment": env,
+        "dodo_payments_api_key": "dodo_e2e_fake_key",
+        "dodo_webhook_secret": SECRET,
+        "dodo_credit_product_id": CREDIT_PRODUCT,
+    }.items():
+        monkeypatch.setattr(settings, key, value)
+    # The billing conftest forces live_mode through a wrapper; read the real settings.
+    monkeypatch.setattr(billing_service, "get_settings", config.get_settings)
 
 
 def _dodo_transport(monkeypatch) -> list[httpx.Request]:
