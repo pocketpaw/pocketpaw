@@ -105,12 +105,18 @@ class EntitlementsResponse(BaseModel):
     # own tier. Per-pocket visibility is ``sourceVisible`` on the pocket wire dict,
     # which is what a client should gate a Code tab on.
     site_source_visible: bool | None = None
-    # Deployment-wide early-access posture, from settings. ``payments_open``
+    # Deployment-wide payment posture, from settings. ``payments_open``
     # false means the client renders no upgrade, pricing or top-up surface;
     # ``free_model_allowlist`` is what a model picker offers a free workspace.
     # Both are display only: the server gates every refusal itself.
     payments_open: bool = False
     free_model_allowlist: list[str] = Field(default_factory=list)
+    # This workspace's own early-access status (``credits.guards.
+    # is_platform_funded_free``): plan ``free`` and nothing paid in its ledger.
+    # Stays true after payments open until the workspace tops up, so the client
+    # reads this rather than deriving it from ``payments_open``. Display only:
+    # the server gates every refusal itself.
+    early_access: bool = False
 
 
 def plan_tier_to_dto(tier: PlanTier) -> PlanTierResponse:
@@ -135,8 +141,12 @@ def plan_tier_to_dto(tier: PlanTier) -> PlanTierResponse:
     )
 
 
-def entitlements_to_dto(ent: Entitlements) -> EntitlementsResponse:
-    """Map a frozen ``domain.Entitlements`` to its wire DTO (features sorted)."""
+def entitlements_to_dto(ent: Entitlements, *, early_access: bool = False) -> EntitlementsResponse:
+    """Map a frozen ``domain.Entitlements`` to its wire DTO (features sorted).
+
+    ``early_access`` needs a ledger read, so the async caller works it out and
+    passes it in.
+    """
     return EntitlementsResponse(
         workspace_id=ent.workspace_id,
         plan=ent.plan,
@@ -150,6 +160,7 @@ def entitlements_to_dto(ent: Entitlements) -> EntitlementsResponse:
         site_source_visible=ent.site_source_visible,
         payments_open=get_settings().payments_open,
         free_model_allowlist=list(get_settings().free_model_allowlist),
+        early_access=early_access,
     )
 
 

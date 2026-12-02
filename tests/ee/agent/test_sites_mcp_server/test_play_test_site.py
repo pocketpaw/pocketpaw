@@ -657,7 +657,7 @@ def test_the_rate_window_slides() -> None:
 async def test_the_plan_gate_runs_first(ctx, world) -> None:
     with patch(
         "pocketpaw_ee.cloud.workspace.service.get_workspace_plan",
-        new=AsyncMock(return_value="free"),
+        new=AsyncMock(return_value="retired"),
     ):
         out = await _play({})
     assert out.get("is_error") is True and "Nothing was" not in _text(out)

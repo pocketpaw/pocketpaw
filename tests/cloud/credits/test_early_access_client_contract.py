@@ -3,7 +3,9 @@
 #
 # * GET /entitlements carries ``payments_open`` and ``free_model_allowlist``
 #   straight from settings, so the client can hide every upgrade surface and
-#   filter its model pickers without a second call.
+#   filter its model pickers without a second call, and ``early_access``, this
+#   workspace's own unpaid status from the ledger (true until it tops up, with
+#   payments open or not).
 # * POST /api/v1/early-access/notify stamps ``User.notify_plans_at`` once; a
 #   second call returns the same timestamp. No session is a 401.
 # * GET /auth/me carries ``early_access_granted_at`` and ``notify_plans_at``.
@@ -24,12 +26,14 @@ WS = "ws_client_contract"
 
 
 def _settings(monkeypatch, **flags) -> None:
+    from pocketpaw_ee.cloud.credits import guards
     from pocketpaw_ee.cloud.entitlements import dto
 
     from pocketpaw.config import get_settings
 
     settings = get_settings().model_copy(update=flags)
     monkeypatch.setattr(dto, "get_settings", lambda: settings)
+    monkeypatch.setattr(guards, "get_settings", lambda: settings)
 
 
 def _entitlements_client() -> AsyncClient:
@@ -85,6 +89,25 @@ async def test_entitlements_follow_the_settings(mongo_db, monkeypatch):  # noqa:
 
     assert body["payments_open"] is True
     assert body["free_model_allowlist"] == ["a", "b"]
+
+
+@pytest.mark.parametrize("payments_open", [False, True])
+async def test_entitlements_early_access_follows_the_ledger(
+    mongo_db,  # noqa: ARG001
+    monkeypatch,
+    payments_open,
+):
+    from pocketpaw_ee.cloud.credits import service as credits_service
+
+    _settings(monkeypatch, payments_open=payments_open)
+
+    async with _entitlements_client() as client:
+        before = (await client.get("/entitlements")).json()
+        await credits_service.grant(WS, 500, cause="top_up", idempotency_key="contract-top-up")
+        after = (await client.get("/entitlements")).json()
+
+    assert before["early_access"] is True, "an unpaid free workspace is early access"
+    assert after["early_access"] is False, "a top_up ends early access"
 
 
 async def test_notify_stamps_once_and_repeats_the_same_time(mongo_db):  # noqa: ARG001

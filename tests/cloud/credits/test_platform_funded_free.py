@@ -46,9 +46,17 @@ async def test_paid_plan_is_not_platform_funded(mongo_db, monkeypatch):  # noqa:
     assert await guards.is_platform_funded_free(ws) is False
 
 
-async def test_payments_open_means_not_platform_funded(mongo_db, monkeypatch):  # noqa: ARG001
+async def test_payments_open_keeps_unpaid_free_in_early_access(mongo_db, monkeypatch):  # noqa: ARG001
+    """Opening payments does not end early access for a workspace that never paid."""
     _posture(monkeypatch, payments_open=True)
     ws = await _workspace("free")
+    assert await guards.is_platform_funded_free(ws) is True
+
+
+async def test_payments_open_top_up_ends_early_access(mongo_db, monkeypatch):  # noqa: ARG001
+    _posture(monkeypatch, payments_open=True)
+    ws = await _workspace("free")
+    await credits.grant(ws, 500, cause="top_up", idempotency_key="paid-open-top-up")
     assert await guards.is_platform_funded_free(ws) is False
 
 

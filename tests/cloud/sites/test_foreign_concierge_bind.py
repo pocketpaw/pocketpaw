@@ -680,7 +680,10 @@ async def test_a_failed_charge_leaves_nothing_to_resolve_on_the_next_bind(store)
     consequence visible: an unpaid survivor would be resolved by the next call and
     hand the customer a concierge nobody ever bought."""
     ws = "ws-bind-broke"
-    await _verify_origin(ws)  # funded with nothing
+    # Paid (one credit of top_up) but short, so the refusal is the wallet, not
+    # the early-access rule.
+    await _fund(ws, 1)
+    await _verify_origin(ws)
 
     with pytest.raises(InsufficientCredits):
         await _bind(ws)
@@ -689,7 +692,7 @@ async def test_a_failed_charge_leaves_nothing_to_resolve_on_the_next_bind(store)
     await _fund(ws)
     site = await _bind(ws)
     assert site.subscription_status == "active"
-    assert await credits_service.balance(ws) == _FUNDED - _PRICE_CREDITS
+    assert await credits_service.balance(ws) == 1 + _FUNDED - _PRICE_CREDITS
 
 
 # --------------------------------------------------------------------------- #

@@ -176,15 +176,16 @@ _CLOUDFLARE_BUILD_REL = ".svelte-kit/cloudflare"
 # scope is the pocket it is published from.
 _VERSION_SCOPE_TYPE = "pocket"
 
-# Sites is a plan-gated feature: it unlocks with the "sites" plan feature (go+ on
-# the consumer ladder — Paw Go gets a site). NOTE: this used to be the "fabric"
+# Sites is a plan-gated feature: it unlocks with the "sites" plan feature (every
+# tier, free included; a free workspace pays for paid site tiers from its wallet,
+# and a plan string outside PLAN_FEATURES is still denied). NOTE: this used to be the "fabric"
 # flag, but that flag was overloaded (it also gated the enterprise-only Fabric
 # ontology), so Sites + Leads were decoupled onto their own "sites" flag. The REST
 # router (sites/router.py) gates every endpoint with require_plan_feature("sites"),
 # but the chat agent creates + publishes sites IN-PROCESS via the sites_manager MCP
 # tools, which never pass through that HTTP router. Without a service-level gate a
-# free-plan workspace could create and deploy a live site that GET /sites then
-# 403'd — a created-but-invisible resource. require_sites_plan() closes that
+# workspace the HTTP gate denies could create and deploy a live site that GET
+# /sites then 403'd — a created-but-invisible resource. require_sites_plan() closes that
 # asymmetry at the service chokepoint so the in-process write paths are gated
 # identically to HTTP.
 _SITES_PLAN_FEATURE = "sites"
@@ -1724,7 +1725,7 @@ async def require_sites_plan(workspace_id: str) -> None:
     create MCP handlers). Reads the plan with the SAME source of truth
     (``workspace_service.get_workspace_plan``) and the SAME feature table
     (``guards.abac.PLAN_FEATURES``) as the HTTP ``require_plan_feature("sites")``
-    dependency, so a free-plan caller is denied identically whether it arrives
+    dependency, so a denied caller is denied identically whether it arrives
     over REST or through the chat agent. A missing workspace surfaces as NotFound
     (mirroring the HTTP gate), and the error message names the minimum plan that
     unlocks Sites. Imports are local to keep the sites service importable without
@@ -1737,8 +1738,8 @@ async def require_sites_plan(workspace_id: str) -> None:
         raise NotFound("workspace", workspace_id)
     if _SITES_PLAN_FEATURE not in PLAN_FEATURES.get(plan, set()):
         # Name the minimum plan that unlocks the feature, like the HTTP gate.
-        # Walks the consumer ladder cheapest-first; ``sites`` lives on go+, so
-        # this resolves to "Go".
+        # Walks the consumer ladder cheapest-first. Every tier carries ``sites``
+        # today, so only a plan string outside PLAN_FEATURES lands here.
         needed = next(
             (
                 p
@@ -2680,13 +2681,13 @@ async def publish(
     republish can re-apply it. ``None`` (the default) publishes a normal,
     non-editable site (empty ``builder_origin`` on the doc, no bridge).
 
-    Gated on the workspace's plan: Sites is the "sites" feature (go+), so a
-    free-plan workspace is rejected with Forbidden('plan.feature_denied') here —
+    Gated on the workspace's plan: Sites is the "sites" feature, so a workspace
+    whose plan lacks it is rejected with Forbidden('plan.feature_denied') here —
     BEFORE any pocket read, generation, or deploy. Both ``publish_pocket`` (REST +
     MCP) and direct service callers funnel through ``publish``, so this one gate
     covers every in-process publish path."""
     # Plan gate FIRST — before any pocket read, name resolution, generation, or
-    # deploy — so a free-plan caller is denied identically to the HTTP router's
+    # deploy — so a denied caller is denied identically to the HTTP router's
     # require_plan_feature("sites") gate. Every in-process publish path (REST,
     # MCP publish, direct callers) funnels through here.
     await require_sites_plan(workspace_id)

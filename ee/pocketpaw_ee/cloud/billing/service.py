@@ -63,6 +63,7 @@ from pymongo.errors import DuplicateKeyError
 from pocketpaw.config import get_settings  # type: ignore[import-untyped]
 from pocketpaw_ee.cloud._core.errors import (
     ConflictError,
+    EarlyAccessNotAvailable,
     Forbidden,
     NoActiveSubscription,
     ValidationError,
@@ -670,6 +671,12 @@ async def charge_site_plan_credits(
     telling the buyer to complete a checkout that was never opened. The wallet is
     already funded and is already what everything else in the product spends.
 
+    EARLY ACCESS BUYS NO PAID TIER. An unpaid early-access workspace
+    (``credits.guards.is_platform_funded_free``) is refused with
+    ``EarlyAccessNotAvailable`` (403) before any debit, whatever the flags say.
+    Every purchase, tier change and renewal routes through here, so this is the
+    one place the rule lives.
+
     STRICT, not overdraftable: this is a discretionary purchase, not metered
     compute that has already been consumed. An underfunded wallet raises
     ``InsufficientCredits`` (402) with ZERO side effects — no ledger row, no
@@ -689,6 +696,14 @@ async def charge_site_plan_credits(
             "billing.site_plan_not_priced",
             f"Site tier '{tier_key}' has no price to charge.",
         )
+    # Early-access grant credits are platform money, and the wallet cannot tell
+    # them from paid ones, so an unpaid early-access workspace buys no paid tier
+    # until it tops up or subscribes. Not gated on any enforcement flag: this is
+    # about what grant credits may buy, not about metering.
+    from pocketpaw_ee.cloud.credits.guards import is_platform_funded_free
+
+    if await is_platform_funded_free(workspace_id):
+        raise EarlyAccessNotAvailable()
     return await credits_service.debit(
         workspace=workspace_id,
         amount=amount,

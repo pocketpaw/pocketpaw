@@ -20,9 +20,9 @@
 #      tests/cloud/billing/test_dodo_webhook.py.
 #
 # The Sites publish entitlement gate is the EXISTING ``require_sites_plan`` (the
-# "sites" plan feature, go+), which ``publish`` runs FIRST — before any
-# Site insert. go+ HAS sites; free does NOT, so the negative case is a real
-# end-to-end gate test (no patching of the gate). Real Workspace + Pocket docs are
+# "sites" plan feature, every catalog tier), which ``publish`` runs FIRST — before
+# any Site insert. A plan string outside the catalog has no sites, so the negative
+# case is a real end-to-end gate test (no patching of the gate). Real Workspace + Pocket docs are
 # seeded so the gate, the pocket read, and the per-site sub all run against live
 # Beanie. The Dodo subscription provider is injected (a mock) so no network call
 # happens; the webhook path signs with the REAL standardwebhooks library so the
@@ -362,8 +362,9 @@ async def test_publish_defaults_to_base_tier(mongo_db):
 async def test_publish_without_entitlement_is_forbidden_and_creates_no_site(mongo_db):
     from pocketpaw_ee.cloud._core.errors import Forbidden
 
-    # free does NOT have the "sites" (Sites) feature → the gate denies.
-    ws = await _make_workspace(plan="free")
+    # Every catalog tier carries "sites"; a plan string outside the catalog
+    # (a retired tier) does not, so the gate denies it.
+    ws = await _make_workspace(plan="retired")
     pocket_id = await _make_pocket(workspace_id=ws)
 
     with pytest.raises(Forbidden) as exc:

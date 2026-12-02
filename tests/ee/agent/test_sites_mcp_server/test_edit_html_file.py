@@ -341,7 +341,7 @@ class TestEditHandler:
             patch.object(mcp, "_identity", return_value=("ws1", "u1")),
             patch(
                 "pocketpaw_ee.cloud.workspace.service.get_workspace_plan",
-                new=AsyncMock(return_value="free"),
+                new=AsyncMock(return_value="retired"),
             ),
             patch("pocketpaw_ee.sites.service.edit_html_file", new=fake),
         ):

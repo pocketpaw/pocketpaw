@@ -22,9 +22,11 @@
 #   ``{"code", "message"}``, ``mark_terminal(failed)``, stream TTL, each
 #   best-effort).
 # * ``is_platform_funded_free`` is the one definition of an unpaid early-access
-#   workspace: plan ``free``, ``payments_open`` off, no applied ``top_up`` or
-#   ``subscription_grant``. ``early_access_denial`` refuses the spend surfaces
-#   the ledger never meters for such a workspace (403
+#   workspace: plan ``free`` and no applied ``top_up`` or ``subscription_grant``
+#   in its ledger. ``payments_open`` does not enter it, so opening payments keeps
+#   unpaid workspaces under the early-access guards until they pay.
+#   ``early_access_denial`` refuses the spend surfaces the ledger never meters
+#   for such a workspace (403
 #   ``early_access.not_available``), under the same flags as the gate.
 # * Free runs (platform-funded, unpaid): ``free_run_bounds`` gives ``run_core``
 #   the turn cap and starting wallet; ``free_run_token_limit`` sizes the token
@@ -307,16 +309,13 @@ async def refuse_run(
 async def is_platform_funded_free(workspace_id: str) -> bool:
     """True when ``workspace_id`` is an unpaid early-access workspace.
 
-    All three must hold: the workspace resolves to the ``free`` plan, payments
-    are closed (``payments_open`` is off), and its ledger holds no applied
-    ``top_up`` or ``subscription_grant``. An unknown or missing workspace
-    resolves to ``free`` (the entitlements resolver fails closed), so it counts
-    as unpaid. The ledger leg cannot trip while payments are closed; it keeps
-    the answer right once they open.
+    Both must hold: the workspace resolves to the ``free`` plan, and its ledger
+    holds no applied ``top_up`` or ``subscription_grant``. An unknown or missing
+    workspace resolves to ``free`` (the entitlements resolver fails closed), so it
+    counts as unpaid. ``payments_open`` is deliberately not a leg: opening
+    payments does not end early access for everyone, only for a workspace that
+    has actually paid.
     """
-    if get_settings().payments_open:
-        return False
-
     from pocketpaw_ee.cloud.credits import service as credits_service
     from pocketpaw_ee.cloud.entitlements import service as entitlements_service
 

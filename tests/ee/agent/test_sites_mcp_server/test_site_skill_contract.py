@@ -325,10 +325,10 @@ async def test_the_plan_refusal_names_the_real_upgrade_path(monkeypatch) -> None
     from pocketpaw_ee.cloud.workspace import service as workspace_service
     from pocketpaw_ee.sites import service
 
-    async def _free(_workspace_id: str) -> str:
-        return "free"
+    async def _retired(_workspace_id: str) -> str:
+        return "retired"
 
-    monkeypatch.setattr(workspace_service, "get_workspace_plan", _free)
+    monkeypatch.setattr(workspace_service, "get_workspace_plan", _retired)
     with pytest.raises(Forbidden) as exc:
         await service.require_sites_plan("ws1")
     assert "Settings → Billing" in exc.value.message
