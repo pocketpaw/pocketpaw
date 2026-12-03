@@ -433,6 +433,8 @@ async def update_lead(
         doc = await _LeadDoc.find_one(query)
         if doc is None:
             return None
+    if update.get("read_at") is not None:
+        await _sync_bell(workspace_id, [lead_id])
     if "status" in update:
         await event_bus.emit(
             "lead.updated",
@@ -448,12 +450,46 @@ async def update_lead(
 
 
 async def mark_all_read(workspace_id: str, site_id: str) -> int:
-    """Mark every unread lead on this workspace's site read; returns how many."""
-    result = await _LeadDoc.get_pymongo_collection().update_many(
-        {"workspace": workspace_id, "site_id": site_id, "read_at": None},
+    """Mark every unread lead on this workspace's site read; returns how many.
+    The ids are read first so the bell rows of exactly those leads follow."""
+    coll = _LeadDoc.get_pymongo_collection()
+    query = {"workspace": workspace_id, "site_id": site_id, "read_at": None}
+    ids = [d["_id"] async for d in coll.find(query, {"_id": 1})]
+    if not ids:
+        return 0
+    result = await coll.update_many(
+        {**query, "_id": {"$in": ids}}, {"$set": {"read_at": datetime.now(UTC)}}
+    )
+    await _sync_bell(workspace_id, [str(i) for i in ids])
+    return int(result.modified_count)
+
+
+async def mark_read_by_id(workspace_id: str, lead_id: str) -> bool:
+    """Mark one lead read from its bell row (which knows the lead id but not the
+    lead's stored site key). Keeps the first read time; the other recipients'
+    bell rows follow. True when the lead flipped."""
+    oid = _oid(lead_id)
+    if oid is None:
+        return False
+    result = await _LeadDoc.get_pymongo_collection().update_one(
+        {"_id": oid, "workspace": workspace_id, "read_at": None},
         {"$set": {"read_at": datetime.now(UTC)}},
     )
-    return int(result.modified_count)
+    if not result.modified_count:
+        return False
+    await _sync_bell(workspace_id, [lead_id])
+    return True
+
+
+async def _sync_bell(workspace_id: str, lead_ids: list[str]) -> None:
+    """The bell follows the lead: its rows go read for every recipient. Never
+    fails the lead write. Local import: the notification outbox imports leads."""
+    try:
+        from pocketpaw_ee.cloud.notifications import service as notifications_service
+
+        await notifications_service.mark_read_for_source(workspace_id, "lead", lead_ids)
+    except Exception:
+        logger.warning("lead -> bell read sync failed", exc_info=True)
 
 
 async def lead_payload(workspace_id: str, lead_id: str) -> dict[str, Any] | None:
@@ -504,5 +540,6 @@ __all__ = [
     "lead_payload",
     "list_for_site",
     "mark_all_read",
+    "mark_read_by_id",
     "update_lead",
 ]

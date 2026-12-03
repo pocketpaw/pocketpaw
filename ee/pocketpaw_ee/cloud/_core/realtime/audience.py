@@ -457,7 +457,7 @@ class AudienceResolver:
         # from a second tab / a teammate / an import is invisible without the bus.
         # Payloads carry {workspace_id, site_id, pocket_id, owner, ...}; the client
         # keys the gallery row off site_id / pocket_id.
-        if t in {"site.created", "site.published"}:
+        if t in {"site.created", "site.published", "paw_bar.conversation.updated"}:
             if wid := d.get("workspace_id"):
                 return await self._workspace(wid)
             return []

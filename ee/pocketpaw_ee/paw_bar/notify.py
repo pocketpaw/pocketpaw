@@ -16,6 +16,13 @@
 # signed webhook, with the workspace config as the fallback. The site is found
 # from the widget's pocket.
 #
+# The conversation's ``unread_for_owner`` is the truth for its read state; the
+# bell follows it. ``conversation_read`` clears the bell rows when the owner
+# reads or replies; ``mark_conversation_read`` is the reverse, for one bell row
+# read by hand. ``emit_conversation_updated`` sends the inbox its realtime
+# ``paw_bar.conversation.updated``. Bell rows are keyed per visitor
+# (widget:customer_ref), so reading one thread clears that visitor's rows.
+#
 # EVERY function here is fail-soft and never raises. A visitor's turn must not
 # depend on the owner's bookkeeping: the worst acceptable outcome of a broken
 # notifier is an owner who finds the conversation on their next inbox visit;
@@ -299,10 +306,72 @@ async def notify_spend_cap_reached(
         return False
 
 
+async def emit_conversation_updated(workspace_id: str, conversation: Any) -> None:
+    """Tell the owner's inbox a conversation changed. Never raises."""
+    try:
+        from pocketpaw_ee.cloud._core.realtime.emit import emit
+        from pocketpaw_ee.cloud._core.realtime.events import PawBarConversationUpdated
+
+        last = max(
+            str(getattr(conversation, "last_visitor_at", "") or ""),
+            str(getattr(conversation, "last_owner_at", "") or ""),
+        )
+        await emit(
+            PawBarConversationUpdated(
+                data={
+                    "workspace_id": workspace_id,
+                    "widget_id": conversation.widget_id,
+                    "customer_ref": conversation.customer_ref,
+                    "conversation_id": getattr(conversation, "id", "") or "",
+                    "unread_for_owner": int(conversation.unread_for_owner or 0),
+                    "last_message_at": last,
+                }
+            )
+        )
+    except Exception:
+        logger.warning("paw_bar.conversation.updated emit failed", exc_info=True)
+
+
+async def conversation_read(workspace_id: str, widget_id: str, customer_ref: str) -> None:
+    """The owner read this conversation: its bell rows follow. Never raises."""
+    try:
+        from pocketpaw_ee.cloud.notifications import service as notifications_service
+
+        await notifications_service.mark_read_for_source(
+            workspace_id, NOTIFY_SOURCE_TYPE, [f"{widget_id}:{customer_ref}"]
+        )
+    except Exception:
+        logger.warning("conversation -> bell read sync failed", exc_info=True)
+
+
+async def mark_conversation_read(workspace_id: str, source_id: str) -> None:
+    """One bell row was read by hand: clear the visitor's active conversation's
+    unread count, and let the other recipients' rows follow. Never raises."""
+    widget_id, _, customer_ref = source_id.rpartition(":")
+    if not widget_id or not customer_ref:
+        return
+    try:
+        from pocketpaw_ee.api import get_paw_bar_store
+
+        updated = await get_paw_bar_store().update_conversation(
+            widget_id, customer_ref, workspace_id=workspace_id, unread_for_owner=0
+        )
+    except Exception:
+        logger.warning("bell -> conversation read sync failed", exc_info=True)
+        return
+    if updated is None:
+        return
+    await conversation_read(workspace_id, widget_id, customer_ref)
+    await emit_conversation_updated(workspace_id, updated)
+
+
 __all__ = [
     "NOTIFY_NEEDS_HUMAN",
     "NOTIFY_NEW_CONVERSATION",
     "NOTIFY_SOURCE_TYPE",
+    "conversation_read",
+    "emit_conversation_updated",
+    "mark_conversation_read",
     "NOTIFY_SPEND_CAP",
     "NOTIFY_SPEND_CAP_SOURCE_TYPE",
     "NOTIFY_VISITOR_REPLY",

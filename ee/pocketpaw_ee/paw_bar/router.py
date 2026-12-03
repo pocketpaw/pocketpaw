@@ -3666,6 +3666,12 @@ async def patch_site_conversation(
             before=before,
             after=updated,
         )
+        from pocketpaw_ee.paw_bar import notify
+
+        # The thread is the truth for read state; the bell follows it.
+        if "unread_for_owner" in fields:
+            await notify.conversation_read(workspace_id, widget.id, customer_ref)
+        await notify.emit_conversation_updated(workspace_id, conversation)
     # Resolve the display email the same way the LIST does, so a client that
     # re-renders a row from this echo doesn't watch a named visitor turn back into
     # an anonymous handle.
@@ -3782,6 +3788,11 @@ async def post_site_conversation_reply(
         before=before,
         after=updated,
     )
+    from pocketpaw_ee.paw_bar import notify
+
+    # Replying reads the thread, so its bell rows follow; the inbox hears it live.
+    await notify.conversation_read(workspace_id, widget.id, customer_ref)
+    await notify.emit_conversation_updated(workspace_id, conversation)
 
     _pending, emails = await _decision_side_data(widget, [customer_ref])
     return ConversationReplyResponse(
@@ -6061,6 +6072,9 @@ async def concierge_chat(body: ConciergeChatRequest, request: Request) -> Stream
         # read above established.
         if refreshed is not None:
             conversation = refreshed
+            from pocketpaw_ee.paw_bar import notify
+
+            await notify.emit_conversation_updated(ctx.workspace_id, refreshed)
     except Exception:
         logger.warning("conversation state upsert failed (non-fatal)", exc_info=True)
 

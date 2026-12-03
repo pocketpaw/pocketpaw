@@ -1317,3 +1317,14 @@ class GrowthBlueprintUpdated(Event):
 @dataclass
 class GrowthResearchBatchUpdated(Event):
     EVENT_TYPE: ClassVar[str] = "growth.research_batch.updated"
+
+
+# Paw Bar concierge inbox. Emitted when a conversation changes for the owner: a
+# visitor turn bumps ``unread_for_owner``, the owner replies, or the thread is
+# marked read (PATCH or its bell row). Routed to the workspace's members.
+# data: workspace_id, widget_id, customer_ref, conversation_id,
+#       unread_for_owner, last_message_at (ISO, the later of the visitor's and
+#       the owner's last line). No message text rides along.
+@dataclass
+class PawBarConversationUpdated(Event):
+    EVENT_TYPE: ClassVar[str] = "paw_bar.conversation.updated"
