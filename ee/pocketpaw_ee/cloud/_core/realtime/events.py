@@ -742,6 +742,13 @@ class CallAssistantState(Event):
     EVENT_TYPE: ClassVar[str] = "call.assistant_state"
 
 
+# Companion voice (1:1 voice room, livekit/companion.py); payload {user_id, room,
+# state} with state listening | thinking | talking | idle. Only the user sees it.
+@dataclass
+class CompanionVoiceState(Event):
+    EVENT_TYPE: ClassVar[str] = "companion.voice_state"
+
+
 # Meetings — the realtime ``meeting.updated`` the meetings service emits.
 # Every other ``meeting.*`` event is owned by ``meetings/events.py``.
 @dataclass

@@ -543,6 +543,7 @@ def mount_cloud(app: FastAPI) -> None:
         router as lead_notifications_router,
     )
     from pocketpaw_ee.cloud.leads.router import router as leads_router
+    from pocketpaw_ee.cloud.livekit.companion import router as companion_voice_router
     from pocketpaw_ee.cloud.livekit.router import router as livekit_router
     from pocketpaw_ee.cloud.member_day_digest.router import router as member_day_digest_router
     from pocketpaw_ee.cloud.mission_control.router import router as mission_control_router
@@ -590,6 +591,8 @@ def mount_cloud(app: FastAPI) -> None:
     app.include_router(file_versions_router, prefix="/api/v1")
     app.include_router(mission_control_router, prefix="/api/v1")
     app.include_router(livekit_router, prefix="/api/v1")
+    # Companion voice spike: 404 unless COMPANION_VOICE is set.
+    app.include_router(companion_voice_router, prefix="/api/v1")
     # Pocket outcomes — GET /api/v1/outcomes count surface (RFC 05 M2b.2).
     app.include_router(outcomes_router, prefix="/api/v1")
     # Decision graph — Slice 1 ships only GET /api/v1/decisions/_ping;
