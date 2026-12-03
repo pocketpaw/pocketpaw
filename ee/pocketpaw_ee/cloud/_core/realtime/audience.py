@@ -457,7 +457,16 @@ class AudienceResolver:
         # from a second tab / a teammate / an import is invisible without the bus.
         # Payloads carry {workspace_id, site_id, pocket_id, owner, ...}; the client
         # keys the gallery row off site_id / pocket_id.
-        if t in {"site.created", "site.published", "paw_bar.conversation.updated"}:
+        if t in {"site.created", "site.published"}:
+            if wid := d.get("workspace_id"):
+                return await self._workspace(wid)
+            return []
+
+        # --- Paw Bar concierge inbox --------------------------------------------
+        # A conversation changed for the owner (visitor turn, owner reply, read).
+        # Workspace-scoped like the /sites gallery: every member with the inbox
+        # open refetches instead of polling. No workspace_id, no audience.
+        if t == "paw_bar.conversation.updated":
             if wid := d.get("workspace_id"):
                 return await self._workspace(wid)
             return []

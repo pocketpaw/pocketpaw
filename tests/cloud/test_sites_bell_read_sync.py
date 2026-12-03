@@ -190,3 +190,16 @@ async def test_visitor_turn_emits_conversation_updated(recording_bus):
         "unread_for_owner": 3,
         "last_message_at": "2026-12-03T10:00:00",
     }
+
+
+async def test_conversation_updated_reaches_workspace_members_only():
+    from pocketpaw_ee.cloud._core.realtime.audience import AudienceResolver
+    from pocketpaw_ee.cloud._core.realtime.events import PawBarConversationUpdated
+
+    async def ws_members(wid: str) -> list[str]:
+        return {"ws-1": ["a", "b"]}.get(wid, [])
+
+    r = AudienceResolver(workspace_members=ws_members)
+    ev = PawBarConversationUpdated(data={"workspace_id": "ws-1", "widget_id": "w1"})
+    assert set(await r.audience(ev)) == {"a", "b"}
+    assert await r.audience(PawBarConversationUpdated(data={"widget_id": "w1"})) == []
