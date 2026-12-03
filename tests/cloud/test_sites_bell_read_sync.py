@@ -34,6 +34,7 @@ async def _lead() -> str:
             "site_id": SITE_ID,
             "form_type": "lead",
             "properties": {},
+            "source": {"form_type": "lead", "site_id": SITE_ID},
             "read_at": None,
         }
     )
