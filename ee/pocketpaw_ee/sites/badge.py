@@ -1,102 +1,28 @@
 # ee/pocketpaw_ee/sites/badge.py — the FREE-TIER ATTRIBUTION BADGE: the
-# server-rendered "Built with PocketPaw" mark every un-upgraded site carries.
+# server-rendered "Made with Paw Sites" pill every un-upgraded site carries,
+# linking to the Paw Sites builder (BADGE_HREF). Removing it is what the paid
+# per-site plan sells, so this module is an enforcement gate, not decoration.
 #
-# The badge links to the Paw Sites builder (BADGE_HREF), so a visitor who
-# likes a site lands where they can make one.
+# Shape mirrors ``paw_bar/embed.py``: inject into the built static tree between
+# build and deploy, so the artifact that lands is already correct. The failure
+# posture is the inverse: the badge FAILS CLOSED. An undecodable or unwritable page
+# raises ``BadgeInjectionError`` and the publish aborts before deploy, because a
+# badge that fails open is bypassed by making injection fail. The one non-fatal
+# case is an empty/missing output root, which the deploy resolves its upload source
+# from too (``resolve_static_output_rel``), so nothing ships from it either.
 #
-# This is the enforcement half of the free tier. Removing the badge is what the
-# paid per-site plan sells, so the badge is not decoration — it is the only thing
-# separating free from paid, and it is treated as a gate, not a garnish.
+# LOCK / LOOK / GUARD. The anchor and every child (mark, path, text) carry an
+# inline ``!important`` lock on each property that could hide them; inline
+# ``!important`` outranks the customer's own stylesheet, which we build from. A
+# scoped ``<style>`` carries the look (``:hover``, reduced motion), which is
+# harmless to restyle. The guard rule neutralises the pseudo-element overlay, the
+# one vector with no element to lock. The badge is markup, never a script, and
+# the mark is inline SVG, so nothing is fetched.
 #
-# SHAPE MIRRORS ``paw_bar/embed.py`` DELIBERATELY: both inject into the built
-# static tree between the build and the deploy, so the artifact that lands is
-# already correct — no second deploy, no post-publish patch. Read that module
-# first; this one is its sibling.
-#
-# ...AND INVERTS ITS FAILURE POSTURE, WHICH IS THE WHOLE POINT. The concierge bar
-# is failure-SOFT on purpose ("a site going live matters more than its bar"). The
-# badge is failure-CLOSED on every page that will actually ship: an unwritable
-# file or a page that will not decode raises ``BadgeInjectionError`` and the
-# publish aborts before deploy. A badge that fails open is not an enforcement
-# mechanism — the exploit is simply to make injection fail and walk away with a
-# free unbadged site.
-#
-# The ONE case that is not fatal is an empty/missing output root, and that is
-# reasoned rather than lenient: this module resolves its root through the same
-# ``resolve_static_output_rel`` that ``sites.local_server`` and the Cloudflare
-# deploy resolve their UPLOAD source from. No tree means the deploy ships nothing
-# from that root either, so there is no state where the badge finds nothing and a
-# real page still goes live. See ``inject_into_tree`` — and do not restore a raise
-# there without re-checking that the deploy still reads the same root.
-#
-# SERVER-RENDERED, NOT CSS-HIDEABLE (the spec's words). Two consequences:
-#   * the badge is raw HTML in the document, never a ``<script>`` that draws it —
-#     a JS-blocked visitor still sees it, and there is no loader to 404.
-#   * every property that could hide it (``display``/``visibility``/``opacity``/
-#     ``position``/``z-index``/size) is inline AND ``!important``. The realistic
-#     attack is not editing our artifact (customers never touch it) — it is a
-#     rule in the customer's OWN stylesheet, which we build from. Inline
-#     ``!important`` outranks any author stylesheet, which closes that vector.
-#
-# THE LOCK / LOOK SPLIT. The snippet is a scoped ``<style>`` block plus the
-# anchor. The anchor carries the lock inline; the block carries appearance,
-# ``:hover`` and ``prefers-reduced-motion``, none of which a style attribute can
-# express. Enforcement therefore lives entirely in the part no stylesheet can
-# beat, and the part a customer CAN restyle is the part where restyling is
-# harmless. The mark is an inline SVG (from docs/public/favicon.svg) rather than
-# an ``<img>``: no second request, so a strict CSP or a blocked host cannot leave
-# a broken box where the brand goes.
-#
-# GATED PER SITE, off ``SitePlanTier.badge_removal`` — the site-plan catalog, not
-# the workspace plan. Badge removal is a property of the SITE the customer paid
-# for, and ``Site.plan_tier`` is the only per-site billing axis that exists today.
-# When per-site entitlements land, ``badge_required`` is the one function that
-# changes.
-#
-# Created 2026-08-13 (feat/sites-free-badge): new module. Implements step 1 of the
-# pricing build order in docs/design/drafts/2026-08-13-paw-sites-pricing-spec.md
-# (see review finding #3 — the badge was specced as the load-bearing free-tier
-# mechanism and had no implementation anywhere).
-# Updated 2026-08-13 (feat/sites-free-badge): styled to the floating-pill genre the
-#   AI-builder badges established (Lovable, Emergent) — dark translucent pill,
-#   backdrop blur, hairline border, brand mark, hover. Our own mark and wording,
-#   not their trade dress. Structurally this added the lock/look split above:
-#   ``build_badge_anchor`` (locked) is now separate from ``build_badge_html``
-#   (look + anchor) so the lock can be asserted against the ELEMENT, not the
-#   snippet — scanning the whole snippet for ``display:`` finds the look block's
-#   copy first and passes while the lock is gone.
-# Updated 2026-08-15 (feat/sites-free-badge, review): closed a bypass this module
-#   shipped with. The lock covered the ANCHOR only, so ``a[data-paw-badge] span
-#   {display:none}`` — two ordinary lines, no ``!important`` needed — left a
-#   visible empty pill carrying no mark and no wording. The mark and the text now
-#   carry their own inline locks (``_CHILD_LOCK``), and a ``_GUARD_CSS`` rule
-#   neutralises the pseudo-element overlay, which is the one vector with no
-#   element to lock. Also replaced the raise on an undecodable page with a
-#   byte-preserving latin-1 round-trip: refusing it made an imported non-UTF-8
-#   site permanently unpublishable, which is worse than what it prevented.
-# Updated 2026-09-01 (feat/pawbar-morph-and-paw-badge-mark): the mark is now the
-#   LUCIDE ``paw-print`` glyph, copied from @lucide/svelte v1.16.0 rather than
-#   traced by hand. What it replaced was an approximation off the favicon (five
-#   toes around a filled disc) that read as a different animal at 17px than the
-#   paw the product draws everywhere else; the Paw Bar's own mascot already
-#   inlines this exact node, so a published site's badge and the bar bolted to it
-#   now agree. Closed a bypass in the same change: the old mark carried its
-#   colour in ``fill``/``stroke`` presentation ATTRIBUTES, which ANY author rule
-#   beats on specificity alone without needing ``!important``, so
-#   ``a[data-paw-badge] svg{stroke:transparent}`` erased the brand while every
-#   locked property still reported it visible. The colours (and stroke-width /
-#   caps / joins, which a stroked glyph needs and a filled one does not) moved
-#   into ``_MARK_LOCK``.
-# Updated 2026-10-02 (feat/partners-cobrand, PH-5): the builders and
-#   ``inject_into_tree`` take optional ``text`` / ``href`` / ``label`` so a
-#   partner-sold site can carry the co-brand mark ("Made by <shop> · Paw Sites by
-#   PocketPaw" -> ``PARTNERS_HREF``) through the SAME injector, lock, marker and
-#   sentinels — which is what lets a republish swap badge <-> co-brand when a site
-#   changes state. Defaults are byte-identical to the old badge. Every input is
-#   escaped AND forced to ASCII (character references), because the latin-1
-#   fallback below re-encodes the page and the co-brand carries a middle dot and a
-#   shop name in any script. The latin-1 comment in ``inject_into_tree`` now
-#   points at both ASCII tests.
+# Every injected badge is wrapped in sentinels, and ``strip_badge`` also matches
+# the older un-sentinelled shape, so a republish replaces whatever badge a page
+# carried. The partner co-brand reuses the same builders via ``text``/``href``/
+# ``label``. Gated PER SITE in ``badge_required``, off ``SitePlanTier.badge_removal``.
 
 from __future__ import annotations
 
@@ -133,7 +59,7 @@ BADGE_CLOSE = "<!--/paw-badge-->"
 # The tempered group ``(?:(?!<open>)[\s\S])`` cannot cross a second opening
 # delimiter, so a stray open can no longer swallow the region up to our real badge
 # — the match fails there and succeeds on our badge alone, leaving their content
-# untouched. The ``{0,N}`` bound is the backstop: our whole snippet is ~2.9KB, so
+# untouched. The ``{0,N}`` bound is the backstop: our whole snippet is ~5KB, so
 # nothing legitimate approaches this, and a pattern that somehow still ran away
 # would drop a bounded region rather than a page.
 #
@@ -162,7 +88,7 @@ _LEGACY_ANCHOR_RE = _tempered(r"<a\s+" + re.escape(BADGE_MARKER) + r'="1"', r"</
 # changes (the sites' own hostname is a separate, still-open decision).
 BADGE_HREF = "https://os.pocketpaw.xyz/sites"
 
-BADGE_TEXT = "Built with PocketPaw"
+BADGE_TEXT = "Made with Paw Sites"
 
 _HTML_SUFFIXES = (".html", ".htm")
 
@@ -238,28 +164,38 @@ _SPAN_LOCK = _CHILD_LOCK + (
     "white-space:nowrap!important;"
 )
 
-# ``max-width`` is in the common set for a reason the mark makes obvious: a locked
-# ``width:17px`` is still beaten by ``max-width:0``, so locking one without the
-# other locks nothing. ``flex:none`` stops a flex parent shrinking it to zero.
-_MARK_LOCK = _CHILD_LOCK + (
-    "display:block!important;"
-    "width:17px!important;"
-    "height:17px!important;"
-    "min-width:17px!important;"
-    "min-height:17px!important;"
-    "flex:none!important;"
-    # The glyph is a STROKE, so these three ARE the mark — not styling on top of
-    # it. Left as presentation attributes they were the cheapest bypass in the
-    # module: any author rule beats a presentation attribute on specificity
-    # alone, so one unremarkable line erased the brand while the anchor stayed
-    # locked, opaque and 17px square. ``fill:none`` is locked for the same
-    # reason in reverse — filling the pad path turns the paw into a blob.
-    "stroke:#0A84FF!important;"
-    "fill:none!important;"
-    "stroke-width:2!important;"
-    "stroke-linecap:round!important;"
-    "stroke-linejoin:round!important;"
+# THE MARK PAINT. The brand mark is FILLED in the badge text colour (Paw OS draws
+# it in currentColor), so the paint IS the mark: ``fill:transparent`` erases it and
+# ``fill-rule:nonzero`` fills the toe and door cutouts into a blob. Left as
+# presentation attributes, any author rule beats them on specificity alone, with no
+# ``!important`` needed. So the paint is locked inline on the <svg> AND on the path:
+# an inherited value loses to any rule aimed at the path itself
+# (``a[data-paw-badge] path{fill:transparent}``), so locking the svg alone does not
+# reach the shape that draws.
+_MARK_PAINT = (
+    "fill:#f4f6f8!important;"
+    "fill-opacity:1!important;"
+    "fill-rule:evenodd!important;"
+    "stroke:none!important;"
 )
+
+# ``max-width`` is in the common set for a reason the mark makes obvious: a locked
+# ``width`` is still beaten by ``max-width:0``, so locking one without the other
+# locks nothing. ``flex:none`` stops a flex parent shrinking it to zero. The box
+# is 17px tall and keeps the mark's 208:227 aspect, so it is 15.6px wide.
+_MARK_LOCK = (
+    _CHILD_LOCK + "display:block!important;"
+    "width:15.6px!important;"
+    "height:17px!important;"
+    "min-width:15.6px!important;"
+    "min-height:17px!important;"
+    "flex:none!important;" + _MARK_PAINT
+)
+
+# The path draws the mark, so it carries its own lock: ``display:none`` or
+# ``opacity:0`` aimed at the path would empty the svg while the svg itself stays
+# locked and "visible".
+_PATH_LOCK = _CHILD_LOCK + "display:inline!important;" + _MARK_PAINT
 
 # THE LOOK. Everything below is presentation and degrades safely: a customer who
 # restyles it still has a visible badge, because the lock above is what keeps it
@@ -318,38 +254,52 @@ _GUARD_CSS = (
     "{content:none!important;display:none!important;}"
 )
 
-# The paw mark: the LUCIDE ``paw-print`` glyph, inlined. Inline because the page
-# is served from the edge with no asset pipeline of ours behind it — an <img src>
-# would be a second request to a host this site does not own, and a CSP or an
-# offline viewer would leave a broken box where the brand goes.
+# The paw mark: the Paw OS brand mark (paw with a house-door cutout), inlined.
+# Inline because the page is served from the edge with no asset pipeline of ours
+# behind it: an <img src> would be a second request to a host this site does not
+# own, and a CSP or an offline viewer would leave a broken box where the brand goes.
 #
-# LUCIDE, and copied from the package rather than drawn from memory. What stood
-# here before was a hand-approximated paw (five toes around a disc, traced off
-# docs/public/favicon.svg) that read as a different animal at 17px than the one
-# the product uses everywhere else. The Paw Bar's own mascot already inlines this
-# exact node — ``app/src/components/GlassShell.svelte`` in qbtrix/paw-bar — so
-# the badge on a published site and the bar bolted to it now draw the same paw.
+# Copied verbatim from paw-enterprise ``src/lib/components/brand/PawMark.svelte``:
+# one evenodd path on a 208x227 grid, so the toe pads and the door are true
+# cutouts. Do not redraw or "tidy" the path; matching the product's mark is the
+# point. It is split across literals only for line length; the test pins the
+# whole string. Two things are deliberately NOT copied: ``xmlns`` (inline SVG in
+# HTML needs none, and it would be a second URL in the snippet) and
+# ``fill="currentColor"`` (a presentation attribute any author rule beats; the
+# paint lives in the inline locks above).
 #
-# Source: @lucide/svelte v1.16.0, dist/icons/paw-print.svelte, ISC. Verbatim: the
-# three toe circles and the pad path, on Lucide's 24x24 grid with its 2px round
-# stroke. Do not "tidy" the path — it is upstream's, and matching it is the point.
-# Note the glyph's name is a third-party icon name and means nothing about our
-# Pawprints feed; this is the brand mark, not a reference to that surface.
-#
-# STROKED, NOT FILLED, which changes what has to be locked. The old mark carried
-# its colour in ``fill``/``stroke`` presentation ATTRIBUTES, and an author
-# stylesheet beats a presentation attribute without needing ``!important`` at all
-# — ``a[data-paw-badge] svg *{stroke:transparent}`` erased it in one line, with
-# every locked property still cheerfully reporting "visible". So the colours move
-# into the inline lock below, where an author rule cannot reach them.
+# Not airtight: CSS can also replace the path's geometry (the ``d`` property), and
+# no inline lock can pin that. See the guard note above.
+_MARK_D = (
+    "M100.231 0.303503C106.365 -0.932781 116.772 1.78523 122.18 5.24483C133.773 12.6626 "
+    "139.212 21.7545 142.771 35.4699C142.936 35.3795 143.1 35.2897 143.263 35.201C150.697 "
+    "31.1403 155.387 28.5795 164.198 28.7001C180.709 28.9263 193.341 40.7007 197.252 "
+    "58.0794C198.887 65.3445 198.771 70.7834 199.289 78.0019L201.4 104.964C202.789 121.557 "
+    "204.098 138.156 205.331 154.762L206.479 168.898C206.524 169.415 206.571 169.949 206.618 "
+    "170.496L206.623 170.552L206.624 170.56C206.861 173.277 207.122 176.277 207.087 "
+    "178.803C206.842 191.676 201.96 203.921 193.51 212.875C186.885 219.883 176.872 225.628 "
+    "167.645 226.044C164.23 226.198 163.386 226.285 163.277 226.326C163.836 226.36 163.165 "
+    "226.368 163.277 226.326C162.858 226.3 161.749 226.259 159.103 226.212L159.068 "
+    "170.204L103.553 132L47.966 170.435L47.9688 226.21C47.9688 226.21 47.9688 227 40.7219 "
+    "226.306C33.4749 225.612 29 223.776 24.3883 221.146C13.6495 215.022 5.54201 204.519 "
+    "1.8169 191.906C0.536499 187.562 -0.0746744 183.016 0.00727109 178.453C0.0380007 175.422 "
+    "0.396511 171.865 0.642347 168.81L1.91535 153.279L5.67517 107.17C6.42747 98.2695 7.19229 "
+    "89.3646 7.86265 80.4552C8.2462 75.3512 8.04817 69.6719 8.79536 64.6941C9.53116 59.5111 "
+    "11.0312 54.4941 13.2369 49.8381C21.2477 32.8682 36.8338 25.1829 53.8136 30.3421C57.7242 "
+    "31.5298 60.9053 33.4493 64.4722 35.4876C65.9683 28.538 68.8865 22.0518 73.0082 "
+    "16.518C79.899 7.27159 89.3728 1.4926 100.231 0.303503Z M102.079 23.3994C113.241 21.9369 "
+    "120.158 33.8879 122.115 44.6203C124.708 58.8434 120.258 84.044 105.176 87.4163C80.7785 "
+    "89.9545 75.2471 27.2988 102.079 23.3994Z M161.273 51.4293C164.227 51.1227 167.693 "
+    "52.0379 170.114 53.9208C187.893 67.75 173.35 105.648 155.164 109.863C151.456 110.207 "
+    "147.787 109.794 144.897 107.056C133.184 95.9604 138.372 72.4734 146.639 60.8572C150.508 "
+    "55.4205 155.369 52.1917 161.273 51.4293Z M43.0541 52.2344C68.5365 50.0661 80.0554 "
+    "106.851 55.2669 109.957C41.4026 110.448 31.6322 92.4527 29.4089 79.52C27.4327 68.0262 "
+    "30.9782 54.51 43.0541 52.2344Z M84 185H125V226H84Z"
+)
 _MARK_SVG = (
-    '<svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true" '
+    '<svg width="15.6" height="17" viewBox="0 0 208 227" aria-hidden="true" '
     f'focusable="false" style="{_MARK_LOCK}">'
-    '<circle cx="11" cy="4" r="2"/>'
-    '<circle cx="18" cy="8" r="2"/>'
-    '<circle cx="20" cy="16" r="2"/>'
-    '<path d="M9 10a5 5 0 0 1 5 5v3.5a3.5 3.5 0 0 1-6.84 1.045Q6.52 17.48 4.46 '
-    '16.84A3.5 3.5 0 0 1 5.5 10Z"/>'
+    f'<path fill-rule="evenodd" clip-rule="evenodd" style="{_PATH_LOCK}" d="{_MARK_D}"/>'
     "</svg>"
 )
 

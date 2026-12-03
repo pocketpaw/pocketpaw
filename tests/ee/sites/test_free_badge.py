@@ -362,14 +362,15 @@ def test_the_text_is_locked_too(prop):
         "width",
         "height",
         "max-width",
-        # The glyph is a STROKE, so its colours ARE the mark rather than styling
-        # applied to it — see the three tests below.
+        # The mark is FILLED, so its paint IS the mark rather than styling
+        # applied to it — see the tests below.
         "stroke",
         "fill",
+        "fill-rule",
     ],
 )
 def test_the_mark_is_locked_too(prop):
-    """``max-width`` earns its place: a locked ``width:17px`` is still beaten by
+    """``max-width`` earns its place: a locked ``width`` is still beaten by
     ``max-width:0``, so locking one without the other locks nothing."""
     svg = badge.build_badge_anchor().split("<svg")[1].split(">")[0]
 
@@ -382,7 +383,7 @@ def test_no_element_in_the_badge_is_left_unlocked():
     """The general form of the bug, so a future child element cannot repeat it."""
     anchor = badge.build_badge_anchor()
 
-    for tag in re.finditer(r"<(a|svg|span)\b([^>]*)>", anchor):
+    for tag in re.finditer(r"<(a|svg|path|span)\b([^>]*)>", anchor):
         assert "style=" in tag.group(2), f"<{tag.group(1)}> ships with no inline lock"
         assert "!important" in tag.group(2)
 
@@ -419,6 +420,7 @@ def test_the_badge_links_out_and_names_itself():
     out = badge.build_badge_html()
 
     assert badge.BADGE_HREF in out
+    assert badge.BADGE_TEXT == "Made with Paw Sites"
     assert badge.BADGE_TEXT in out
     assert 'rel="noopener noreferrer nofollow"' in out
     assert "aria-label=" in out
@@ -736,76 +738,88 @@ async def test_an_unbadgeable_page_aborts_the_publish(tmp_path, monkeypatch):
         )
 
 
-def test_the_marks_colour_is_locked_not_a_presentation_attribute():
-    """The cheapest bypass this module ever had, and it was open for as long as the
-    mark carried its colour in ``fill``/``stroke`` ATTRIBUTES.
-
-    Any author rule beats a presentation attribute on specificity alone — it does
-    not even need ``!important``:
-
-        a[data-paw-badge] svg { stroke: transparent }
-
-    One unremarkable line erased the brand while every locked property still
-    reported the badge as visible: an anchor, fixed, opaque, at max z-index, 17px
-    square, and empty. So the colours live in the inline lock, where an author
-    stylesheet cannot reach them.
-    """
-    svg_tag = badge.build_badge_anchor().split("<svg")[1].split(">")[0]
-
-    assert "stroke=" not in svg_tag, "colour in an attribute is beaten by any author rule"
-    assert "fill=" not in svg_tag
-    assert "stroke:#0A84FF!important" in svg_tag
-    # Locked in reverse as well: FILLING the pad path turns the paw into a blob.
-    assert "fill:none!important" in svg_tag
+def _tag(name: str) -> str:
+    """The attributes of the first ``<name ...>`` tag in the anchor."""
+    return re.search(rf"<{name}\b([^>]*)>", badge.build_badge_anchor()).group(1)
 
 
-def test_the_marks_shapes_carry_no_colour_of_their_own():
-    """The lock is on the <svg>, and stroke/fill inherit down to the shapes — but
-    only while nothing overrides them there. A shape carrying its own presentation
-    attribute would be styleable again, one level below where anyone is looking."""
-    shapes = badge.build_badge_anchor().split("<svg")[1]
+def test_the_marks_fill_and_stroke_are_locked_inline():
+    """The mark is FILLED in the text colour, so its paint is the mark. Locked
+    inline on the <svg> AND on the path, because an inherited value loses to any
+    author rule aimed at the path itself:
 
-    for attr in ("stroke=", "fill="):
-        assert attr not in shapes, f"a shape re-introduced {attr} below the lock"
+        a[data-paw-badge] path { fill: transparent }
+
+    Locking the svg alone would leave that line erasing the brand while every
+    locked property still reported the badge as visible."""
+    for name in ("svg", "path"):
+        tag = _tag(name)
+        assert "fill:#f4f6f8!important" in tag, f"<{name}> fill is not locked"
+        assert "stroke:none!important" in tag, f"<{name}> stroke is not locked"
+        assert "fill-rule:evenodd!important" in tag, f"<{name}> fill-rule is not locked"
 
 
-def test_the_mark_is_the_lucide_paw_print_glyph():
-    """The mark is Lucide's ``paw-print``, copied from the package rather than
-    approximated by hand — three toe circles and a pad path on the 24x24 grid.
+def test_the_marks_colour_is_not_a_presentation_attribute():
+    """Any author rule beats a presentation attribute on specificity alone, so a
+    colour carried as ``fill=``/``stroke=`` is one unremarkable line from gone.
+    ``fill-rule``/``clip-rule`` ride along as attributes too (they match the
+    source mark), but the inline lock is what holds them."""
+    shapes = badge.build_badge_anchor().split("<svg")[1].split("</svg>")[0]
 
-    Pinned because the thing it replaced was a hand-traced paw that read as a
-    different animal at 17px than the one the product draws everywhere else, and
-    a redraw from memory is exactly how that comes back. The Paw Bar's own mascot
-    inlines this same node, so the badge on a published site and the bar bolted to
-    it agree.
+    for attr in (" fill=", " stroke="):
+        assert attr not in shapes, f"the mark carries {attr.strip()} as an attribute"
+    assert 'fill-rule="evenodd" clip-rule="evenodd"' in _tag("path")
 
-    Source: @lucide/svelte v1.16.0, dist/icons/paw-print.svelte (ISC).
-    """
+
+def test_the_mark_is_the_paw_os_brand_mark():
+    """The mark is the Paw OS brand mark (paw with a house-door cutout), copied
+    verbatim from paw-enterprise ``PawMark.svelte``: one evenodd path on a
+    208x227 grid. Pinned so a redraw from memory, or a Lucide glyph, cannot come
+    back unnoticed."""
     svg = badge.build_badge_anchor().split("<svg")[1].split("</svg>")[0]
 
-    assert 'viewBox="0 0 24 24"' in svg, "Lucide's grid, not the old 32x32 favicon one"
-    for toe in (
-        '<circle cx="11" cy="4" r="2"/>',
-        '<circle cx="18" cy="8" r="2"/>',
-        '<circle cx="20" cy="16" r="2"/>',
-    ):
-        assert toe in svg
-    # The pad. Upstream's path verbatim, including the Q — do not "tidy" it.
-    assert "M9 10a5 5 0 0 1 5 5v3.5a3.5 3.5 0 0 1-6.84 1.045Q6.52 17.48 4.46 " in svg
-    assert "16.84A3.5 3.5 0 0 1 5.5 10Z" in svg
-    # The old hand-drawn mark had five toes around a filled disc. If any of those
-    # come back, the two marks have diverged again.
-    assert '<circle cx="16" cy="16" r="15"' not in svg
+    assert 'viewBox="0 0 208 227"' in svg
+    assert svg.count("<path") == 1
+    assert "<circle" not in svg, "the old Lucide glyph's toes are back"
+    d = re.search(r' d="([^"]*)"', svg).group(1)
+    assert d.startswith("M100.231 0.303503C106.365 -0.932781 116.772 1.78523")
+    assert d.endswith("M84 185H125V226H84Z"), "the door cutout is missing"
+    assert len(d) == 1997, "the path was edited, not copied"
 
 
-def test_the_marks_geometry_survives_a_hostile_stylesheet():
-    """A stroked glyph has two more ways to be erased than a filled one:
-    ``stroke-width:0`` leaves the shapes with no line to draw, and the caps/joins
-    are what keep it looking like Lucide's paw rather than a spiky approximation."""
-    svg_tag = badge.build_badge_anchor().split("<svg")[1].split(">")[0]
+def test_the_mark_keeps_its_aspect_inside_the_17px_box():
+    """208:227 in a 17px-tall box is 15.6px wide. Width, height and both minimums
+    are locked together, so ``max-width:0`` still cannot collapse it."""
+    tag = _tag("svg")
 
-    for decl in ("stroke-width:2", "stroke-linecap:round", "stroke-linejoin:round"):
-        assert f"{decl}!important" in svg_tag
+    for decl in ("width:15.6px", "min-width:15.6px", "height:17px", "min-height:17px"):
+        assert f"{decl}!important" in tag
+    assert "max-width:none!important" in tag
+
+
+def test_a_lucide_era_sentinelled_badge_is_replaced_on_republish():
+    """Live sites carry the previous badge: sentinel-wrapped, a stroked Lucide
+    paw on the 24x24 grid, "Built with PocketPaw". A republish must swap it for
+    the current one, not stack a second badge next to it."""
+    old = (
+        f"{badge.BADGE_OPEN}<style>a[data-paw-badge]{{gap:7px;}}</style>"
+        '<a data-paw-badge="1" href="https://os.pocketpaw.xyz/sites" '
+        'style="position:fixed!important;"><svg width="17" height="17" '
+        'viewBox="0 0 24 24" style="stroke:#0A84FF!important;fill:none!important;">'
+        '<circle cx="11" cy="4" r="2"/></svg>'
+        '<span style="display:inline!important;">Built with PocketPaw</span></a>'
+        f"{badge.BADGE_CLOSE}"
+    )
+    page = f"<html><body><p>hi</p>{old}</body></html>"
+
+    out = badge.inject_into_html(page, badge.build_badge_html())
+
+    assert out is not None
+    assert out.count(f"<a {badge.BADGE_MARKER}") == 1
+    assert "0 0 24 24" not in out
+    assert "Built with PocketPaw" not in out
+    assert badge.BADGE_TEXT in out
+    assert "<p>hi</p>" in out
 
 
 # --------------------------------------------------------------------------- #
