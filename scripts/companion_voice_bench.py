@@ -148,6 +148,8 @@ async def run(audio: Path, workspace: str, user: str, report: Path, turns: int) 
     await room.local_participant.publish_track(track, opts)
     await asyncio.sleep(3)  # let the bot subscribe
 
+    redis = get_redis()
+    metrics_key = REDIS_METRICS_KEY.format(room=room_name)
     silence = rtc.AudioFrame(b"\0\0" * 240, SAMPLE_RATE, 1, 240)
     measured: list[float] = []
     started = time.time()
@@ -157,6 +159,7 @@ async def run(audio: Path, workspace: str, user: str, report: Path, turns: int) 
             pcm = w.readframes(w.getnframes())
         first_frame.clear()
         utter_end["t"] = 0.0
+        done_before = await redis.llen(metrics_key)
         for i in range(0, len(pcm), 480):  # 10 ms frames
             chunk = pcm[i : i + 480].ljust(480, b"\0")
             await source.capture_frame(rtc.AudioFrame(chunk, SAMPLE_RATE, 1, 240))
@@ -169,8 +172,13 @@ async def run(audio: Path, workspace: str, user: str, report: Path, turns: int) 
             print(f"{path.name}: {measured[-1]:.0f} ms")
         else:
             print(f"{path.name}: no reply within 45s")
-        # keep streaming silence through the reply, then a gap before the next turn
-        for _ in range(int(8 / 0.01)):
+        # Pace on the bot: wait until it has recorded this turn's metrics (the reply
+        # played out) before the next utterance, so a slow reply can't spill into
+        # the next turn's window and read as an instant answer.
+        done_until = time.time() + 90
+        while time.time() < done_until and await redis.llen(metrics_key) < done_before + 1:
+            await source.capture_frame(silence)
+        for _ in range(int(2 / 0.01)):
             await source.capture_frame(silence)
     session_min = (time.time() - started) / 60
 
