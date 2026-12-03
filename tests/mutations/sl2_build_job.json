@@ -159,7 +159,7 @@
   {
     "label": "an unreachable Daytona re-raises WITHOUT recording anything, so the row stays in 'building' until the staleness window lapses and every publish in between is a silent no-op",
     "file": "ee/pocketpaw_ee/sites/build_job.py",
-    "find": "            await _record(\n                site,\n                _settlement(\n                    RUNG_SANDBOX_UNAVAILABLE,\n                    \"run_build_raised\",\n                    retryable=True,\n                    attempts_left=attempts_left,\n                ),\n            )\n            raise",
+    "find": "            await _record(\n                site,\n                _settlement(\n                    RUNG_SANDBOX_UNAVAILABLE,\n                    \"run_build_raised\",\n                    retryable=True,\n                    attempts_left=attempts_left,\n                ),\n                publishing=deploy_inputs is not None,\n            )\n            raise",
     "replace": "            raise",
     "tests": [
       "tests/ee/sites/test_build_job.py::TestTheJobRecordsWhatHappened::test_an_unreachable_daytona_is_recorded_and_re_raised",

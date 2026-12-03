@@ -684,6 +684,9 @@ class Site(TimestampedDocument):
     honeypot_field: str = "company_website"
     event_mapping: dict[str, Any] = Field(default_factory=dict)
     domains: list[SiteDomain] = Field(default_factory=list)
+    # Lifecycle notifications already sent, as ``<kind>:<event_id>`` tokens (newest 50).
+    # ``sites.notify`` claims a token with a conditional $push so a retry sends nothing.
+    notified_events: list[str] = Field(default_factory=list)
     # Paw Bar concierge (T1): what a request authenticated with this site's
     # public embed key (``signed_key`` + ``allowed_origins``) is allowed to do.
     # The concierge resolver copies this onto the RequestContext.scopes, and the

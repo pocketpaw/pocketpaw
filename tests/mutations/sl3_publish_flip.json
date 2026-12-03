@@ -68,8 +68,8 @@
   {
     "label": "SL-3: the row settles 'built' BEFORE the deploy runs, so a client sees a finished build while the site is not yet serving — and a deploy that then fails leaves 'built' standing on a site that never went live",
     "file": "ee/pocketpaw_ee/sites/build_job.py",
-    "find": "    if settlement.status == \"built\" and deploy_inputs is not None:",
-    "replace": "    await _record(site, settlement)\n    if settlement.status == \"built\" and deploy_inputs is not None:",
+    "find": "    _log_outcome(site_id, result, settlement)\n",
+    "replace": "    _log_outcome(site_id, result, settlement)\n    await _record(site, settlement)\n",
     "tests": [
       "tests/ee/sites/test_async_publish.py::TestTheWorkerFinishesThePublish::test_a_clean_build_is_deployed_before_the_row_says_built"
     ]
@@ -77,7 +77,7 @@
   {
     "label": "SL-3: a deploy failure after a clean build is swallowed, so the row settles 'built' for a site nothing deployed — publish reports success forever and nobody learns the deploy died",
     "file": "ee/pocketpaw_ee/sites/build_job.py",
-    "find": "            await _record(\n                site,\n                _settlement(\n                    RUNG_DEPLOY_FAILED,\n                    \"deploy_raised\",\n                    retryable=True,\n                    attempts_left=attempts_left,\n                ),\n            )\n            raise",
+    "find": "            await _record(\n                site,\n                _settlement(\n                    RUNG_DEPLOY_FAILED,\n                    \"deploy_raised\",\n                    retryable=True,\n                    attempts_left=attempts_left,\n                ),\n                publishing=deploy_inputs is not None,\n            )\n            raise",
     "replace": "            pass",
     "tests": [
       "tests/ee/sites/test_async_publish.py::TestTheWorkerFinishesThePublish::test_a_deploy_failure_after_a_clean_build_is_its_own_rung"

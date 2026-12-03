@@ -6998,6 +6998,7 @@ async def domain_status(
     if dom is None:
         raise NotFound("domain", hostname)
     status: HostnameStatus = await cf.get_hostname_status(dom.cf_hostname_id)
+    prev_status = dom.status
     was_live = dom.status == "live"
     dom.status = status.value
     # Targeted ``set`` for the same reason ``add_domain`` uses one: the Domains page
@@ -7009,8 +7010,29 @@ async def domain_status(
         # and so did the hosts its Turnstile widget must cover.
         await _refresh_do_origins(site, cf)
         await _turnstile_resync(site)
+    if dom.status != prev_status and dom.status in ("live", "error"):
+        await _notify_domain_settled(site, dom)
     return DomainStatusResponse(
         hostname=dom.hostname, cname_target=dom.cname_target, status=status.value
+    )
+
+
+async def _notify_domain_settled(site: _SiteDoc, dom: Any) -> None:
+    """Bell row when a custom domain goes live or fails. Fires from the status poll."""
+    from pocketpaw_ee.sites.notify import notify_site, site_label
+
+    live = dom.status == "live"
+    await notify_site(
+        site,
+        kind="site_domain_verified" if live else "site_domain_failed",
+        event_id=f"{dom.cf_hostname_id or dom.hostname}:{dom.status}",
+        title="Your domain is connected" if live else "Your domain couldn't connect",
+        body=(
+            f"{site_label(site)}: {dom.hostname} is live."
+            if live
+            else f"{site_label(site)}: {dom.hostname} failed verification. "
+            "Check its DNS record and try again."
+        ),
     )
 
 
@@ -9302,14 +9324,29 @@ async def lapse_due_client_paid_sites(at: datetime) -> int:
     Called by the renewal sweep. Nothing is charged: the partner's wallet never
     paid for these, and the client renews by paying a new link.
     """
+    from pocketpaw_ee.sites.notify import notify_site, site_label
+
+    match = {
+        "billing_rail": _CLIENT_RAIL,
+        "subscription_status": "active",
+        "renewal_date": {"$ne": None, "$lte": at},
+    }
+    # global-read: the renewal sweep runs across every workspace.
+    due = await _SiteDoc.find(match).to_list()
+    if not due:
+        return 0
     res = await _SiteDoc.get_pymongo_collection().update_many(
-        {
-            "billing_rail": _CLIENT_RAIL,
-            "subscription_status": "active",
-            "renewal_date": {"$ne": None, "$lte": at},
-        },
-        {"$set": _lapse_fields()},
+        {**match, "_id": {"$in": [d.id for d in due]}}, {"$set": _lapse_fields()}
     )
+    for doc in due:
+        await notify_site(
+            doc,
+            kind="site_plan_lapsed",
+            event_id=str(doc.renewal_date),
+            title="Your site plan ended",
+            body=f"{site_label(doc)}: the plan your client paid for ended, so it moved to "
+            "the free plan. The site stays live.",
+        )
     return int(res.modified_count)
 
 

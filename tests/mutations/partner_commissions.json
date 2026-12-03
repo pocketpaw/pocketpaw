@@ -159,8 +159,8 @@
   {
     "label": "the sweep never lapses a client-paid year",
     "file": "ee/pocketpaw_ee/sites/service.py",
-    "find": "    res = await _SiteDoc.get_pymongo_collection().update_many(\n        {\n            \"billing_rail\": _CLIENT_RAIL,",
-    "replace": "    res = await _SiteDoc.get_pymongo_collection().update_many(\n        {\n            \"billing_rail\": \"nobody\",",
+    "find": "    match = {\n        \"billing_rail\": _CLIENT_RAIL,\n        \"subscription_status\": \"active\",\n",
+    "replace": "    match = {\n        \"billing_rail\": \"nobody\",\n        \"subscription_status\": \"active\",\n",
     "tests": [
       "tests/cloud/partners/test_partner_commissions.py::test_the_sweep_lapses_a_client_paid_year_and_never_debits"
     ]
