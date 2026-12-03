@@ -46,6 +46,7 @@ from pocketpaw_ee.cloud._core.errors import (
     InsufficientCredits,
 )
 from pocketpaw_ee.cloud.models.site import Site as _SiteDoc
+from pocketpaw_ee.sites.notify import notify_site, site_label
 
 logger = logging.getLogger(__name__)
 
@@ -156,6 +157,7 @@ async def sweep_site_renewals(*, now: datetime | None = None) -> dict[str, int]:
 
     for doc in due:
         site_id = str(doc.id)
+        due_key = str(doc.renewal_date)
 
         # A CLOSE THE CUSTOMER ALREADY ASKED FOR. Dropping a paying site to the
         # free floor mid-period does not end it on the spot — the month was bought
@@ -284,6 +286,14 @@ async def sweep_site_renewals(*, now: datetime | None = None) -> dict[str, int]:
             doc.period_paid_usd = 0
             await doc.save()
             counts["lapsed"] += 1
+            await notify_site(
+                doc,
+                kind="site_plan_renewal_failed",
+                event_id=due_key,
+                title="Your site plan couldn't renew",
+                body=f"{site_label(doc)}: there weren't enough credits for the next period, "
+                "so it moved to the free plan. The site stays live.",
+            )
             logger.warning(
                 "sites.renewal_sweeper: site %s (workspace=%s tier=%s) could not renew — "
                 "the wallet is short $%s. The site STAYS LIVE and drops to the free "
@@ -313,6 +323,14 @@ async def sweep_site_renewals(*, now: datetime | None = None) -> dict[str, int]:
             doc.period_paid_usd = 0
             await doc.save()
             counts["lapsed"] += 1
+            await notify_site(
+                doc,
+                kind="site_plan_lapsed",
+                event_id=due_key,
+                title="Your site plan ended",
+                body=f"{site_label(doc)}: the plan couldn't be renewed, so it moved to the "
+                "free plan. The site stays live.",
+            )
             logger.warning(
                 "sites.renewal_sweeper: site %s (workspace=%s tier=%s) has no partner "
                 "price to renew at — lapsed to the free floor; the site STAYS LIVE.",

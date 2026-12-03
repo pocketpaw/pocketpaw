@@ -267,6 +267,7 @@ from pocketpaw_ee.sites.daytona_runner import (
     run_build,
 )
 from pocketpaw_ee.sites.engines import needs_node_build, normalize_engine, static_output_rel
+from pocketpaw_ee.sites.notify import notify_site, site_label
 from pocketpaw_ee.sites.publish_gate import PublishBlocked
 from pocketpaw_ee.sites.sandbox_reaper import label_value
 from pocketpaw_ee.sites.verify_diagnostics import finalize, parse_build_stderr
@@ -664,6 +665,7 @@ async def run_site_build(
         # that was knowable from the payload.
         await _record(
             site,
+            publishing=deploy_inputs is not None,
             _settlement(
                 RUNG_ENGINE_NOT_BUILDABLE,
                 normalize_engine(engine),
@@ -694,6 +696,7 @@ async def run_site_build(
             logger.exception("sites.build: scaffold failed for site %s", site_id)
             await _record(
                 site,
+                publishing=deploy_inputs is not None,
                 _settlement(
                     RUNG_SCAFFOLD_FAILED,
                     scaffold_failure_cause(exc),
@@ -708,6 +711,7 @@ async def run_site_build(
             logger.error("sites.build: scaffold of site %s produced no files", site_id)
             await _record(
                 site,
+                publishing=deploy_inputs is not None,
                 _settlement(
                     RUNG_SCAFFOLD_EMPTY,
                     "no_files_generated",
@@ -747,6 +751,7 @@ async def run_site_build(
             logger.exception("sites.build: no sandbox for site %s", site_id)
             await _record(
                 site,
+                publishing=deploy_inputs is not None,
                 _settlement(
                     RUNG_SANDBOX_UNAVAILABLE,
                     "run_build_raised",
@@ -782,6 +787,7 @@ async def run_site_build(
             publish_gate.record_blocked(str(deploy_inputs.get("pocket_id") or ""), refusal.details)
             await _record(
                 site,
+                publishing=deploy_inputs is not None,
                 _settlement(
                     RUNG_DEPLOY_FAILED,
                     "publish_blocked",
@@ -799,6 +805,7 @@ async def run_site_build(
             logger.exception("sites.build: deploy failed for site %s after a clean build", site_id)
             await _record(
                 site,
+                publishing=deploy_inputs is not None,
                 _settlement(
                     RUNG_DEPLOY_FAILED,
                     "deploy_raised",
@@ -808,7 +815,15 @@ async def run_site_build(
             )
             raise
 
-    await _record(site, settlement)
+    await _record(site, settlement, publishing=deploy_inputs is not None)
+    if settlement.status == "built" and deploy_inputs is not None:
+        await notify_site(
+            site,
+            kind="site_published",
+            event_id=_build_event_id(site),
+            title="Your site is live",
+            body=f"{site_label(site)}: the new version is published.",
+        )
 
 
 def _publish_lease_hooks(ctx: Any, site: Any) -> dict[str, Any]:
@@ -852,6 +867,7 @@ async def _publish_capacity_wait(ctx: Any, site: Any, site_id: str, attempts_lef
     logger.warning("sites.build: Daytona capacity still full for site %s; giving up", site_id)
     await _record(
         site,
+        publishing=True,
         _settlement(
             RUNG_SANDBOX_UNAVAILABLE,
             capacity.CAPACITY_CAUSE,
@@ -986,7 +1002,7 @@ async def _scaffold(generator_input: dict[str, Any], out_dir: str, *, runner: An
     return str(generated["projectDir"])
 
 
-async def _record(site: Any, settlement: BuildSettlement) -> None:
+async def _record(site: Any, settlement: BuildSettlement, *, publishing: bool = False) -> None:
     """Persist a settlement, or persist NOTHING when the attempt stays in flight.
 
     ``status is None`` is the stay-in-flight case, and writing anything there would be
@@ -1004,6 +1020,31 @@ async def _record(site: Any, settlement: BuildSettlement) -> None:
     await sites_service.record_build_outcome(
         site, status=settlement.status, reason=settlement.reason
     )
+    if publishing and settlement.status == "failed":
+        await notify_site(
+            site,
+            kind="site_publish_failed",
+            event_id=_build_event_id(site),
+            title="Your site couldn't publish",
+            body=f"{site_label(site)}: {_publish_failure_line(settlement.reason)}",
+        )
+
+
+def _build_event_id(site: Any) -> str:
+    """One publish = one job id; an arq re-run of the same job keeps it."""
+    return str(getattr(site, "build_job_id", None) or getattr(site, "build_started_at", ""))
+
+
+def _publish_failure_line(reason: str) -> str:
+    """A plain line for the bell. The rung itself never reaches the body."""
+    rung = reason.split(":", 1)[0]
+    if reason == f"{RUNG_DEPLOY_FAILED}:publish_blocked":
+        return "the publish check stopped it. Open the site to see why."
+    if rung == RUNG_DEPLOY_FAILED:
+        return "it built, but going live failed. Try publishing again."
+    if rung in (RUNG_SANDBOX_UNAVAILABLE, RUNG_ENQUEUE_FAILED, RUNG_JOB_CRASHED):
+        return "the build server wasn't available. Try publishing again."
+    return "the build failed. Open the site to see what went wrong."
 
 
 def _log_outcome(site_id: str, result: BuildRunResult, settlement: BuildSettlement) -> None:
