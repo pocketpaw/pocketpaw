@@ -1368,7 +1368,7 @@ async def update_site_branding(
     ctx: RequestContext = Depends(request_context),
     _: object = Depends(require_action_any_workspace("fabric.write")),
 ) -> SiteResponse:
-    """Show or hide the "Built with PocketPaw" badge on this site (VS-3).
+    """Show or hide the "Made with Paw Sites" badge on this site (VS-3).
 
     ``badge_hidden=true`` needs a plan that grants badge removal: a site that is not
     entitled gets 402 ``billing.badge_removal_not_entitled`` and nothing is written.

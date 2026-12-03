@@ -6166,7 +6166,7 @@ the site (`slug_pending: null`) whether or not one was waiting.
 
 ## Sites — Hide the PocketPaw badge
 
-A free site ships with a "Built with PocketPaw" badge stamped into every page at publish
+A free site ships with a "Made with Paw Sites" badge stamped into every page at publish
 time. A paid per-site plan may remove it, and `badge_hidden` is the owner's choice about
 whether to. Source: `ee/pocketpaw_ee/sites/router.py`, `ee/pocketpaw_ee/sites/service.py`
 (`update_site_branding`, `_stamp_free_badge`).

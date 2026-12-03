@@ -362,14 +362,14 @@ def test_the_text_is_locked_too(prop):
         "width",
         "height",
         "max-width",
-        # The glyph is a STROKE, so its colours ARE the mark rather than styling
-        # applied to it — see the three tests below.
+        # The mark is FILLED, so its paint IS the mark rather than styling
+        # applied to it. The fills live on the paths — see the tests below.
         "stroke",
-        "fill",
+        "fill-rule",
     ],
 )
 def test_the_mark_is_locked_too(prop):
-    """``max-width`` earns its place: a locked ``width:17px`` is still beaten by
+    """``max-width`` earns its place: a locked ``width`` is still beaten by
     ``max-width:0``, so locking one without the other locks nothing."""
     svg = badge.build_badge_anchor().split("<svg")[1].split(">")[0]
 
@@ -379,10 +379,15 @@ def test_the_mark_is_locked_too(prop):
 
 
 def test_no_element_in_the_badge_is_left_unlocked():
-    """The general form of the bug, so a future child element cannot repeat it."""
+    """The general form of the bug, so a future child element cannot repeat it.
+    Covers both paw paths and every gradient stop: an unlocked stop is
+    ``a[data-paw-badge] stop{stop-color:transparent}`` away from an empty mark."""
     anchor = badge.build_badge_anchor()
 
-    for tag in re.finditer(r"<(a|svg|span)\b([^>]*)>", anchor):
+    tags = list(re.finditer(r"<(a|svg|path|span|stop)\b([^>]*)>", anchor))
+    kinds = [t.group(1) for t in tags]
+    assert kinds.count("path") == 2 and kinds.count("stop") == 13
+    for tag in tags:
         assert "style=" in tag.group(2), f"<{tag.group(1)}> ships with no inline lock"
         assert "!important" in tag.group(2)
 
@@ -419,6 +424,7 @@ def test_the_badge_links_out_and_names_itself():
     out = badge.build_badge_html()
 
     assert badge.BADGE_HREF in out
+    assert badge.BADGE_TEXT == "Made with Paw Sites"
     assert badge.BADGE_TEXT in out
     assert 'rel="noopener noreferrer nofollow"' in out
     assert "aria-label=" in out
@@ -736,76 +742,175 @@ async def test_an_unbadgeable_page_aborts_the_publish(tmp_path, monkeypatch):
         )
 
 
-def test_the_marks_colour_is_locked_not_a_presentation_attribute():
-    """The cheapest bypass this module ever had, and it was open for as long as the
-    mark carried its colour in ``fill``/``stroke`` ATTRIBUTES.
-
-    Any author rule beats a presentation attribute on specificity alone — it does
-    not even need ``!important``:
-
-        a[data-paw-badge] svg { stroke: transparent }
-
-    One unremarkable line erased the brand while every locked property still
-    reported the badge as visible: an anchor, fixed, opaque, at max z-index, 17px
-    square, and empty. So the colours live in the inline lock, where an author
-    stylesheet cannot reach them.
-    """
-    svg_tag = badge.build_badge_anchor().split("<svg")[1].split(">")[0]
-
-    assert "stroke=" not in svg_tag, "colour in an attribute is beaten by any author rule"
-    assert "fill=" not in svg_tag
-    assert "stroke:#0A84FF!important" in svg_tag
-    # Locked in reverse as well: FILLING the pad path turns the paw into a blob.
-    assert "fill:none!important" in svg_tag
+def _tag(name: str) -> str:
+    """The attributes of the first ``<name ...>`` tag in the anchor."""
+    return _tags(name)[0]
 
 
-def test_the_marks_shapes_carry_no_colour_of_their_own():
-    """The lock is on the <svg>, and stroke/fill inherit down to the shapes — but
-    only while nothing overrides them there. A shape carrying its own presentation
-    attribute would be styleable again, one level below where anyone is looking."""
-    shapes = badge.build_badge_anchor().split("<svg")[1]
-
-    for attr in ("stroke=", "fill="):
-        assert attr not in shapes, f"a shape re-introduced {attr} below the lock"
+def _tags(name: str) -> list[str]:
+    """The attributes of every ``<name ...>`` tag in the anchor."""
+    return re.findall(rf"<{name}\b([^>]*)>", badge.build_badge_anchor())
 
 
-def test_the_mark_is_the_lucide_paw_print_glyph():
-    """The mark is Lucide's ``paw-print``, copied from the package rather than
-    approximated by hand — three toe circles and a pad path on the 24x24 grid.
+_PAW_LOCK = (
+    "display:inline!important",
+    "visibility:visible!important",
+    "opacity:1!important",
+    "transform:none!important",
+    "fill-opacity:1!important",
+    "fill-rule:evenodd!important",
+    "stroke:none!important",
+)
 
-    Pinned because the thing it replaced was a hand-traced paw that read as a
-    different animal at 17px than the one the product draws everywhere else, and
-    a redraw from memory is exactly how that comes back. The Paw Bar's own mascot
-    inlines this same node, so the badge on a published site and the bar bolted to
-    it agree.
 
-    Source: @lucide/svelte v1.16.0, dist/icons/paw-print.svelte (ISC).
-    """
+def test_the_marks_fill_and_stroke_are_locked_inline():
+    """The paint is the mark, so it is locked inline on BOTH paw paths: an
+    inherited value loses to any author rule aimed at the path itself
+    (``a[data-paw-badge] path{fill:transparent}``). Each url() fill carries a
+    fallback, so a gradient ref that fails to resolve still paints the rainbow
+    layer solid instead of leaving nothing."""
+    rainbow, gloss = _tags("path")
+
+    assert "fill:url(#paw-badge-rainbow) #ff5f6d!important" in rainbow
+    assert "fill:url(#paw-badge-gloss) transparent!important" in gloss
+    for tag in (rainbow, gloss):
+        assert "stroke:none!important" in tag
+        assert "fill-rule:evenodd!important" in tag
+        assert "fill-opacity:1!important" in tag
+    assert "stroke:none!important" in _tag("svg")
+
+
+def test_the_shine_does_not_loosen_the_paw_lock():
+    """The shine is decoration and deliberately unlocked (it needs transform to
+    move). That must not leak onto the paw: both paw paths still carry the full
+    child lock, transform included."""
+    paths = _tags("path")
+
+    assert len(paths) == 2
+    for tag in paths:
+        for decl in _PAW_LOCK:
+            assert decl in tag, f"a paw path lost {decl}"
+    shine = _tag("rect")
+    assert "data-paw-shine" in shine
+    assert "style=" not in shine
+
+
+def test_every_gradient_stop_is_locked():
+    """Stop colours are the rainbow. As attributes, one author rule erases them."""
+    stops = _tags("stop")
+
+    assert len(stops) == 13
+    for tag in stops:
+        assert re.search(r"stop-color:#[0-9a-f]+!important", tag), tag
+        assert re.search(r"stop-opacity:[.0-9]+!important", tag), tag
+        assert "stop-color=" not in tag
+
+
+def test_the_rainbow_and_gloss_are_the_approved_gradients():
+    svg = badge.build_badge_anchor().split("<svg")[1].split("</svg>")[0]
+    rainbow = svg.split('id="paw-badge-rainbow" x1="0" y1="0" x2="1" y2="1">')[1]
+    rainbow = rainbow.split("</linearGradient>")[0]
+    gloss = svg.split('id="paw-badge-gloss" x1="0" y1="0" x2="0" y2="1">')[1]
+    gloss = gloss.split("</linearGradient>")[0]
+
+    assert re.findall(r'offset="([^"]+)" style="stop-color:(#\w+)', rainbow) == [
+        ("0", "#ff5f6d"),
+        (".25", "#ffc371"),
+        (".5", "#3ee68f"),
+        (".75", "#2fb8ff"),
+        ("1", "#a46bff"),
+    ]
+    assert re.findall(
+        r'offset="([^"]+)" style="stop-color:#fff!important;stop-opacity:([.0-9]+)', gloss
+    ) == [
+        ("0", ".65"),
+        (".45", ".08"),
+        (".46", "0"),
+    ]
+
+
+def test_the_shine_sweeps_and_honours_reduced_motion():
+    """The sweep lives in the look CSS (not SMIL) so reduced motion can stop it,
+    and the band's rest position is off the mark, so stopping it leaves no
+    static streak."""
+    look = badge._LOOK_CSS
+    reduced = look.split("@media(prefers-reduced-motion:reduce){")[1]
+
+    assert "@keyframes paw-badge-shine{0%{transform:translateX(-100%)}" in look
+    assert "animation:paw-badge-shine 6s ease-in-out infinite" in look
+    assert "transform-box:fill-box" in look
+    assert "a[data-paw-badge]:hover [data-paw-shine]{" in look
+    assert "[data-paw-shine]" in reduced and "animation:none" in reduced
+    # Rest = off-mark: the band sits at the rect's middle, x=104+312, right of the
+    # 208-wide paw.
+    assert 'x="104" y="-60" width="624"' in _tag("rect")
+    assert "<animate" not in badge.build_badge_html()
+
+
+def test_the_colour_is_not_a_presentation_attribute():
+    """Any author rule beats a presentation attribute on specificity alone, so a
+    paw colour carried as ``fill=``/``stroke=``/``stop-color=`` is one line from
+    gone. Only the decorative shine rect may carry one."""
+    for name in ("svg", "path", "stop"):
+        for tag in _tags(name):
+            for attr in (" fill=", " stroke=", " stop-color="):
+                assert attr not in tag, f"<{name}> carries {attr.strip()} as an attribute"
+    for tag in _tags("path"):
+        assert 'fill-rule="evenodd" clip-rule="evenodd"' in tag
+
+
+def test_the_mark_is_the_paw_os_brand_mark():
+    """The mark is the Paw OS brand mark (paw with a house-door cutout), copied
+    verbatim from paw-enterprise ``PawMark.svelte``: one evenodd path on a
+    208x227 grid, drawn twice (rainbow, then gloss) and reused as the shine's clip.
+    Pinned so a redraw from memory, or a Lucide glyph, cannot come back unnoticed."""
     svg = badge.build_badge_anchor().split("<svg")[1].split("</svg>")[0]
 
-    assert 'viewBox="0 0 24 24"' in svg, "Lucide's grid, not the old 32x32 favicon one"
-    for toe in (
-        '<circle cx="11" cy="4" r="2"/>',
-        '<circle cx="18" cy="8" r="2"/>',
-        '<circle cx="20" cy="16" r="2"/>',
-    ):
-        assert toe in svg
-    # The pad. Upstream's path verbatim, including the Q — do not "tidy" it.
-    assert "M9 10a5 5 0 0 1 5 5v3.5a3.5 3.5 0 0 1-6.84 1.045Q6.52 17.48 4.46 " in svg
-    assert "16.84A3.5 3.5 0 0 1 5.5 10Z" in svg
-    # The old hand-drawn mark had five toes around a filled disc. If any of those
-    # come back, the two marks have diverged again.
-    assert '<circle cx="16" cy="16" r="15"' not in svg
+    assert 'viewBox="0 0 208 227"' in svg
+    assert "<circle" not in svg, "the old Lucide glyph's toes are back"
+    ds = re.findall(r' d="([^"]*)"', svg)
+    assert len(ds) == 2 and ds[0] == ds[1], "the two layers must be the same path"
+    d = ds[0]
+    assert d.startswith("M100.231 0.303503C106.365 -0.932781 116.772 1.78523")
+    assert d.endswith("M84 185H125V226H84Z"), "the door cutout is missing"
+    assert len(d) == 1997, "the path was edited, not copied"
+    assert '<clipPath id="paw-badge-clip"><use href="#paw-badge-paw"/></clipPath>' in svg
+    assert 'id="paw-badge-paw"' in _tag("path")
 
 
-def test_the_marks_geometry_survives_a_hostile_stylesheet():
-    """A stroked glyph has two more ways to be erased than a filled one:
-    ``stroke-width:0`` leaves the shapes with no line to draw, and the caps/joins
-    are what keep it looking like Lucide's paw rather than a spiky approximation."""
-    svg_tag = badge.build_badge_anchor().split("<svg")[1].split(">")[0]
+def test_the_mark_keeps_its_aspect_inside_the_17px_box():
+    """208:227 in a 17px-tall box is 15.6px wide. Width, height and both minimums
+    are locked together, so ``max-width:0`` still cannot collapse it."""
+    tag = _tag("svg")
 
-    for decl in ("stroke-width:2", "stroke-linecap:round", "stroke-linejoin:round"):
-        assert f"{decl}!important" in svg_tag
+    for decl in ("width:15.6px", "min-width:15.6px", "height:17px", "min-height:17px"):
+        assert f"{decl}!important" in tag
+    assert "max-width:none!important" in tag
+
+
+def test_a_lucide_era_sentinelled_badge_is_replaced_on_republish():
+    """Live sites carry the previous badge: sentinel-wrapped, a stroked Lucide
+    paw on the 24x24 grid, "Built with PocketPaw". A republish must swap it for
+    the current one, not stack a second badge next to it."""
+    old = (
+        f"{badge.BADGE_OPEN}<style>a[data-paw-badge]{{gap:7px;}}</style>"
+        '<a data-paw-badge="1" href="https://os.pocketpaw.xyz/sites" '
+        'style="position:fixed!important;"><svg width="17" height="17" '
+        'viewBox="0 0 24 24" style="stroke:#0A84FF!important;fill:none!important;">'
+        '<circle cx="11" cy="4" r="2"/></svg>'
+        '<span style="display:inline!important;">Built with PocketPaw</span></a>'
+        f"{badge.BADGE_CLOSE}"
+    )
+    page = f"<html><body><p>hi</p>{old}</body></html>"
+
+    out = badge.inject_into_html(page, badge.build_badge_html())
+
+    assert out is not None
+    assert out.count(f"<a {badge.BADGE_MARKER}") == 1
+    assert "0 0 24 24" not in out
+    assert "Built with PocketPaw" not in out
+    assert badge.BADGE_TEXT in out
+    assert "<p>hi</p>" in out
 
 
 # --------------------------------------------------------------------------- #

@@ -101,8 +101,8 @@
   {
     "label": "the brand mark becomes a fetched asset a CSP can block",
     "file": "ee/pocketpaw_ee/sites/badge.py",
-    "find": "    '<svg width=\"17\" height=\"17\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" '",
-    "replace": "    '<img src=\"https://pocketpaw.dev/favicon.svg\" width=\"17\" height=\"17\" alt=\"\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\" '",
+    "find": "    '<svg width=\"15.6\" height=\"17\" viewBox=\"0 0 208 227\" aria-hidden=\"true\" '",
+    "replace": "    '<img src=\"https://pocketpaw.dev/favicon.svg\" width=\"16\" height=\"17\" alt=\"\"><svg viewBox=\"0 0 208 227\" aria-hidden=\"true\" '",
     "tests": [
       "tests/ee/sites/test_free_badge.py::test_nothing_in_the_badge_is_fetched"
     ]
@@ -153,7 +153,8 @@
     "replace": "    'focusable=\"false\">'",
     "tests": [
       "tests/ee/sites/test_free_badge.py::test_the_mark_is_locked_too",
-      "tests/ee/sites/test_free_badge.py::test_no_element_in_the_badge_is_left_unlocked"
+      "tests/ee/sites/test_free_badge.py::test_no_element_in_the_badge_is_left_unlocked",
+      "tests/ee/sites/test_free_badge.py::test_the_marks_fill_and_stroke_are_locked_inline"
     ]
   },
   {
@@ -177,8 +178,8 @@
   {
     "label": "the badge gains a non-ASCII character the latin-1 write would corrupt",
     "file": "ee/pocketpaw_ee/sites/badge.py",
-    "find": "BADGE_TEXT = \"Built with PocketPaw\"",
-    "replace": "BADGE_TEXT = \"Built with PocketPaw\\u2019s\"",
+    "find": "    \"align-items:center;gap:7px;",
+    "replace": "    \"align-items:center;gap:7px;/* \\u2013 */",
     "tests": [
       "tests/ee/sites/test_free_badge.py::test_the_badge_is_pure_ascii"
     ]
@@ -284,6 +285,53 @@
     "replace": "",
     "tests": [
       "tests/ee/sites/test_free_badge.py::test_a_long_footer_name_is_shortened_on_screen_but_whole_for_screen_readers"
+    ]
+  },
+  {
+    "label": "the rainbow fill lock is dropped, so author CSS can paint the paw transparent",
+    "file": "ee/pocketpaw_ee/sites/badge.py",
+    "find": "_RAINBOW_FILL = \"fill:url(#paw-badge-rainbow) #ff5f6d!important;\"",
+    "replace": "_RAINBOW_FILL = \"\"",
+    "tests": [
+      "tests/ee/sites/test_free_badge.py::test_the_marks_fill_and_stroke_are_locked_inline"
+    ]
+  },
+  {
+    "label": "the mark's stroke lock is dropped",
+    "file": "ee/pocketpaw_ee/sites/badge.py",
+    "find": "fill-rule:evenodd!important;stroke:none!important;\"",
+    "replace": "fill-rule:evenodd!important;\"",
+    "tests": [
+      "tests/ee/sites/test_free_badge.py::test_the_marks_fill_and_stroke_are_locked_inline"
+    ]
+  },
+  {
+    "label": "the PATH loses its lock, so a rule aimed at the path erases the mark",
+    "file": "ee/pocketpaw_ee/sites/badge.py",
+    "find": "    f'style=\"{_RAINBOW_LOCK}\" d=\"{_MARK_D}\"/>'",
+    "replace": "    f'd=\"{_MARK_D}\"/>'",
+    "tests": [
+      "tests/ee/sites/test_free_badge.py::test_the_marks_fill_and_stroke_are_locked_inline",
+      "tests/ee/sites/test_free_badge.py::test_no_element_in_the_badge_is_left_unlocked",
+      "tests/ee/sites/test_free_badge.py::test_the_shine_does_not_loosen_the_paw_lock"
+    ]
+  },
+  {
+    "label": "the mark's min-width lock drifts from its width, so the box can shrink",
+    "file": "ee/pocketpaw_ee/sites/badge.py",
+    "find": "    \"min-width:15.6px!important;\"\n",
+    "replace": "",
+    "tests": [
+      "tests/ee/sites/test_free_badge.py::test_the_mark_keeps_its_aspect_inside_the_17px_box"
+    ]
+  },
+  {
+    "label": "a gradient stop's colour drops its lock, so author CSS can erase the rainbow",
+    "file": "ee/pocketpaw_ee/sites/badge.py",
+    "find": "f'<stop offset=\"{offset}\" style=\"stop-color:{color}!important;'",
+    "replace": "f'<stop offset=\"{offset}\" stop-color=\"{color}\" style=\"'",
+    "tests": [
+      "tests/ee/sites/test_free_badge.py::test_every_gradient_stop_is_locked"
     ]
   }
 ]
