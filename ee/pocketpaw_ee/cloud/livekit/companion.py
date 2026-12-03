@@ -326,7 +326,7 @@ async def _new_session(workspace_id: str, user_id: str) -> str:
         workspace_id,
         CreateSessionRequest(title="Voice chat", agent_id=agent_id),
     )
-    return session.sessionId
+    return session.id  # the session scope resolves by Mongo _id
 
 
 async def create_companion_room(
