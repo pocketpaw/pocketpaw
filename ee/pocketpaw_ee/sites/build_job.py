@@ -665,13 +665,13 @@ async def run_site_build(
         # that was knowable from the payload.
         await _record(
             site,
-            publishing=deploy_inputs is not None,
             _settlement(
                 RUNG_ENGINE_NOT_BUILDABLE,
                 normalize_engine(engine),
                 retryable=False,
                 attempts_left=attempts_left,
             ),
+            publishing=deploy_inputs is not None,
         )
         logger.error("sites.build: engine %r cannot build in this lane (site %s)", engine, site_id)
         return
@@ -696,13 +696,13 @@ async def run_site_build(
             logger.exception("sites.build: scaffold failed for site %s", site_id)
             await _record(
                 site,
-                publishing=deploy_inputs is not None,
                 _settlement(
                     RUNG_SCAFFOLD_FAILED,
                     scaffold_failure_cause(exc),
                     retryable=False,
                     attempts_left=attempts_left,
                 ),
+                publishing=deploy_inputs is not None,
             )
             return
 
@@ -711,13 +711,13 @@ async def run_site_build(
             logger.error("sites.build: scaffold of site %s produced no files", site_id)
             await _record(
                 site,
-                publishing=deploy_inputs is not None,
                 _settlement(
                     RUNG_SCAFFOLD_EMPTY,
                     "no_files_generated",
                     retryable=False,
                     attempts_left=attempts_left,
                 ),
+                publishing=deploy_inputs is not None,
             )
             return
 
@@ -751,13 +751,13 @@ async def run_site_build(
             logger.exception("sites.build: no sandbox for site %s", site_id)
             await _record(
                 site,
-                publishing=deploy_inputs is not None,
                 _settlement(
                     RUNG_SANDBOX_UNAVAILABLE,
                     "run_build_raised",
                     retryable=True,
                     attempts_left=attempts_left,
                 ),
+                publishing=deploy_inputs is not None,
             )
             raise
     finally:
@@ -787,13 +787,13 @@ async def run_site_build(
             publish_gate.record_blocked(str(deploy_inputs.get("pocket_id") or ""), refusal.details)
             await _record(
                 site,
-                publishing=deploy_inputs is not None,
                 _settlement(
                     RUNG_DEPLOY_FAILED,
                     "publish_blocked",
                     retryable=False,
                     attempts_left=attempts_left,
                 ),
+                publishing=deploy_inputs is not None,
             )
             return
         except Exception:
@@ -805,13 +805,13 @@ async def run_site_build(
             logger.exception("sites.build: deploy failed for site %s after a clean build", site_id)
             await _record(
                 site,
-                publishing=deploy_inputs is not None,
                 _settlement(
                     RUNG_DEPLOY_FAILED,
                     "deploy_raised",
                     retryable=True,
                     attempts_left=attempts_left,
                 ),
+                publishing=deploy_inputs is not None,
             )
             raise
 
@@ -867,13 +867,13 @@ async def _publish_capacity_wait(ctx: Any, site: Any, site_id: str, attempts_lef
     logger.warning("sites.build: Daytona capacity still full for site %s; giving up", site_id)
     await _record(
         site,
-        publishing=True,
         _settlement(
             RUNG_SANDBOX_UNAVAILABLE,
             capacity.CAPACITY_CAUSE,
             retryable=True,
             attempts_left=attempts_left,
         ),
+        publishing=True,
     )
 
 
