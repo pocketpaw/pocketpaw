@@ -4,6 +4,7 @@
 # stored manifest, the free-plan gate, and ``preview_mode``.
 from __future__ import annotations
 
+import gzip
 import io
 import json
 import tarfile
@@ -58,12 +59,15 @@ WORKER_MANIFEST = {
 
 
 def _tar(files: dict[str, bytes]) -> bytes:
+    # mtime=0 pins the gzip header, so two calls with the same files give the same
+    # bytes (tests compare a stored bundle against a fresh _bundle(...) call).
     buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        for name, data in files.items():
-            info = tarfile.TarInfo(f"./{name}")
-            info.size = len(data)
-            tar.addfile(info, io.BytesIO(data))
+    with gzip.GzipFile(fileobj=buf, mode="wb", mtime=0) as gz:
+        with tarfile.open(fileobj=gz, mode="w") as tar:
+            for name, data in files.items():
+                info = tarfile.TarInfo(f"./{name}")
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
     return buf.getvalue()
 
 
