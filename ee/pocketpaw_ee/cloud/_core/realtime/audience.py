@@ -462,6 +462,15 @@ class AudienceResolver:
                 return await self._workspace(wid)
             return []
 
+        # --- Paw Bar concierge inbox --------------------------------------------
+        # A conversation changed for the owner (visitor turn, owner reply, read).
+        # Workspace-scoped like the /sites gallery: every member with the inbox
+        # open refetches instead of polling. No workspace_id, no audience.
+        if t == "paw_bar.conversation.updated":
+            if wid := d.get("workspace_id"):
+                return await self._workspace(wid)
+            return []
+
         # --- Site secrets (request / set / delete; names only) -----------------
         # The pocket owner fills secrets in, and the acting user (whose agent asked,
         # or who set it) needs to see the card change. Nobody else: a secret's name

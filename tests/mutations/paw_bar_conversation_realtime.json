@@ -1,0 +1,29 @@
+[
+  {
+    "label": "conversation realtime: paw_bar.conversation.updated loses its audience branch, so the inbox push reaches no member",
+    "file": "ee/pocketpaw_ee/cloud/_core/realtime/audience.py",
+    "find": "        if t == \"paw_bar.conversation.updated\":",
+    "replace": "        if t == \"paw_bar.conversation.updated.disabled\":",
+    "tests": [
+      "tests/cloud/test_sites_bell_read_sync.py"
+    ]
+  },
+  {
+    "label": "conversation realtime: the owner reply stops clearing the conversation's bell rows",
+    "file": "ee/pocketpaw_ee/paw_bar/router.py",
+    "find": "    # Replying reads the thread, so its bell rows follow; the inbox hears it live.\n    await notify.conversation_read(workspace_id, widget.id, customer_ref)\n",
+    "replace": "    # Replying reads the thread, so its bell rows follow; the inbox hears it live.\n",
+    "tests": [
+      "tests/cloud/test_sites_bell_read_sync.py"
+    ]
+  },
+  {
+    "label": "lead read sync: reading a lead no longer clears its bell rows",
+    "file": "ee/pocketpaw_ee/cloud/leads/service.py",
+    "find": "    if update.get(\"read_at\") is not None:\n        await _sync_bell(workspace_id, [lead_id])\n",
+    "replace": "",
+    "tests": [
+      "tests/cloud/test_sites_bell_read_sync.py"
+    ]
+  }
+]

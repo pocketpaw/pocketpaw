@@ -21,8 +21,14 @@ Public API is module-level ``async def`` functions:
   external fan-out in a bounded background task (one config read per batch)
 - ``list_for_user(user_id)`` — list domain ``Notification`` objects
 - ``list_for_user_dicts(user_id)`` — list of legacy wire-format dicts
-- ``mark_read(notification_id, user_id)`` — flip the read flag, emit
-- ``clear_all(user_id)`` — bulk mark unread → read for a user, emit
+- ``mark_read(notification_id, user_id)`` — flip the read flag, emit; a lead or
+  concierge-conversation row also marks its ITEM read (``_mark_item_read``)
+- ``mark_read_for_source(workspace_id, source_type, source_ids)`` — the bell
+  follows an item read elsewhere: every recipient's unread row for those
+  sources goes read, one ``NotificationRead`` per row. Never calls back into
+  the item, so the two directions cannot recurse.
+- ``clear_all(user_id)`` — bulk mark unread → read for a user, emit. Bell-only
+  by design: clearing the bell does not mark leads or conversations read.
 - ``get_delivery_config(workspace_id)`` — read the external-delivery config
 - ``set_delivery_config(workspace_id, ...)`` — upsert the external-delivery config
 - ``webhook_target`` / ``record_webhook_result`` — the outbox's view of the
@@ -35,6 +41,7 @@ directly via module import.
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -60,6 +67,8 @@ from pocketpaw_ee.cloud.notifications.dto import notification_to_dto
 
 if TYPE_CHECKING:
     pass
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -237,7 +246,57 @@ async def mark_read(notification_id: str, user_id: str) -> bool:
     doc.read = True
     await doc.save()
     await emit(NotificationRead(data={"id": notification_id, "user_id": user_id}))
+    await _mark_item_read(doc)
     return True
+
+
+async def _mark_item_read(doc: _NotificationDoc) -> None:
+    """A bell row read by hand marks its Sites item read too (lead read_at,
+    conversation unread_for_owner). Local imports: both item modules already
+    import this one. Never raises; the bell read already happened."""
+    src = doc.source
+    if src is None or not src.id:
+        return
+    try:
+        if src.type == "lead":
+            from pocketpaw_ee.cloud.leads import service as leads_service
+
+            await leads_service.mark_read_by_id(doc.workspace, src.id)
+        else:
+            from pocketpaw_ee.paw_bar import notify
+
+            if src.type == notify.NOTIFY_SOURCE_TYPE:
+                await notify.mark_conversation_read(doc.workspace, src.id)
+    except Exception:
+        logger.warning("bell -> item read sync failed for %s", doc.id, exc_info=True)
+
+
+async def mark_read_for_source(workspace_id: str, source_type: str, source_ids: list[str]) -> int:
+    """Mark every unread bell row of these sources read, for ALL recipients (an
+    item's read state is shared, not per user). One ``NotificationRead`` per row,
+    carrying that row's recipient. Returns how many rows flipped."""
+    if not source_ids:
+        return 0
+    coll = _NotificationDoc.get_pymongo_collection()
+    rows = await coll.find(
+        {
+            "workspace": workspace_id,
+            "source.type": source_type,
+            "source.id": {"$in": list(source_ids)},
+            "read": False,
+        },
+        {"_id": 1, "recipient": 1},
+    ).to_list(None)
+    if not rows:
+        return 0
+    await coll.update_many(
+        {"_id": {"$in": [r["_id"] for r in rows]}, "read": False}, {"$set": {"read": True}}
+    )
+    await map_bounded(
+        rows,
+        lambda r: emit(NotificationRead(data={"id": str(r["_id"]), "user_id": r["recipient"]})),
+    )
+    return len(rows)
 
 
 async def clear_all(user_id: str) -> int:
@@ -470,6 +529,7 @@ __all__ = [
     "list_for_user",
     "list_for_user_dicts",
     "mark_read",
+    "mark_read_for_source",
     "clear_all",
     "record_webhook_result",
     "rotate_webhook_secret",
