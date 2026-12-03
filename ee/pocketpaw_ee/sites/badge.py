@@ -11,12 +11,13 @@
 # case is an empty/missing output root, which the deploy resolves its upload source
 # from too (``resolve_static_output_rel``), so nothing ships from it either.
 #
-# LOCK / LOOK / GUARD. The anchor and every child (mark, path, text) carry an
-# inline ``!important`` lock on each property that could hide them; inline
-# ``!important`` outranks the customer's own stylesheet, which we build from. A
-# scoped ``<style>`` carries the look (``:hover``, reduced motion), which is
-# harmless to restyle. The guard rule neutralises the pseudo-element overlay, the
-# one vector with no element to lock. The badge is markup, never a script, and
+# LOCK / LOOK / GUARD. The anchor and every child that draws it (mark, paw paths,
+# gradient stops, text) carry an inline ``!important`` lock on each property that
+# could hide them; inline ``!important`` outranks the customer's own stylesheet,
+# which we build from. A scoped ``<style>`` carries the look (``:hover``, the
+# paw's shine sweep, reduced motion), which is harmless to restyle. The guard
+# rule neutralises the pseudo-element overlay, the one vector with no element to
+# lock. The badge is markup, never a script, and
 # the mark is inline SVG, so nothing is fetched.
 #
 # Every injected badge is wrapped in sentinels, and ``strip_badge`` also matches
@@ -59,7 +60,7 @@ BADGE_CLOSE = "<!--/paw-badge-->"
 # The tempered group ``(?:(?!<open>)[\s\S])`` cannot cross a second opening
 # delimiter, so a stray open can no longer swallow the region up to our real badge
 # — the match fails there and succeeds on our badge alone, leaving their content
-# untouched. The ``{0,N}`` bound is the backstop: our whole snippet is ~5KB, so
+# untouched. The ``{0,N}`` bound is the backstop: our whole snippet is ~9KB, so
 # nothing legitimate approaches this, and a pattern that somehow still ran away
 # would drop a bounded region rather than a page.
 #
@@ -164,20 +165,22 @@ _SPAN_LOCK = _CHILD_LOCK + (
     "white-space:nowrap!important;"
 )
 
-# THE MARK PAINT. The brand mark is FILLED in the badge text colour (Paw OS draws
-# it in currentColor), so the paint IS the mark: ``fill:transparent`` erases it and
-# ``fill-rule:nonzero`` fills the toe and door cutouts into a blob. Left as
-# presentation attributes, any author rule beats them on specificity alone, with no
-# ``!important`` needed. So the paint is locked inline on the <svg> AND on the path:
-# an inherited value loses to any rule aimed at the path itself
-# (``a[data-paw-badge] path{fill:transparent}``), so locking the svg alone does not
-# reach the shape that draws.
-_MARK_PAINT = (
-    "fill:#f4f6f8!important;"
-    "fill-opacity:1!important;"
-    "fill-rule:evenodd!important;"
-    "stroke:none!important;"
-)
+# THE MARK PAINT. The mark is a rainbow paw with a gloss highlight: two copies of
+# the same path, one filled with each gradient. The paint IS the mark:
+# ``fill:transparent`` erases it and ``fill-rule:nonzero`` fills the toe and door
+# cutouts into a blob. Presentation attributes lose to any author rule on
+# specificity alone, so the paint is locked inline on every path (an inherited
+# value from the <svg> loses to ``a[data-paw-badge] path{fill:transparent}``).
+# Each url() fill carries a fallback colour, so a gradient ref that fails to
+# resolve still paints: solid for the rainbow, nothing for the gloss.
+_SHAPE_PAINT = "fill-opacity:1!important;fill-rule:evenodd!important;stroke:none!important;"
+_RAINBOW_ID = "paw-badge-rainbow"
+_GLOSS_ID = "paw-badge-gloss"
+_SHINE_ID = "paw-badge-shine"
+_CLIP_ID = "paw-badge-clip"
+_SHAPE_ID = "paw-badge-paw"
+_RAINBOW_FILL = "fill:url(#paw-badge-rainbow) #ff5f6d!important;"
+_GLOSS_FILL = "fill:url(#paw-badge-gloss) transparent!important;"
 
 # ``max-width`` is in the common set for a reason the mark makes obvious: a locked
 # ``width`` is still beaten by ``max-width:0``, so locking one without the other
@@ -189,13 +192,65 @@ _MARK_LOCK = (
     "height:17px!important;"
     "min-width:15.6px!important;"
     "min-height:17px!important;"
-    "flex:none!important;" + _MARK_PAINT
+    "flex:none!important;" + _SHAPE_PAINT
 )
 
-# The path draws the mark, so it carries its own lock: ``display:none`` or
-# ``opacity:0`` aimed at the path would empty the svg while the svg itself stays
+# The paths draw the mark, so each carries its own lock: ``display:none`` or
+# ``opacity:0`` aimed at a path would empty the svg while the svg itself stays
 # locked and "visible".
-_PATH_LOCK = _CHILD_LOCK + "display:inline!important;" + _MARK_PAINT
+_RAINBOW_LOCK = _CHILD_LOCK + "display:inline!important;" + _RAINBOW_FILL + _SHAPE_PAINT
+_GLOSS_LOCK = _CHILD_LOCK + "display:inline!important;" + _GLOSS_FILL + _SHAPE_PAINT
+
+
+def _stop(offset: str, color: str, opacity: str = "1") -> str:
+    """A gradient stop with its paint locked inline. Left as attributes,
+    ``a[data-paw-badge] stop{stop-color:transparent}`` would erase the mark."""
+    return (
+        f'<stop offset="{offset}" style="stop-color:{color}!important;'
+        f'stop-opacity:{opacity}!important;"/>'
+    )
+
+
+# Diagonal rainbow, then a white gloss that is hard-edged at .45/.46 so the shine
+# covers the top half only.
+_MARK_DEFS = (
+    "<defs>"
+    f'<linearGradient id="{_RAINBOW_ID}" x1="0" y1="0" x2="1" y2="1">'
+    + _stop("0", "#ff5f6d")
+    + _stop(".25", "#ffc371")
+    + _stop(".5", "#3ee68f")
+    + _stop(".75", "#2fb8ff")
+    + _stop("1", "#a46bff")
+    + "</linearGradient>"
+    f'<linearGradient id="{_GLOSS_ID}" x1="0" y1="0" x2="0" y2="1">'
+    + _stop("0", "#fff", ".65")
+    + _stop(".45", "#fff", ".08")
+    + _stop(".46", "#fff", "0")
+    + "</linearGradient>"
+    f'<linearGradient id="{_SHINE_ID}">'
+    + _stop("0", "#fff", "0")
+    + _stop(".42", "#fff", "0")
+    + _stop(".5", "#fff", ".85")
+    + _stop(".58", "#fff", "0")
+    + _stop("1", "#fff", "0")
+    + "</linearGradient>"
+    # The shine is clipped to the paw by reusing the rainbow path (``<use>``, not a
+    # third 2KB copy of the path); its clip-rule attribute keeps the cutouts open.
+    f'<clipPath id="{_CLIP_ID}"><use href="#{_SHAPE_ID}"/></clipPath>'
+    "</defs>"
+)
+
+# THE SHINE. A narrow white band, rotated 20 degrees, that the look CSS slides
+# across the paw. Decoration, so deliberately NOT locked: hiding it is harmless,
+# and it must stay free of ``_CHILD_LOCK``'s ``transform:none``, which would pin
+# it. Its REST position (no CSS, or reduced motion) is parked off the mark to the
+# right; the 3x-wide rect carries the band at its middle, and the animation
+# translates it -100% (band left of the mark) back to rest.
+_MARK_SHINE = (
+    f'<g clip-path="url(#{_CLIP_ID})"><g transform="rotate(20 104 113.5)">'
+    f'<rect data-paw-shine x="104" y="-60" width="624" height="347" fill="url(#{_SHINE_ID})"/>'
+    "</g></g>"
+)
 
 # THE LOOK. Everything below is presentation and degrades safely: a customer who
 # restyles it still has a visible badge, because the lock above is what keeps it
@@ -229,8 +284,15 @@ _LOOK_CSS = (
     "a[data-paw-badge]:focus-visible{"
     "outline:2px solid #0A84FF;outline-offset:2px;"
     "}"
+    # The shine sweeps for the first 15% (~0.9s) of a 6s cycle, then rests off the
+    # mark; hover runs the same cycle faster. fill-box makes -100% one rect width.
+    "a[data-paw-badge] [data-paw-shine]{"
+    "transform-box:fill-box;animation:paw-badge-shine 6s ease-in-out infinite;"
+    "}"
+    "a[data-paw-badge]:hover [data-paw-shine]{animation-duration:2s;}"
+    "@keyframes paw-badge-shine{0%{transform:translateX(-100%)}15%,to{transform:none}}"
     "@media(prefers-reduced-motion:reduce){"
-    "a[data-paw-badge]{transition:none;}"
+    "a[data-paw-badge],a[data-paw-badge] [data-paw-shine]{transition:none;animation:none;}"
     "}"
 )
 
@@ -268,8 +330,9 @@ _GUARD_CSS = (
 # ``fill="currentColor"`` (a presentation attribute any author rule beats; the
 # paint lives in the inline locks above).
 #
-# Not airtight: CSS can also replace the path's geometry (the ``d`` property), and
-# no inline lock can pin that. See the guard note above.
+# Not airtight (see the guard note above): CSS can replace the path's geometry
+# (the ``d`` property), and a customer element earlier in the DOM with the same
+# gradient id would win the ``url(#...)`` lookup. No inline lock pins either.
 _MARK_D = (
     "M100.231 0.303503C106.365 -0.932781 116.772 1.78523 122.18 5.24483C133.773 12.6626 "
     "139.212 21.7545 142.771 35.4699C142.936 35.3795 143.1 35.2897 143.263 35.201C150.697 "
@@ -299,7 +362,11 @@ _MARK_D = (
 _MARK_SVG = (
     '<svg width="15.6" height="17" viewBox="0 0 208 227" aria-hidden="true" '
     f'focusable="false" style="{_MARK_LOCK}">'
-    f'<path fill-rule="evenodd" clip-rule="evenodd" style="{_PATH_LOCK}" d="{_MARK_D}"/>'
+    f"{_MARK_DEFS}"
+    f'<path id="{_SHAPE_ID}" fill-rule="evenodd" clip-rule="evenodd" '
+    f'style="{_RAINBOW_LOCK}" d="{_MARK_D}"/>'
+    f'<path fill-rule="evenodd" clip-rule="evenodd" style="{_GLOSS_LOCK}" d="{_MARK_D}"/>'
+    f"{_MARK_SHINE}"
     "</svg>"
 )
 
