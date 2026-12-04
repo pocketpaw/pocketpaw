@@ -374,3 +374,280 @@ class TestOAuth2Endpoints:
         assert resp.status_code == 302
         assert "code=" in resp.headers["location"]
         assert "state=mystate" in resp.headers["location"]
+
+
+# ============ Discovery, resource binding (RFC 8707), iss (RFC 9207) ============
+
+from urllib.parse import parse_qs, urlparse  # noqa: E402
+
+from pocketpaw.api.oauth2.models import SITES_SCOPES, OAuthClient  # noqa: E402
+from pocketpaw.api.v1.oauth2 import well_known_router  # noqa: E402
+
+MCP_RESOURCE = "https://api.example.test/mcp"
+ISSUER = "https://api.example.test"
+
+
+@pytest.fixture
+def mcp_client(storage):
+    c = OAuthClient(
+        client_id="test-mcp",
+        client_name="Test MCP",
+        redirect_uris=["https://client.example/cb"],
+        allowed_scopes=list(SITES_SCOPES),
+    )
+    storage._clients[c.client_id] = c
+    return c
+
+
+@pytest.fixture
+def issuer_env(monkeypatch):
+    monkeypatch.setenv("POCKETPAW_PUBLIC_BASE_URL", ISSUER + "/")
+
+
+def _issue(server, client_id, redirect_uri, scope, resource=None):
+    verifier, challenge = _make_pkce_pair()
+    code, err = server.authorize(
+        client_id=client_id,
+        redirect_uri=redirect_uri,
+        scope=scope,
+        code_challenge=challenge,
+        resource=resource,
+    )
+    assert err is None
+    return server.exchange(code=code, client_id=client_id, code_verifier=verifier)
+
+
+class TestDiscoveryAndResource:
+    def test_metadata_document(self, issuer_env, test_app):
+        test_app.include_router(well_known_router)
+        resp = TestClient(test_app).get("/.well-known/oauth-authorization-server")
+        assert resp.status_code == 200
+        assert resp.json() == {
+            "issuer": ISSUER,
+            "authorization_endpoint": f"{ISSUER}/api/v1/oauth/authorize",
+            "token_endpoint": f"{ISSUER}/api/v1/oauth/token",
+            "revocation_endpoint": f"{ISSUER}/api/v1/oauth/revoke",
+            "response_types_supported": ["code"],
+            "grant_types_supported": ["authorization_code", "refresh_token"],
+            "code_challenge_methods_supported": ["S256"],
+            "token_endpoint_auth_methods_supported": ["none"],
+            "scopes_supported": ["sites:read", "sites:write", "sites:publish"],
+            "authorization_response_iss_parameter_supported": True,
+        }
+
+    def test_metadata_issuer_matches_public_base_url_default(self, monkeypatch, test_app):
+        monkeypatch.delenv("POCKETPAW_PUBLIC_BASE_URL", raising=False)
+        test_app.include_router(well_known_router)
+        body = TestClient(test_app).get("/.well-known/oauth-authorization-server").json()
+        assert body["issuer"] == "http://localhost:8888"
+        try:
+            from pocketpaw_ee.cloud._core.public_url import public_base_url
+        except ImportError:
+            return
+        assert body["issuer"] == public_base_url()
+        monkeypatch.setenv("POCKETPAW_PUBLIC_BASE_URL", " https://a.example.test/ ")
+        body = TestClient(test_app).get("/.well-known/oauth-authorization-server").json()
+        assert body["issuer"] == public_base_url() == "https://a.example.test"
+
+    def test_metadata_mounted_at_root_and_unauthenticated(self):
+        from pocketpaw.dashboard import app
+
+        resp = TestClient(app).get("/.well-known/oauth-authorization-server")
+        assert resp.status_code == 200
+        assert resp.json()["code_challenge_methods_supported"] == ["S256"]
+
+    def test_resource_carried_to_token_and_refresh(self, server, mcp_client):
+        result, err = _issue(
+            server, "test-mcp", "https://client.example/cb", "sites:read sites:write", MCP_RESOURCE
+        )
+        assert err is None
+        tok = server.verify_access_token(result["access_token"])
+        assert tok.resource == MCP_RESOURCE
+        assert tok.scopes == ["sites:read", "sites:write"]
+
+        refreshed, err = server.refresh(result["refresh_token"])
+        assert err is None
+        tok2 = server.verify_access_token(refreshed["access_token"])
+        assert tok2.resource == MCP_RESOURCE
+        assert tok2.scopes == ["sites:read", "sites:write"]
+        assert (tok2.user_id, tok2.workspace_id) == (None, None)
+
+        again, err = server.refresh(refreshed["refresh_token"], resource=MCP_RESOURCE)
+        assert err is None
+        assert server.verify_access_token(again["access_token"]).resource == MCP_RESOURCE
+
+    def test_refresh_with_other_resource_refused(self, server, mcp_client):
+        result, _ = _issue(
+            server, "test-mcp", "https://client.example/cb", "sites:read", MCP_RESOURCE
+        )
+        bad, err = server.refresh(result["refresh_token"], resource="https://evil.example/mcp")
+        assert (bad, err) == (None, "invalid_target")
+        # The original pair still works.
+        assert server.verify_access_token(result["access_token"]) is not None
+        ok, err = server.refresh(result["refresh_token"])
+        assert err is None and ok is not None
+
+    def test_exchange_with_other_resource_refused(self, server, mcp_client):
+        verifier, challenge = _make_pkce_pair()
+        code, _ = server.authorize(
+            client_id="test-mcp",
+            redirect_uri="https://client.example/cb",
+            scope="sites:read",
+            code_challenge=challenge,
+            resource=MCP_RESOURCE,
+        )
+        result, err = server.exchange(
+            code=code,
+            client_id="test-mcp",
+            code_verifier=verifier,
+            resource="https://evil.example/mcp",
+        )
+        assert (result, err) == (None, "invalid_target")
+
+    @pytest.mark.parametrize("bad", ["mcp", "/mcp", "https://api.example.test/mcp#frag"])
+    def test_invalid_resource_refused(self, server, mcp_client, bad):
+        _, challenge = _make_pkce_pair()
+        code, err = server.authorize(
+            client_id="test-mcp",
+            redirect_uri="https://client.example/cb",
+            scope="sites:read",
+            code_challenge=challenge,
+            resource=bad,
+        )
+        assert (code, err) == (None, "invalid_target")
+
+    def test_unknown_scope_refused(self, server, mcp_client):
+        _, challenge = _make_pkce_pair()
+        code, err = server.authorize(
+            client_id="test-mcp",
+            redirect_uri="https://client.example/cb",
+            scope="sites:read sites:delete",
+            code_challenge=challenge,
+        )
+        assert (code, err) == (None, "invalid_scope")
+
+    def test_desktop_token_unbound_and_shape_unchanged(self, server):
+        result, err = _issue(server, "pocketpaw-desktop", "tauri://oauth-callback", "chat sessions")
+        assert err is None
+        assert set(result) == {"access_token", "refresh_token", "token_type", "expires_in", "scope"}
+        assert server.verify_access_token(result["access_token"]).resource is None
+        refreshed, _ = server.refresh(result["refresh_token"])
+        assert set(refreshed) == set(result)
+        assert server.verify_access_token(refreshed["access_token"]).resource is None
+
+    def test_desktop_cannot_request_sites_scopes(self, server):
+        _, challenge = _make_pkce_pair()
+        _, err = server.authorize(
+            client_id="pocketpaw-desktop",
+            redirect_uri="tauri://oauth-callback",
+            scope="sites:read",
+            code_challenge=challenge,
+        )
+        assert err == "invalid_scope"
+
+    def test_desktop_consent_page_has_no_resource_input(self, client):
+        _, challenge = _make_pkce_pair()
+        resp = client.get(
+            "/api/v1/oauth/authorize",
+            params={
+                "client_id": "pocketpaw-desktop",
+                "redirect_uri": "tauri://oauth-callback",
+                "code_challenge": challenge,
+            },
+        )
+        assert 'name="resource"' not in resp.text
+        assert 'value="">\n<button type="submit"' in resp.text
+
+    def test_consent_page_escapes_resource(self, client, mcp_client):
+        _, challenge = _make_pkce_pair()
+        resp = client.get(
+            "/api/v1/oauth/authorize",
+            params={
+                "client_id": "test-mcp",
+                "redirect_uri": "https://client.example/cb",
+                "scope": "sites:read",
+                "code_challenge": challenge,
+                "resource": 'https://x.test/"><script>',
+            },
+        )
+        assert "<script>" not in resp.text
+        assert 'name="resource" value="https://x.test/&quot;&gt;&lt;script&gt;"' in resp.text
+
+    def _consent(self, client, **overrides):
+        verifier, challenge = _make_pkce_pair()
+        form = {
+            "action": "allow",
+            "client_id": "test-mcp",
+            "redirect_uri": "https://client.example/cb",
+            "scope": "sites:read",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "state": "st",
+            **overrides,
+        }
+        resp = client.post("/api/v1/oauth/authorize/consent", data=form, follow_redirects=False)
+        assert resp.status_code == 302
+        return verifier, parse_qs(urlparse(resp.headers["location"]).query)
+
+    def test_iss_on_success_redirect_and_http_flow(self, client, server, mcp_client, issuer_env):
+        verifier, q = self._consent(client, resource=MCP_RESOURCE)
+        assert q["iss"] == [ISSUER]
+        assert q["state"] == ["st"]
+        resp = client.post(
+            "/api/v1/oauth/token",
+            json={
+                "grant_type": "authorization_code",
+                "code": q["code"][0],
+                "code_verifier": verifier,
+                "client_id": "test-mcp",
+                "resource": MCP_RESOURCE,
+            },
+        )
+        assert resp.status_code == 200
+        tok = server.verify_access_token(resp.json()["access_token"])
+        assert tok.resource == MCP_RESOURCE
+        resp = client.post(
+            "/api/v1/oauth/token",
+            json={
+                "grant_type": "refresh_token",
+                "refresh_token": resp.json()["refresh_token"],
+                "resource": "https://evil.example/mcp",
+            },
+        )
+        assert resp.status_code == 400
+        assert resp.json()["detail"] == "invalid_target"
+
+    def test_iss_on_deny_redirect(self, client, mcp_client, issuer_env):
+        _, q = self._consent(client, action="deny")
+        assert q["error"] == ["access_denied"]
+        assert q["iss"] == [ISSUER]
+
+    def test_iss_on_error_redirect(self, client, mcp_client, issuer_env):
+        _, q = self._consent(client, scope="nope")
+        assert q["error"] == ["invalid_scope"]
+        assert q["iss"] == [ISSUER]
+
+    def test_resource_persisted_and_legacy_file_loads(self, tmp_path):
+        import json
+
+        path = tmp_path / "tokens.json"
+        srv = AuthorizationServer(OAuthStorage(persist_path=path))
+        srv.storage._clients["test-mcp"] = OAuthClient(
+            client_id="test-mcp",
+            client_name="T",
+            redirect_uris=["https://client.example/cb"],
+            allowed_scopes=list(SITES_SCOPES),
+        )
+        bound, _ = _issue(srv, "test-mcp", "https://client.example/cb", "sites:read", MCP_RESOURCE)
+        plain, _ = _issue(srv, "pocketpaw-desktop", "tauri://oauth-callback", "chat")
+
+        reloaded = OAuthStorage(persist_path=path)
+        assert reloaded.get_token(bound["access_token"]).resource == MCP_RESOURCE
+        assert reloaded.get_token(plain["access_token"]).resource is None
+
+        data = json.loads(path.read_text())
+        for entry in data:
+            entry.pop("resource")
+        path.write_text(json.dumps(data))
+        legacy = OAuthStorage(persist_path=path)
+        assert legacy.get_token(bound["access_token"]).resource is None

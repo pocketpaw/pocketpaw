@@ -15,6 +15,7 @@ class TokenRequest(BaseModel):
     client_id: str | None = None
     redirect_uri: str | None = None
     refresh_token: str | None = None
+    resource: str | None = None  # RFC 8707; must match the authorized resource
 
 
 class TokenResponse(BaseModel):

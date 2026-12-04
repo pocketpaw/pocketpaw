@@ -490,6 +490,7 @@ async def _auth_dispatch(request: Request) -> Response | None:
         "/api/v1/mcp/oauth/callback",
         "/api/v1/oauth/authorize",
         "/api/v1/oauth/token",
+        "/.well-known/oauth-authorization-server",
         # NOTE: /api/v1/auth/login, /register, /bearer/login are NOT exempt.
         # They have no token (the user is acquiring one) but must still pass
         # through the login_limiter branch below — see the (ip, email) bucket

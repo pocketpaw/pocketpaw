@@ -1,5 +1,4 @@
 # OAuth2 token and code storage.
-# Created: 2026-02-20
 #
 # File-backed token persistence — tokens survive server restarts.
 # Auth codes remain in-memory (short-lived, 10 min TTL).
@@ -87,6 +86,9 @@ class OAuthStorage:
                     if entry.get("created_at")
                     else now,
                     revoked=entry.get("revoked", False),
+                    resource=entry.get("resource"),
+                    user_id=entry.get("user_id"),
+                    workspace_id=entry.get("workspace_id"),
                 )
                 self._tokens[token.access_token] = token
                 self._refresh_index[token.refresh_token] = token.access_token
@@ -110,6 +112,9 @@ class OAuthStorage:
                     "expires_at": token.expires_at.isoformat() if token.expires_at else None,
                     "created_at": token.created_at.isoformat(),
                     "revoked": token.revoked,
+                    "resource": token.resource,
+                    "user_id": token.user_id,
+                    "workspace_id": token.workspace_id,
                 }
             )
         path.write_text(json.dumps(data, indent=2))

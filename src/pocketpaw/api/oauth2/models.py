@@ -1,11 +1,19 @@
-# OAuth2 data models.
-# Created: 2026-02-20
+# OAuth2 data models: clients, authorization codes, issued tokens.
+#
+# ``resource`` (RFC 8707) is the audience a code/token is bound to; None means an
+# unbound token (the desktop client). Consumers such as the public MCP layer read
+# ``OAuthToken.resource``, ``scopes``, ``user_id`` and ``workspace_id`` to decide
+# whether to accept it. ``user_id``/``workspace_id`` stay None until the consent
+# step binds them; a consumer that needs a user must refuse a None.
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from urllib.parse import urlparse
+
+# Scopes for third-party (MCP) clients working with Paw Sites.
+SITES_SCOPES: tuple[str, ...] = ("sites:read", "sites:write", "sites:publish")
 
 
 @dataclass
@@ -49,6 +57,7 @@ class AuthorizationCode:
     scope: str
     code_challenge: str
     code_challenge_method: str  # "S256"
+    resource: str | None = None  # RFC 8707 audience
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     used: bool = False
 
@@ -65,3 +74,10 @@ class OAuthToken:
     expires_at: datetime | None = None
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     revoked: bool = False
+    resource: str | None = None  # RFC 8707 audience; None = unbound
+    user_id: str | None = None
+    workspace_id: str | None = None
+
+    @property
+    def scopes(self) -> list[str]:
+        return self.scope.split()

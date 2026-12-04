@@ -8820,6 +8820,58 @@ these routes is **absolute** against that origin, because a relative redirect
 resolves against the API origin — the same host only when both are served from
 one domain. In production they usually are; in local dev they are not, and a
 successfully signed-in user lands on the API root and sees nothing.
+## OAuth 2.1 Authorization Server (PKCE, discovery, resource-bound tokens)
+
+PocketPaw runs its own authorization server for the desktop app and for
+third-party MCP clients. Code flow only, public clients only, PKCE `S256` only.
+
+| Route | Purpose |
+|-------|---------|
+| `GET /.well-known/oauth-authorization-server` | RFC 8414 metadata. Host root, not `/api/v1`. No auth. |
+| `GET /api/v1/oauth/authorize` | Consent page. |
+| `POST /api/v1/oauth/authorize/consent` | Consent form post. Redirects to `redirect_uri`. |
+| `POST /api/v1/oauth/token` | `authorization_code` or `refresh_token` grant (JSON body). |
+| `POST /api/v1/oauth/revoke` | Revoke an access (`ppat_`) or refresh (`pprt_`) token. |
+
+**Discovery.** The metadata document carries `issuer`, `authorization_endpoint`,
+`token_endpoint`, `revocation_endpoint`, `response_types_supported: ["code"]`,
+`grant_types_supported: ["authorization_code", "refresh_token"]`,
+`code_challenge_methods_supported: ["S256"]`,
+`token_endpoint_auth_methods_supported: ["none"]`,
+`scopes_supported: ["sites:read", "sites:write", "sites:publish"]` and
+`authorization_response_iss_parameter_supported: true`. The issuer is
+`POCKETPAW_PUBLIC_BASE_URL` (trimmed, no trailing slash), falling back to the
+`POCKETPAW_PUBLIC_BASE_URL` default (`http://localhost:8888`), the same value as
+`public_base_url()`, so it matches the base the `/mcp` protected-resource
+metadata names. Production must set it to the public API origin.
+
+**`iss` (RFC 9207).** Every redirect from the consent post (code, `access_denied`
+and error redirects) carries `iss=<issuer>`, the same value the metadata lists.
+
+**`resource` (RFC 8707).** `GET /oauth/authorize` and `POST /oauth/token` take an
+optional `resource`: an absolute URI with no fragment, else the redirect carries
+`error=invalid_target`. The value travels through the consent form into the
+authorization code and onto the access and refresh tokens. At the token
+endpoint, a `resource` that differs from the authorized one is refused with 400
+`invalid_target`; leaving it out keeps the authorized one. A refresh keeps the
+original `resource`, and a refresh that names a different one is refused with
+400 `invalid_target` without touching the existing token pair. Token responses
+do not echo `resource`.
+
+**Scopes.** `scope` is space-separated. Any scope the client is not registered
+for is refused with `invalid_scope`. `sites:read`, `sites:write` and
+`sites:publish` are the scopes for third-party Paw Sites clients; the
+`pocketpaw-desktop` client keeps its own list (`chat`, `sessions`,
+`settings:read`, `settings:write`, `channels`, `memory`, `admin`) and cannot ask
+for `sites:*`.
+
+**Reading a token.** `get_oauth_server().verify_access_token(token)` resolves a
+`ppat_` token to its `OAuthToken` record, or `None` when unknown, revoked or
+expired. The record exposes `resource` (`None` for unbound tokens, such as the
+desktop client's), `scopes` (a list), and `user_id` / `workspace_id` (both
+`None` until the consent step binds them; a refresh carries all four over). The auth middleware puts the same
+record on `request.state.oauth_token`.
+
 ## Paw Bar — the site concierge and its owner inbox
 
 Every published Paw Site can carry a concierge: a per-site agent that answers
