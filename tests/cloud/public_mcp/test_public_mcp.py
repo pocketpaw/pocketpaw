@@ -71,6 +71,7 @@ def oauth(monkeypatch, tmp_path):
     )
     AUDIT.clear()
     mcp_server._hits.clear()
+    mcp_server._write_hits.clear()
 
     def mint(
         token="ppat_" + "a" * 30,
@@ -332,12 +333,12 @@ async def test_get_is_405(oauth):
     assert r.status_code == 405 and r.headers["allow"] == "POST"
 
 
-async def test_rate_limit_is_429_per_token(oauth, monkeypatch):
+async def test_rate_limit_is_429_per_caller(oauth, monkeypatch):
     monkeypatch.setenv("POCKETPAW_PUBLIC_MCP_RATE_PER_MIN", "2")
     token = oauth()
     codes = [(await _post(token, _rpc("list_sites"))).status_code for _ in range(3)]
     assert codes == [200, 200, 429]
-    other = oauth("ppat_" + "b" * 30)
+    other = oauth("ppat_" + "b" * 30, user_id="u7", workspace_id="ws-b")
     assert (await _post(other, _rpc("list_sites"))).status_code == 200
 
 
@@ -378,15 +379,16 @@ async def test_other_paths_pass_through(oauth):
             assert (await c.get(path)).status_code == 299
 
 
-async def test_every_tool_is_read_only_with_title():
+async def test_every_read_tool_is_read_only_with_title():
     tools = {t.name: t for t in await build_mcp().list_tools()}
-    assert set(tools) == {"list_sites", "get_site", "open_in_paw_os"}
+    assert set(tools) >= {"list_sites", "get_site", "open_in_paw_os"}
+    tools = {n: t for n, t in tools.items() if n in {"list_sites", "get_site", "open_in_paw_os"}}
     for tool in tools.values():
         assert tool.title
         assert tool.description and "you must" not in tool.description.lower()
         a = tool.annotations
         assert (a.readOnlyHint, a.destructiveHint, a.openWorldHint) == (True, False, False)
-    assert tools["get_site"].inputSchema["required"] == ["site_id"]
+    assert "required" not in tools["get_site"].inputSchema  # site_id or build_id
     assert "required" not in tools["open_in_paw_os"].inputSchema
     assert "ctx" not in json.dumps([t.inputSchema for t in tools.values()])
 

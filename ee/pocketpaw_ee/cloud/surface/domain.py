@@ -164,6 +164,11 @@ class SurfaceMeta:
     # these into ``belt_propose_change``. Both absent → ask-first behavior.
     repo: str | None = None
     base_branch: str | None = None
+    # Server-set only (``resolve_surface_context(headless=True)``), never parsed
+    # from a client hint: the run was started from the public Paw Sites tools, so
+    # nobody is watching the chat. The sites preambles then never ask, never
+    # propose styles and never publish (``headless_profile`` removes those tools).
+    headless: bool = False
     # Code surface hints — set by the /code page's SurfaceMetaProvider reading
     # the live cloudProjectDetails / CodeStore.workspacePath.
     #

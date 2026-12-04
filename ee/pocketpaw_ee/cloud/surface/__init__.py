@@ -28,6 +28,7 @@ from pocketpaw_ee.cloud.surface.domain import (
 )
 from pocketpaw_ee.cloud.surface.service import (
     compose_entity_profile,
+    headless_profile,
     resolve_profile,
     resolve_surface_context,
 )
@@ -39,6 +40,7 @@ __all__ = [
     "SurfacePreamble",
     "SurfaceProfile",
     "resolve_surface_context",
+    "headless_profile",
     "resolve_profile",
     "compose_entity_profile",
 ]

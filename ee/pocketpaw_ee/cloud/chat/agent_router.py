@@ -4,7 +4,9 @@ Streams a typed SSE sequence in the response body while persisting the user
 message, submitting a ``Run`` to the configured executor, and tailing the run's
 Redis Stream, so durability sits underneath the wire shape the frontend speaks.
 
-This is the single chokepoint that starts a chat run. ``scope_workspace_id``
+This is the single chokepoint that starts a chat run: ``start_agent_turn`` holds
+everything up to the executor submit and is also what the public Paw Sites tools
+call; the route adds the SSE tail. ``scope_workspace_id``
 comes from ``resolve_scope_context``, which is handed the authenticated
 ``workspace_id`` as ``expected_workspace_id`` (a scope doc whose workspace
 disagrees is rejected). Then ``_run_start_gates`` runs the read-only run-start
@@ -52,6 +54,7 @@ import json
 import logging
 import uuid
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends
@@ -207,6 +210,13 @@ async def _run_start_gates(
             raise outcome
 
 
+async def check_turn_gates(workspace_id: str, user_id: str) -> None:
+    """The run-start gates alone, for a caller that wants a refusal before it
+    writes anything of its own (the public Paw Sites tools open a session first).
+    ``start_agent_turn`` runs them again; they only read."""
+    await _run_start_gates(workspace_id, user_id, workspace_id)
+
+
 def _surface_is_exclusive(surface_context: SurfaceContext | None) -> bool:
     """Whether the surface's base profile is deny-by-default (``exclusive_tools``).
 
@@ -306,14 +316,30 @@ def _sse(event: str, data: dict[str, Any], *, entry_id: str | None = None) -> by
     return f"{head}event: {event}\ndata: {json.dumps(data)}\n\n".encode()
 
 
-@router.post("/cloud/chat/{scope}/{scope_id}/agent")
-async def post_agent_chat(
+@dataclass(frozen=True)
+class StartedTurn:
+    """What ``start_agent_turn`` hands back once the run is submitted."""
+
+    run_id: str
+    user_message_id: str | None
+    client_message_id: str
+    session_id: str | None
+
+
+async def start_agent_turn(
     scope: Scope,
     scope_id: str,
     body: CloudAgentChatRequest,
-    user_id: str = Depends(current_user_id),
-    workspace_id: str = Depends(current_workspace_id),
-) -> StreamingResponse:
+    user_id: str,
+    workspace_id: str,
+    *,
+    origin: str = "chat",
+) -> StartedTurn:
+    """The pre-stream half of a chat turn: scope check, run-start gates, supersede,
+    history, user message, run doc and executor submit. Raises ``CloudError`` for a
+    refused turn before anything is written. The HTTP route and the public Paw Sites
+    tools both start runs through here, so the gates live in one place. ``origin``
+    is set by the caller in code, never from the request body."""
     transport = get_stream_transport()
 
     try:
@@ -467,6 +493,7 @@ async def post_agent_chat(
         # knows the ACTIVE FLOW ID and ``build_studio_flow`` persists into the
         # flow project the user is on (``None`` on every non-studio surface).
         flow_context=body.flow_context,
+        origin=origin,
     )
     # create_run is idempotent on (workspace, client_message_id) — when a doc
     # already exists, re-use its run_id so the executor + SSE stream both
@@ -482,6 +509,27 @@ async def post_agent_chat(
         logger.info("stop landed before run %s existed; cancelling it", run_id)
         await transport.request_cancel(run_id)
     await get_executor().submit(spec)
+    return StartedTurn(
+        run_id=run_id,
+        user_message_id=user_message_id,
+        client_message_id=client_message_id,
+        session_id=ctx.session_id,
+    )
+
+
+@router.post("/cloud/chat/{scope}/{scope_id}/agent")
+async def post_agent_chat(
+    scope: Scope,
+    scope_id: str,
+    body: CloudAgentChatRequest,
+    user_id: str = Depends(current_user_id),
+    workspace_id: str = Depends(current_workspace_id),
+) -> StreamingResponse:
+    transport = get_stream_transport()
+    started = await start_agent_turn(scope, scope_id, body, user_id, workspace_id)
+    run_id = started.run_id
+    user_message_id = started.user_message_id
+    client_message_id = started.client_message_id
 
     async def gen() -> AsyncIterator[bytes]:
         persisted_payload: dict[str, Any] = {
@@ -489,8 +537,8 @@ async def post_agent_chat(
             "client_message_id": client_message_id,
             "run_id": run_id,
         }
-        if ctx.session_id:
-            persisted_payload["session_id"] = ctx.session_id
+        if started.session_id:
+            persisted_payload["session_id"] = started.session_id
         yield _sse("message.persisted", persisted_payload)
 
         cursor = "0"

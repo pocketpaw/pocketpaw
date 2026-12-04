@@ -171,6 +171,7 @@ from pocketpaw_ee.cloud.surface import (
     SurfaceMeta,
     SurfaceProfile,
     compose_entity_profile,
+    headless_profile,
     resolve_profile,
     resolve_surface_context,
 )
@@ -785,6 +786,33 @@ def _app_build_turn_cap(base: SurfaceProfile, pocket: Any | None) -> SurfaceProf
     from pocketpaw.config import get_settings  # type: ignore[import-untyped]
 
     return replace(base, max_turns=get_settings().sites_app_build_max_turns)
+
+
+async def _resolve_run_surface(ctx: ScopeContext, spec: RunSpec) -> None:
+    """Set ``ctx.surface_context`` and ``ctx.resolved_profile`` from the spec. A
+    ``public_mcp`` run (``spec.origin``, server-set) resolves headless: its sites
+    preamble never asks or publishes, and ``headless_profile`` removes the publish,
+    ask and style-proposal tools whatever else the profile allows."""
+    headless = spec.origin == "public_mcp"
+    ctx.surface_context = await resolve_surface_context(
+        ctx.workspace_id,
+        ctx.user_id,
+        {"surface": spec.surface, "meta": spec.surface_meta},
+        headless=headless,
+    )
+
+    # Resolve the ENTITY-AWARE SurfaceProfile ONCE, now that surface_context +
+    # tenancy are in hand (entity-rooms chunk ①). When the chat is bound to a
+    # pocket-entity (meta.pocket_id set) carrying a surface_profile override,
+    # this folds that override (tenant-scoped load) OVER the surface base; else
+    # it returns the base unchanged. Both consumers (build_behavior_instructions
+    # ripple-omit + _drive_agent_loop tool-deny/allow) read ctx.resolved_profile
+    # instead of re-resolving. Never raises — a missing/foreign pocket degrades
+    # to the surface base (today's behavior).
+    ctx.resolved_profile = _deny_soul_tools_on_sites(ctx, await _resolve_entity_profile(ctx))
+    if headless:
+        # A public Paw Sites run: no publish, no ask, no style proposal.
+        ctx.resolved_profile = headless_profile(ctx.resolved_profile)
 
 
 async def _resolve_entity_profile(ctx: ScopeContext) -> SurfaceProfile:
@@ -3794,21 +3822,7 @@ async def execute_run(spec: RunSpec, *, retry: bool = False) -> None:
     # skill (build_behavior_instructions), and the surface preamble
     # (build_dynamic_context) all see None and fall back to the legacy shape.
     # The resolver never raises; a missing/legacy hint -> GENERIC + empty deny.
-    ctx.surface_context = await resolve_surface_context(
-        ctx.workspace_id,
-        ctx.user_id,
-        {"surface": spec.surface, "meta": spec.surface_meta},
-    )
-
-    # Resolve the ENTITY-AWARE SurfaceProfile ONCE, now that surface_context +
-    # tenancy are in hand (entity-rooms chunk ①). When the chat is bound to a
-    # pocket-entity (meta.pocket_id set) carrying a surface_profile override,
-    # this folds that override (tenant-scoped load) OVER the surface base; else
-    # it returns the base unchanged. Both consumers (build_behavior_instructions
-    # ripple-omit + _drive_agent_loop tool-deny/allow) read ctx.resolved_profile
-    # instead of re-resolving. Never raises — a missing/foreign pocket degrades
-    # to the surface base (today's behavior).
-    ctx.resolved_profile = _deny_soul_tools_on_sites(ctx, await _resolve_entity_profile(ctx))
+    await _resolve_run_surface(ctx, spec)
 
     # ART-3: reject a run whose workspace agent-jail is over quota BEFORE the
     # prewarm + mark-running + agent spin-up, so a tenant that filled its scratch

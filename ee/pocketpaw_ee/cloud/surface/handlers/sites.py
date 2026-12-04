@@ -848,6 +848,20 @@ def _picked_style_ids(meta: SurfaceMeta) -> tuple[str, ...]:
     return tuple(meta.style_ids[:3])
 
 
+# A run started from the public Paw Sites tools (``meta.headless``): nobody is
+# watching the chat, so it never asks and never publishes (``headless_profile``
+# removes those tools from the run).
+_HEADLESS_ASK = (
+    "do NOT ask: this build was started from an outside AI app and nobody is "
+    "watching this chat, so pick the most reasonable option yourself, say which in "
+    "your reply, and keep building"
+)
+_HEADLESS_PUBLISH = (
+    "Then STOP. Do NOT publish, whatever the request says: publishing this site "
+    "happens outside this chat.\n"
+)
+
+
 def _propose_styles_step() -> str:
     """The end of turn 1 of a NEW site when Refero is configured and the user has
     not picked yet: show the 3-4 recommended styles through ``propose_styles`` and
@@ -1055,6 +1069,7 @@ async def build_preamble(workspace_id: str, user_id: str, meta: SurfaceMeta) -> 
             meta.mode,
             "refero" if _refero_configured() else "inspo",
             ",".join(_picked_style_ids(meta)),
+            "headless" if meta.headless else "",
         ),
     )
 
@@ -1127,7 +1142,7 @@ def _create_preamble(meta: SurfaceMeta) -> str:
     look_carve_out = ""
     if picked:
         research = _picked_styles_step(picked)
-    elif _refero_configured():
+    elif _refero_configured() and not meta.headless:
         research = _design_research_step() + _propose_styles_step()
         look_carve_out = (
             " (except the propose_styles step below, where you offer the styles you "
@@ -1189,9 +1204,25 @@ def _create_preamble(meta: SurfaceMeta) -> str:
     # Every create hand-authors files, so inline ripple is off on this surface
     # (``surface_registry._sites_profile``) and questions go through ``ask_user``.
     ask_mechanism = (
-        "call the `mcp__pocketpaw_ask__ask_user` tool (inline ripple is OFF on "
-        "create) with a one-line `question` and 3–5 short `options`, then STOP and "
-        "wait for the click"
+        _HEADLESS_ASK
+        if meta.headless
+        else (
+            "call the `mcp__pocketpaw_ask__ask_user` tool (inline ripple is OFF on "
+            "create) with a one-line `question` and 3–5 short `options`, then STOP "
+            "and wait for the click"
+        )
+    )
+    publish_rule = (
+        _HEADLESS_PUBLISH
+        if meta.headless
+        else (
+            "Then STOP. Publish IN THIS SAME TURN only if "
+            "the user's request ALREADY asked to go live ('publish', 'make it live', "
+            "'ship it', 'put it online'): in that case call "
+            "`mcp__pocketpaw_sites_manager__publish` with the pocket_id and SHOW the "
+            "returned live `url` plus a link to /sites. Do not publish on a plain "
+            "'create'/'build'/'make' request.\n"
+        )
     )
 
     return (
@@ -1297,15 +1328,7 @@ def _create_preamble(meta: SurfaceMeta) -> str:
         + "Once it passed, tell the user the draft is ready, point them at "
         "the Preview, and OFFER to take it live — e.g. 'Your site is ready as a "
         'draft. Preview it under /sites, and say publish (or "make it live") '
-        "when you're happy with it.' "
-        + _CLOSING_RULE
-        + "Then STOP. Publish IN THIS SAME TURN only if "
-        "the user's request ALREADY asked to go live ('publish', 'make it live', "
-        "'ship it', 'put it online'): in that case call "
-        "`mcp__pocketpaw_sites_manager__publish` with the pocket_id and SHOW the "
-        "returned live `url` plus a link to /sites. Do not publish on a plain "
-        "'create'/'build'/'make' request.\n"
-        "\n"
+        "when you're happy with it.' " + _CLOSING_RULE + publish_rule + "\n"
         "ROBUSTNESS (this flow must never stall or disappoint in real use):\n"
         "- If an ASSET tool errors (stock, palette, icons, image or video), do NOT "
         "retry blindly or stall: proceed with the identity you committed to and "
@@ -2043,6 +2066,13 @@ def _refine_preamble(meta: SurfaceMeta, engine: str | None = None) -> str:
     # there invites the agent to publish the LAST build as if it carried the change
     # the user just asked for.
     publish_step = "" if engine is None else _refine_publish_step(engine, pocket_id)
+    ask_line = (
+        f"ASK {_refine_ask_mechanism(engine)} (include a 'you decide' option) instead "
+        "of guessing.\n"
+    )
+    if meta.headless:
+        publish_step = _HEADLESS_PUBLISH
+        ask_line = f"Then {_HEADLESS_ASK}.\n"
 
     return (
         f'<surface kind="sites" route="{route}" pocket="{pocket_id}"'
@@ -2060,8 +2090,7 @@ def _refine_preamble(meta: SurfaceMeta, engine: str | None = None) -> str:
         "ASK, DON'T ASSUME: if the requested edit is ambiguous, or applying it "
         "needs a real fact or content you don't have (new copy, a price, a "
         "section's content, or which of several interpretations the user means), "
-        f"ASK {_refine_ask_mechanism(engine)} (include a 'you decide' "
-        "option) instead of guessing.\n"
+        + ask_line
         + _FACTS_RULE
         + _BLOCKED_RULE
         + "WHEN THE ASK IS A JUDGEMENT, NOT AN EDIT: if the user asks you to review "
