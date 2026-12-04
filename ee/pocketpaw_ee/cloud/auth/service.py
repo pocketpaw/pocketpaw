@@ -139,6 +139,26 @@ async def get_home_pocket_id(user_id: str) -> str | None:
     return doc.home_pocket_id
 
 
+async def member_workspace(user_id: str, workspace_id: str | None = None) -> str | None:
+    """The workspace an ACTIVE user may act in, or None.
+
+    ``workspace_id`` when the user is still a member of it; with no
+    ``workspace_id``, the user's ``active_workspace`` when they are a member of
+    that. None for an unknown or inactive user, a malformed id, or no membership,
+    so callers outside a request (the public MCP endpoint) fail closed.
+    """
+    try:
+        doc = await _UserDoc.get(PydanticObjectId(user_id))
+    except Exception:
+        return None
+    if doc is None or not doc.is_active:
+        return None
+    target = workspace_id or doc.active_workspace
+    if target and any(m.workspace == target for m in doc.workspaces):
+        return target
+    return None
+
+
 async def get_active_workspace(user_id: str) -> str | None:
     """Return the user's ``active_workspace`` id, or None if unset.
 

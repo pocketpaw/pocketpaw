@@ -12352,3 +12352,76 @@ baggage, so nothing goes out in a `baggage` header). Interactive chat runs
 carry `paw.workspace_id` and `paw.agent.id` (the id of the agent serving the
 run). A cancelled run (shutdown) posts no final
 check-in; set `max_runtime_s` to have paw-lens time it out.
+
+## Public MCP endpoint
+
+A remote MCP server that lets outside AI apps (Claude, ChatGPT, Composio,
+Perplexity) read a workspace's Paw Sites. It is served by the cloud app at the
+host root, not under `/api/v1`.
+
+| Path | Method | Auth |
+|------|--------|------|
+| `/mcp` | `POST` (streamable HTTP, stateless, JSON responses) | `Authorization: Bearer ppat_...` |
+| `/.well-known/oauth-protected-resource/mcp` | `GET` | none |
+
+**Resource URL.** `<POCKETPAW_PUBLIC_BASE_URL>/mcp`. An access token is accepted
+only when the OAuth server issued it for that resource (`resource` on the token
+record matches exactly) and it names a user. A desktop token, or any token
+without the field, is refused.
+
+**Protected-resource metadata** (RFC 9728):
+
+```json
+{
+  "resource": "https://api.pocketpaw.xyz/mcp",
+  "authorization_servers": ["https://api.pocketpaw.xyz"],
+  "scopes_supported": ["sites:read", "sites:write", "sites:publish"],
+  "bearer_methods_supported": ["header"],
+  "resource_name": "Paw Sites"
+}
+```
+
+**Refusals.**
+
+- No token, unknown or expired token, or a token for another resource: `401`
+  with `WWW-Authenticate: Bearer resource_metadata="<base>/.well-known/oauth-protected-resource/mcp", scope="sites:read"`.
+- A valid token without the needed scope: `403`, body
+  `{"error": "insufficient_scope", "scope": "sites:read", ...}`.
+- The token's user is inactive or no longer a member of the workspace: `401`.
+- `GET /mcp`: `405` (`Allow: POST`). Responses are stateless JSON; there is no
+  SSE stream.
+- More than `POCKETPAW_PUBLIC_MCP_RATE_PER_MIN` requests a minute on one token
+  (default `60`, per web process): `429` with `Retry-After: 60`.
+- A body over `POCKETPAW_PUBLIC_MCP_MAX_BODY_BYTES` (default `1000000`): `413`.
+
+The endpoint sends no CORS headers: it is for server-side MCP clients.
+
+**Workspace.** The token's `workspace_id` when the record carries one,
+otherwise the token user's current workspace. Either way the user must be active
+and still a member of it, checked on every request.
+
+**Tools.** All need `sites:read` and are annotated `readOnlyHint: true`,
+`destructiveHint: false`, `openWorldHint: false`. Each result is a short text
+summary followed by structured content. No tool returns a site's page content.
+
+| Tool | Arguments | Structured content |
+|------|-----------|--------------------|
+| `list_sites` | none | `{"sites": [{id, name, status, preview_url, live_url}]}`, newest first |
+| `get_site` | `site_id` | `{id, name, status, preview_url, live_url, build_error}` |
+| `open_in_paw_os` | `site_id` (optional) | `{"url": ...}`, the Paw OS sites page or that site's page |
+
+`status` is one of `building`, `ready`, `failed`, `published`. `preview_url` is
+the site's page in Paw OS (`POCKETPAW_FRONTEND_BASE_URL/sites/<id>`). Names are
+one line, capped at 120 characters. A URL is returned only when it is `https`
+(or `http` on a loopback host); otherwise the field is `null`. A site in
+another workspace answers "Site not found." with `isError: true`.
+
+Every `tools/call`, including an unknown tool or bad arguments, is recorded
+through the workspace audit (`workspace.agent.tool_executed`, tool server
+`public_mcp`, so the owner sees it on the activity page) and as one line on the
+`pocketpaw_ee.cloud.public_mcp.audit` logger: tool name, workspace id, user,
+client id (one cleaned line) and `ok` or `error`. Each refusal (401, 403, 405,
+413, 429) logs a fixed reason. Arguments and tokens are never logged.
+
+Smoke test against a running backend:
+`MCP_URL=http://localhost:8888/mcp MCP_TOKEN=ppat_... uv run python scripts/public_mcp_smoke.py`.

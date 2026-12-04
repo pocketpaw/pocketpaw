@@ -39,7 +39,8 @@
           {"id": "mongo", "name": "MongoDB", "description": "Primary cloud datastore: pockets, sessions, messages, agents, sites, Instinct approvals, connectors.", "technology": "MongoDB (Beanie ODM)", "tags": ["database"], "kb_article": "", "components": []},
           {"id": "redis", "name": "Redis / Dragonfly", "description": "Resumable chat-run streams (SSE transport) and source-refresh rate budgets.", "technology": "Redis / Dragonfly", "tags": ["database", "queue"], "kb_article": "", "components": []},
           {"id": "qdrant", "name": "Qdrant", "description": "Vector store for embeddings and semantic retrieval.", "technology": "qdrant/qdrant:latest", "tags": ["database"], "kb_article": "", "components": []},
-          {"id": "ollama", "name": "Ollama", "description": "Local LLM inference for self-hosted / sovereign deployments.", "technology": "ollama/ollama:latest", "tags": [], "kb_article": "", "components": []}
+          {"id": "ollama", "name": "Ollama", "description": "Local LLM inference for self-hosted / sovereign deployments.", "technology": "ollama/ollama:latest", "tags": [], "kb_article": "", "components": []},
+          {"id": "public-mcp", "name": "Public MCP endpoint", "description": "Remote MCP server for outside AI apps (Claude, ChatGPT, Composio, Perplexity) at <public api base>/mcp: stateless streamable HTTP, OAuth bearer tokens bound to the /mcp resource, RFC 9728 protected-resource metadata, read-only Paw Sites tools. ee/pocketpaw_ee/cloud/public_mcp.", "technology": "Python, MCP SDK (streamable HTTP), OAuth 2.1", "tags": ["internal"], "kb_article": "", "components": []}
         ]
       },
       {"id": "soul-protocol", "name": "Soul Protocol", "description": "External: portable identity + 5-tier memory (.soul). PocketPaw runtime, Fabric, and Instinct write to the soul journal (Decision Graph).", "tags": ["external"], "containers": []},
@@ -77,7 +78,9 @@
       {"source": "instinct", "target": "soul-protocol", "description": "emits Decision-Graph events", "technology": "", "style": "async"},
       {"source": "pockets", "target": "mongo", "description": "persists pocket + spec", "technology": "", "style": "sync"},
       {"source": "runtime", "target": "paw-lens", "description": "agent traces", "technology": "OTLP/HTTP", "style": "async"},
-      {"source": "pocketpaw-app", "target": "paw-lens", "description": "read API proxy", "technology": "HTTP + X-Lens-Token", "style": "sync"}
+      {"source": "pocketpaw-app", "target": "paw-lens", "description": "read API proxy", "technology": "HTTP + X-Lens-Token", "style": "sync"},
+      {"source": "public-mcp", "target": "pocketpaw-app", "description": "verifies resource-bound access tokens from the cloud API OAuth server", "technology": "in-process", "style": "sync"},
+      {"source": "public-mcp", "target": "sites", "description": "reads the workspace sites and their build state", "technology": "in-process", "style": "sync"}
     ]
   }
 }

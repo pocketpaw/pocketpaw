@@ -270,6 +270,14 @@ jobs:
           POCKETPAW_LLM_PROVIDER: "ollama"
           POCKETPAW_OLLAMA_HOST: "http://localhost:11434"
 
+      - name: Public MCP endpoint tests
+        # tests/cloud is hidden by addopts; this runs the /mcp bearer checks,
+        # RFC 9728 metadata, limits and read tools.
+        run: uv run pytest tests/cloud/public_mcp -o addopts="" -q --tb=short
+        env:
+          POCKETPAW_LLM_PROVIDER: "ollama"
+          POCKETPAW_OLLAMA_HOST: "http://localhost:11434"
+
       - name: Run herdr cockpit tests
         # tests/cloud is excluded by the addopts in pyproject.toml, so the step
         # above never reaches this file — which would leave the cockpit's ADMIN
