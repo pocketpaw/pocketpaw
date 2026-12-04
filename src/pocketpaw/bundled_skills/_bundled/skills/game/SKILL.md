@@ -136,28 +136,40 @@ beside the souls world and never replaces it. Four tools drive it:
 
 **Block placement.** A block world names its pieces under `items`: each item
 is `{block, at: [q, r], rot}` (`rot` 0–5) or an inline piece such as `land`.
-`blocks` you don't define fall back to the engine's built-in library. Place
-blocks on free tiles and keep paths connected to the goal.
+`blocks` you don't define fall back to the engine's built-in library: places
+`field`, `fort`, `harbour`, `lighthouse-point`, `river-ford`, `village`, and
+games `defend`, `escort`, `harvest` (place a game with
+`{"items": {"game": {"block": "escort"}}}`). Place blocks on free tiles and keep
+paths connected to the goal. A single thing is its own item:
+`{"thing": {"kind": "cottage", "at": [q, r], "rot": 0}}`.
 
 **Changing what a block holds.** A block item is only `{block, at, rot}`;
-never put extra keys on it, the check refuses it. To change a game number, a
-rule or a part, copy it out of `view` and send it as its own item. In these
-examples `...` means "copied from `view`":
+never put extra keys on it, the check refuses it. Leave the block item alone
+and add a NEW item after it that overrides what it holds (later items win). In
+these examples `...` means "copied from `view`":
 
-- Tune a game number (start gold 20): replace the `game` item with the whole
+- Tune a game number (start gold 20): add a `{game}` item holding the whole
   section from `view.game`, changing only the field:
-  `{"items": {"game": {"block": null, "game": {..., "counters": {"gold": {..., "start": 20}}}}}}`.
+  `{"items": {"tuned": {"game": {..., "counters": {"gold": {..., "start": 20}}}}}}`.
   A `{game}` item replaces the whole section, so copy all of `view.game`.
-  Arrays replace whole too.
+  Arrays replace whole too. Don't delete the game block: it also brings parts
+  the game needs.
 - Add a rule: the same pattern, with `rules` set to the existing rules plus
-  the new one: `{"items": {"game": {"block": null, "game": {..., "rules": [..., {<new rule>}]}}}}`.
+  the new one: `{"items": {"tuned": {"game": {..., "rules": [..., {<new rule>}]}}}}`.
+  Next time, edit `tuned` itself.
 - Tune one part field (raider speed):
   `{"items": {"raider": {"part": {..., "traits": {..., "move": {..., "speed": 2}}}}}}`.
   A `{part}` item replaces the whole part: copy all of `view.parts.raider.part`
   (tags, health, on, atoms) or the part loses them.
 
+When a problem names a part (`part watchtower ...`), find its things in
+`view.things`: `from` says which block placed them, so you know which block to
+remove, move or swap.
+
 Thing ids are global. Placing a second copy of a block moves the first one's
 things (warning "overrides thing"); to add more, place things under new ids.
+If a balance change keeps failing "too hard" / "too easy", say so and offer
+another lever (lives, spawn count, a part's speed) instead of forcing it.
 
 **The loop.** read → merge → read the check → fix until `ok`:
 
