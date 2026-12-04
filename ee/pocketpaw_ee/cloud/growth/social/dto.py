@@ -1388,3 +1388,26 @@ class SocialTaskResponse(BaseModel):
 
 class SocialTaskListResponse(BaseModel):
     items: list[SocialTaskResponse]
+
+
+class FormatRefOut(BaseModel):
+    """One stored format reference as the Growth UI shows it."""
+
+    label: str
+    url: str
+    brand: str
+    hook: str
+    hook_type: str
+    style: str
+    why_close: str
+    borrow: str
+    views: int | None
+    reach: float | None
+
+
+class FormatRefsResponse(BaseModel):
+    """``GET /growth/social/format-refs``: empty items and null ``refreshed_at`` when the feature
+    is off, nothing is stored yet, or the read fails."""
+
+    items: list[FormatRefOut]
+    refreshed_at: str | None

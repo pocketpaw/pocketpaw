@@ -20,8 +20,10 @@
 # the old refs and sets ``error``. It never raises.
 #
 # Stored as one ``FormatRefs`` doc per (workspace, profile), each ref a ``FormatReference`` dict:
-# text and links only, never video, cover images or a full transcript. ``_format_refs`` is the
-# ideas-path reader: [] when the switch is off, the doc is missing, or anything fails.
+# text and links only, never video, cover images or a full transcript. ``stored_format_refs``
+# reads the refs plus ``refreshed_at`` (the ``GET /growth/social/format-refs`` route uses it);
+# ``_format_refs`` is the ideas-path reader over it. Both give empty when the switch is off, the
+# doc is missing, or anything fails.
 
 from __future__ import annotations
 
@@ -568,22 +570,30 @@ async def refresh_format_refs(workspace_id: str, profile_id: str) -> None:
         logger.exception("growth format refs: refresh failed (workspace %s)", workspace_id)
 
 
-async def _format_refs(workspace_id: str, profile_key: str) -> list[FormatReference]:
-    """The stored references for the ideas path; [] when the switch is off, there is no doc, or
-    anything fails. Never raises."""
+async def stored_format_refs(
+    workspace_id: str, profile_key: str
+) -> tuple[list[FormatReference], datetime | None]:
+    """The stored references and when they were refreshed; ([], None) when the switch is off,
+    there is no doc, or anything fails. Refs that no longer validate are skipped. Never raises."""
     try:
         if not switch_on():
-            return []
+            return [], None
         doc = await _doc(workspace_id, profile_key)
         if doc is None:
-            return []
+            return [], None
         out: list[FormatReference] = []
         for raw in doc.refs:
             try:
                 out.append(FormatReference.model_validate(raw))
             except ValidationError:
                 continue
-        return out
+        return out, doc.refreshed_at
     except Exception:  # noqa: BLE001
         logger.warning("growth format refs: read failed (workspace %s)", workspace_id)
-        return []
+        return [], None
+
+
+async def _format_refs(workspace_id: str, profile_key: str) -> list[FormatReference]:
+    """The stored references for the ideas path; [] when the switch is off, there is no doc, or
+    anything fails. Never raises."""
+    return (await stored_format_refs(workspace_id, profile_key))[0]

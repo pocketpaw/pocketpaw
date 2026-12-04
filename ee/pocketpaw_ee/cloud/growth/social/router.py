@@ -27,6 +27,8 @@
 # allowlist; it is never taken from the request body. ``GET /setup-status`` (growth.read)
 # is the brand's "Set up" checklist; ``POST /setup-status/skip`` (growth.write) skips
 # or un-skips one row.
+# ``GET /format-refs`` (growth.read) lists the brand's stored UGC format references; it is
+# empty, never an error, when the feature is off or the stored refs cannot be read.
 # ``/tasks`` are a brand's recurring "By hand" tasks: list (growth.read), create,
 # edit, delete and tick today done (growth.write).
 
@@ -38,8 +40,10 @@ from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFi
 
 from pocketpaw_ee.cloud._core.context import RequestContext, request_context
 from pocketpaw_ee.cloud._core.deps import require_action_any_workspace
+from pocketpaw_ee.cloud._core.time import iso_utc
 from pocketpaw_ee.cloud.auth.social.service import frontend_base_url, safe_frontend_origin
 from pocketpaw_ee.cloud.growth.social import blueprint as social_blueprint
+from pocketpaw_ee.cloud.growth.social import format_refs as social_format_refs
 from pocketpaw_ee.cloud.growth.social import live as social_live
 from pocketpaw_ee.cloud.growth.social import plan as social_plan
 from pocketpaw_ee.cloud.growth.social import service as social_service
@@ -72,6 +76,8 @@ from pocketpaw_ee.cloud.growth.social.dto import (
     CreateSocialPostRequest,
     CreateSocialPostResponse,
     CreateSocialTaskRequest,
+    FormatRefOut,
+    FormatRefsResponse,
     GenerateIdeasRequest,
     MakeMediaRequest,
     MakeMemeRequest,
@@ -674,6 +680,37 @@ async def get_pulse(
 ) -> SocialPulseResponse:
     """The social's latest market Pulse (empty before the first refresh)."""
     return await social_service.get_pulse(ctx, profile_id)
+
+
+@router.get(
+    "/format-refs",
+    response_model=FormatRefsResponse,
+    dependencies=[Depends(require_action_any_workspace("growth.read"))],
+)
+async def get_format_refs(
+    profile_id: str | None = _PROFILE_ID, ctx: RequestContext = Depends(request_context)
+) -> FormatRefsResponse:
+    """The brand's stored format references; empty when the feature is off or none are stored."""
+    workspace_id, profile = await social_service.require_profile(ctx, profile_id)
+    refs, refreshed_at = await social_format_refs.stored_format_refs(workspace_id, profile.id)
+    return FormatRefsResponse(
+        items=[
+            FormatRefOut(
+                label=f"{r.brand} \u00b7 {r.hook_type} hook",
+                url=r.url,
+                brand=r.brand,
+                hook=r.hook,
+                hook_type=r.hook_type,
+                style=r.style,
+                why_close=r.why_close,
+                borrow=r.borrow,
+                views=r.views,
+                reach=r.reach,
+            )
+            for r in refs
+        ],
+        refreshed_at=iso_utc(refreshed_at),
+    )
 
 
 @router.post(
