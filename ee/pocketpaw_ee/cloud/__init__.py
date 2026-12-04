@@ -557,6 +557,7 @@ def mount_cloud(app: FastAPI) -> None:
     )
     from pocketpaw_ee.fabric.router import router as fabric_router
     from pocketpaw_ee.fleet.router import router as fleet_router
+    from pocketpaw_ee.game.router import router as game_router
     from pocketpaw_ee.instinct.router import router as instinct_router
     from pocketpaw_ee.integrations.router import public_router as integrations_public_router
     from pocketpaw_ee.integrations.router import router as integrations_router
@@ -642,6 +643,10 @@ def mount_cloud(app: FastAPI) -> None:
     # smoke-gate + WfP deploy), GET /sites, and the custom-domain pair
     # (Cloudflare for SaaS) the Domains panel drives.
     app.include_router(sites_router, prefix="/api/v1")
+    # Game worlds: wake a Pocket type="game" into a live GameWorld and run it
+    # (start / beat / events / snapshot / reputation / seed_example). 503s when
+    # soul_protocol.profiles.game is not importable.
+    app.include_router(game_router, prefix="/api/v1")
     # Per-site secrets: names + status out, owner-only writes, values never returned.
     app.include_router(site_secrets_router, prefix="/api/v1")
     # Sites integrations: owner routes (connections, site bindings, orders) and the
