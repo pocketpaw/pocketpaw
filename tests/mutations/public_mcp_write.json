@@ -218,8 +218,8 @@
   {
     "label": "the create preamble keeps the publish-in-the-same-turn line for MCP runs",
     "file": "ee/pocketpaw_ee/cloud/surface/handlers/sites.py",
-    "find": "    publish_rule = (\n        _HEADLESS_PUBLISH\n        if meta.headless",
-    "replace": "    publish_rule = (\n        _HEADLESS_PUBLISH\n        if False",
+    "find": "    publish_rule = (\r\n        _HEADLESS_PUBLISH\r\n        if meta.headless",
+    "replace": "    publish_rule = (\r\n        _HEADLESS_PUBLISH\r\n        if False",
     "tests": [
       "tests/cloud/public_mcp/test_headless_runs.py"
     ]
@@ -236,8 +236,8 @@
   {
     "label": "an MCP refine still offers to publish",
     "file": "ee/pocketpaw_ee/cloud/surface/handlers/sites.py",
-    "find": "    if meta.headless:\n        publish_step = _HEADLESS_PUBLISH",
-    "replace": "    if False:\n        publish_step = _HEADLESS_PUBLISH",
+    "find": "    if meta.headless:\r\n        publish_step = _HEADLESS_PUBLISH",
+    "replace": "    if False:\r\n        publish_step = _HEADLESS_PUBLISH",
     "tests": [
       "tests/cloud/public_mcp/test_headless_runs.py"
     ]
