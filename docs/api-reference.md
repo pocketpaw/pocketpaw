@@ -12622,8 +12622,12 @@ Voice time is metered per user, not per workspace, on the `daily_usage` meter
 `companion_voice_seconds` (UTC day), against the plan's
 `companion_voice_seconds_per_day` (`billing/plans.py`; Free reads
 `POCKETPAW_COMPANION_VOICE_FREE_SECONDS`, default 600). The workspace call budget
-does not apply to these rooms, and they write no Meeting rows. A room is refused
-with 402 `billing.call_limit` when nothing is left, and its `expires_at` is capped
-at what is left; when the budget is what ends it, the pet says a short goodbye
-first. Each room is charged once, from the moment a human joined until it ended,
-whichever way it ended.
+does not apply to these rooms, and they write no Meeting rows. Creating a room
+reserves its whole session up front (the smaller of `COMPANION_VOICE_MAX_SECONDS`
+and what is left) with one atomic claim, so parallel requests or other workers
+cannot overspend; with under 15 s left, or when the claim fails, the answer is
+402 `billing.voice_limit`. When the budget is what ends the session, the pet says
+a short goodbye first. When the room ends, by any path, the unused part is
+refunded once: everything when nobody joined, the reservation minus the time
+since the human joined otherwise. If the join time cannot be read, the refund
+fails, or the server restarts, the reservation stays charged.

@@ -55,6 +55,7 @@ class TestRoomEndpoint:
             patch("pocketpaw_ee.cloud.license.require_license", new=AsyncMock()),
             patch.object(companion.livekit_service, "_ensure_configured"),
             patch.object(companion, "voice_budget", new=AsyncMock(return_value=(1800, 1200))),
+            patch.object(companion.metering_service, "try_spend", new=AsyncMock(return_value=True)),
             patch.object(
                 companion.livekit_service, "_generate_token", new=AsyncMock(return_value="jwt")
             ),

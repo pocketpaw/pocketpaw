@@ -1,10 +1,13 @@
 # tests/cloud/companion/test_companion_voice_budget.py — the companion voice minute cap.
 #
 # Pins, on the real ``DailyUsage`` meter (mongomock) and a fakeredis join mark:
-# a room is refused at zero; a room's expiry is capped at what is left; the
-# watchdog says the goodbye and then ends the room; two users have separate
-# meters; every end path charges the room's time exactly once; the bot marks the
-# join once; and ``GET /companion/voice/budget`` reports the right numbers.
+# a room reserves its session atomically (K parallel creates against a budget
+# for one room open exactly one); a room is refused at zero and under
+# ``MIN_SESSION_SECONDS``; the expiry is capped at what is left; the watchdog
+# says the goodbye and then ends the room; two users have separate meters; every
+# end path refunds the unused part exactly once (all of it with no join, none on
+# an unreadable mark or a failed refund); the bot marks the join once; and
+# ``GET /companion/voice/budget`` reports the right numbers.
 # The bot subprocess is never spawned (``_spawn_bot`` is mocked throughout).
 from __future__ import annotations
 
@@ -17,7 +20,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import fakeredis
 import pytest
-from pocketpaw_ee.cloud._core.errors import CallLimitError
+from pocketpaw_ee.cloud._core.errors import CloudError
 from pocketpaw_ee.cloud.billing import plans
 from pocketpaw_ee.cloud.livekit import companion
 from pocketpaw_ee.cloud.livekit.agent_companion import REDIS_JOINED_KEY, CompanionVoiceAgent
@@ -55,7 +58,7 @@ def _clean_rooms():
     yield
     for room in [r for r in companion._rooms if r.startswith("companion-")]:
         companion._rooms.pop(room, None)
-    companion._created.clear()
+    companion._reserved.clear()
 
 
 async def _used(user: str) -> int:
@@ -126,9 +129,11 @@ async def test_room_is_refused_at_zero_and_spawns_nothing(cap, redis):
     await _charge(U1, 600)
     p = _create_patches()
     with p[0], p[1], p[2], p[3], p[4], p[5] as spawn, p[6], p[7]:
-        with pytest.raises(CallLimitError) as exc:
+        with pytest.raises(CloudError) as exc:
             await companion.create_companion_room("ws1", U1)
     assert exc.value.status_code == 402
+    assert exc.value.code == "billing.voice_limit"
+    assert "call" not in str(exc.value.message).lower()
     spawn.assert_not_awaited()
 
 
@@ -147,6 +152,7 @@ async def test_expiry_is_capped_at_what_is_left_and_the_watchdog_says_goodbye(ca
     out = await _create(U1, end_at)
     left = (out["expires_at"] - datetime.now(UTC)).total_seconds()
     assert 95 < left <= 100
+    assert await _used(U1) == 600  # the 100 s are reserved up front
     end_at.assert_called_once()
     assert end_at.call_args.kwargs == {"goodbye": True}
 
@@ -162,12 +168,12 @@ async def test_a_session_under_the_max_cap_needs_no_goodbye(cap, redis):
 
 async def test_two_users_have_separate_meters(cap, redis):
     await _charge(U1, 600)
-    with pytest.raises(CallLimitError):
+    with pytest.raises(CloudError):
         await _create(U1)
     out = await _create(U2)  # U1's spend does not touch U2
     assert out["room"].startswith(f"companion-{U2}-")
     assert await companion.voice_budget("ws1", U1) == (600, 600)
-    assert await companion.voice_budget("ws1", U2) == (600, 0)
+    assert await companion.voice_budget("ws1", U2) == (600, 600)  # U2's own reservation
 
 
 # ---------------------------------------------------------------------------
@@ -230,13 +236,16 @@ async def test_watchdog_does_nothing_for_an_already_ended_room(redis):
 # ---------------------------------------------------------------------------
 
 
+RESERVED = 100
+
+
 async def _register(redis, room: str, joined_ago: float | None, created_ago: float = 40):
+    """A live room holding a 100 s reservation, as ``create_companion_room`` leaves it."""
     now = time.time()
-    companion._rooms[room] = (
-        SimpleNamespace(returncode=0),
-        asyncio.ensure_future(asyncio.sleep(60)),
-    )
-    companion._created[room] = now - created_ago
+    loop = asyncio.ensure_future(asyncio.sleep(60))
+    companion._rooms[room] = (SimpleNamespace(returncode=0), loop)
+    companion._reserved[room] = (RESERVED, metering.today(), now - created_ago)
+    await _charge(companion._room_user(room), RESERVED)
     if joined_ago is not None:
         await redis.set(REDIS_JOINED_KEY.format(room=room), str(now - joined_ago))
 
@@ -270,7 +279,9 @@ async def _end_by_new_room(room):
 @pytest.mark.parametrize(
     "end_path", [_end_by_user, _end_by_watchdog, _end_by_bot_exit, _end_by_new_room]
 )
-async def test_each_end_path_charges_the_time_since_the_join_once(cap, redis, end_path):
+async def test_each_end_path_refunds_the_unused_part_once(cap, redis, end_path):
+    if end_path is _end_by_new_room:
+        cap.value = None  # the replacing room reserves nothing, so only the old refund shows
     room = f"companion-{U1}-once"
     await _register(redis, room, joined_ago=30)
     with patch("livekit.api.LiveKitAPI", side_effect=RuntimeError("no livekit here")):
@@ -278,10 +289,10 @@ async def test_each_end_path_charges_the_time_since_the_join_once(cap, redis, en
         assert room not in companion._rooms
         await companion.end_room(room)  # a second end (a race, a retry) is a no-op
         await companion.end_room(room)
-    assert 29 <= await _used(U1) <= 31
+    assert 29 <= await _used(U1) <= 31  # 30 s used of 100 reserved
 
 
-async def test_a_room_nobody_joined_charges_nothing(cap, redis):
+async def test_early_end_with_no_join_refunds_everything(cap, redis):
     room = f"companion-{U1}-nojoin"
     await _register(redis, room, joined_ago=None)  # the bot's join timeout fired
     with patch("livekit.api.LiveKitAPI", side_effect=RuntimeError("no livekit here")):
@@ -289,22 +300,104 @@ async def test_a_room_nobody_joined_charges_nothing(cap, redis):
     assert await _used(U1) == 0
 
 
-async def test_an_unreadable_join_mark_charges_from_creation(cap, redis):
+async def test_use_past_the_reservation_never_charges_more(cap, redis):
+    room = f"companion-{U1}-long"
+    await _register(redis, room, joined_ago=500, created_ago=600)
+    with patch("livekit.api.LiveKitAPI", side_effect=RuntimeError("no livekit here")):
+        await companion.end_room(room)
+    assert await _used(U1) == RESERVED
+
+
+async def test_an_unreadable_join_mark_keeps_the_reservation(cap, redis):
     room = f"companion-{U1}-redisdown"
-    await _register(redis, room, joined_ago=None, created_ago=45)
+    await _register(redis, room, joined_ago=None)
     redis.get = AsyncMock(side_effect=ConnectionError("redis down"))
     with patch("livekit.api.LiveKitAPI", side_effect=RuntimeError("no livekit here")):
         await companion.end_room(room)
-    assert 44 <= await _used(U1) <= 46
+    assert await _used(U1) == RESERVED
 
 
-async def test_time_is_charged_to_the_rooms_owner_only(cap, redis):
+async def test_a_failed_refund_keeps_the_charge(cap, redis):
+    room = f"companion-{U1}-refundfail"
+    await _register(redis, room, joined_ago=None)
+    with (
+        patch.object(metering, "refund", new=AsyncMock(side_effect=RuntimeError("mongo down"))),
+        patch("livekit.api.LiveKitAPI", side_effect=RuntimeError("no livekit here")),
+    ):
+        await companion.end_room(room)  # never raises
+    assert room not in companion._rooms
+    assert await _used(U1) == RESERVED
+
+
+async def test_a_lost_room_keeps_its_reservation(cap, redis):
+    """A restart drops the registry: the reservation stays charged, never free time."""
+    await _create(U1)
+    companion._rooms.clear()
+    companion._reserved.clear()
+    assert await _used(U1) == 600
+
+
+async def test_refunds_go_to_the_rooms_owner_only(cap, redis):
     room = f"companion-{U2}-own"
     await _register(redis, room, joined_ago=20)
     with patch("livekit.api.LiveKitAPI", side_effect=RuntimeError("no livekit here")):
         await companion.end_room(room)
     assert await _used(U1) == 0
     assert 19 <= await _used(U2) <= 21
+
+
+async def _parallel_creates(k: int) -> list:
+    p = _create_patches()
+    with p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]:
+        return await asyncio.gather(
+            *(companion.create_companion_room("ws1", U1) for _ in range(k)),
+            return_exceptions=True,
+        )
+
+
+async def test_parallel_creates_on_separate_workers_open_exactly_one(cap, redis):
+    """Each worker's sweep sees no room of the other's: only the reserve can stop them."""
+    cap.value = 300
+    with patch.object(companion, "_owns", return_value=False):
+        results = await _parallel_creates(5)
+    opened = [r for r in results if isinstance(r, dict)]
+    refused = [r for r in results if isinstance(r, CloudError)]
+    assert len(opened) == 1 and len(refused) == 4, results
+    assert all(r.code == "billing.voice_limit" for r in refused)
+    assert await _used(U1) == 300
+
+
+async def test_parallel_creates_in_one_process_leave_one_live_room(cap, redis):
+    """Here a later create may replace an earlier room (refunding it); never two, never over."""
+    cap.value = 300
+    results = await _parallel_creates(5)
+    assert all(isinstance(r, (dict, CloudError)) for r in results), results
+    assert len([r for r in companion._rooms if companion._owns(U1, r)]) == 1
+    assert await _used(U1) == 300
+
+
+async def test_under_the_minimum_left_is_refused(cap, redis):
+    await _charge(U1, 600 - companion.MIN_SESSION_SECONDS + 1)
+    with pytest.raises(CloudError) as exc:
+        await _create(U1)
+    assert exc.value.code == "billing.voice_limit"
+
+
+async def test_a_failed_open_hands_the_reservation_back(cap, redis):
+    p = _create_patches()
+    with (
+        p[0],
+        p[1],
+        p[2],
+        p[3],
+        p[4],
+        p[6],
+        p[7],
+        patch.object(companion, "_spawn_bot", new=AsyncMock(side_effect=RuntimeError("boom"))),
+    ):
+        with pytest.raises(RuntimeError):
+            await companion.create_companion_room("ws1", U1)
+    assert await _used(U1) == 0
 
 
 async def test_bot_marks_the_first_join_once(redis):

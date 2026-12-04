@@ -34,13 +34,15 @@ It emits ``companion.voice_state`` (``listening`` / ``thinking`` / ``talking`` /
 ``idle``) to the user. Voice time is metered per USER (``DailyMeter.
 COMPANION_VOICE_SECONDS``, UTC day) against the plan's ``companion_voice_seconds_per_day``
 (``GET /companion/voice/budget``); the workspace call budget is not used. Creating a
-room with nothing left is a 402 ``CallLimitError``; ``expires_at`` is the smaller of
-``COMPANION_VOICE_MAX_SECONDS`` (default 900) and what is left. A room ends there (when
-the budget is the limit, the pet first says ``GOODBYE_LINE``), on ``POST
-.../rooms/{room}/end`` (owner only), when the user opens another one (one room per
-user, per process), and once the bot exits (nobody joined within its join timeout, or
-everyone left). Every path runs ``end_room``, which charges the time from the bot's
-join mark to the end exactly once (only the call that pops the room charges).
+room RESERVES its whole session (the smaller of ``COMPANION_VOICE_MAX_SECONDS``, default
+900, and what is left) with one atomic ``try_spend``, so parallel creates and other
+workers can never overspend; under ``MIN_SESSION_SECONDS`` left, or a failed reserve, is
+a 402 ``billing.voice_limit``. A room ends at ``expires_at`` (when the budget is the
+limit, the pet first says ``GOODBYE_LINE``), on ``POST .../rooms/{room}/end`` (owner
+only), when the user opens another one (in this process), and once the bot exits. Every
+path runs ``end_room``, which refunds the unused part once (only the call that pops the
+room): reserved minus the time since the bot's join mark, all of it with no join. An
+unreadable mark, a failed refund or a restart keeps the reservation (fail closed).
 """
 
 from __future__ import annotations
@@ -59,7 +61,7 @@ from typing import Any
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
-from pocketpaw_ee.cloud._core.errors import CallLimitError, CloudError
+from pocketpaw_ee.cloud._core.errors import CloudError
 from pocketpaw_ee.cloud._core.realtime.emit import emit
 from pocketpaw_ee.cloud._core.realtime.events import CompanionVoiceState
 from pocketpaw_ee.cloud.companion.safety import COMPANION_SAFETY_RULES
@@ -89,12 +91,17 @@ COMPANION_SURFACE = "companion"  # SurfaceKind.COMPANION, without importing the 
 
 # room -> (bot process, turn loop task); in-memory like the call bot's registry.
 _rooms: dict[str, tuple[Any, asyncio.Task]] = {}
-# room -> wall-clock creation time, the metering fallback when the join mark is unreadable.
-_created: dict[str, float] = {}
+# room -> (reserved seconds, the UTC day they were reserved on, wall-clock creation time).
+_reserved: dict[str, tuple[int, str, float]] = {}
 
 VOICE_METER = DailyMeter.COMPANION_VOICE_SECONDS
 GOODBYE_LINE = "That's all our talk time for today. Talk to you tomorrow!"
 _GOODBYE_LEAD_SECONDS = 6  # the goodbye starts this long before the budget runs out
+MIN_SESSION_SECONDS = 15  # with less than this left, a new room is refused
+
+
+def _voice_limit() -> CloudError:
+    return CloudError(402, "billing.voice_limit", "Voice limit: daily voice minutes used up")
 
 
 def enabled() -> bool:
@@ -667,10 +674,11 @@ async def _spawn_bot(room: str, bot_token: str, voice: str) -> asyncio.subproces
 async def end_room(room: str) -> None:
     """Stop the bot, the turn loop and the LiveKit room. Idempotent."""
     entry = _rooms.pop(room, None)
-    created = _created.pop(room, None)
+    reserved = _reserved.pop(room, None)
+    if entry is not None and reserved is not None:
+        # Only the caller that popped the room refunds it, before the slow teardown.
+        await _refund_unused(room, *reserved, ended=time.time())
     if entry is not None:
-        # Only the caller that popped the room charges it, before the slow teardown.
-        await _charge_voice(room, created, time.time())
         proc, loop_task = entry
         loop_task.cancel()
         if proc.returncode is None:
@@ -698,34 +706,37 @@ def _room_user(room: str) -> str:
     return room.removeprefix("companion-").rsplit("-", 1)[0]
 
 
-async def _charge_voice(room: str, created: float | None, ended: float) -> None:
-    """Charge the room's owner for the time from the human's join to ``ended``.
+async def _refund_unused(room: str, seconds: int, day: str, created: float, ended: float) -> None:
+    """Give back the part of the room's reservation it did not use. Never raises.
 
-    No join mark means nobody joined: nothing to charge. An unreadable mark charges
-    from the room's creation (fail closed). Never raises: ending a room must not fail.
-    ponytail: a room lost to a restart is never charged, and a session that crosses
-    UTC midnight is charged to the day it ended; per-day splits if that matters.
+    Used time runs from the bot's join mark to ``ended``; no mark = nobody joined =
+    a full refund. An unreadable mark or a failed refund keeps the whole reservation:
+    fail closed, never under-charge.
     """
+    if seconds <= 0:
+        return
     from pocketpaw_ee.cloud._core.redis_client import get_redis
 
     try:
         raw = await get_redis().get(REDIS_JOINED_KEY.format(room=room))
-        joined = float(raw) if raw else None
     except Exception:
-        logger.warning("companion: join time unreadable for %s", room, exc_info=True)
-        joined = created
-    if joined is None:
+        logger.warning(
+            "companion: join time unreadable for %s, keeping it all", room, exc_info=True
+        )
         return
-    if created is not None:
-        joined = max(joined, created)
-    seconds = max(0, round(ended - joined))
+    used = 0 if not raw else min(seconds, max(0, round(ended - max(float(raw), created))))
     try:
-        await metering_service.charge(
-            subject_type="user", subject_id=_room_user(room), meter=VOICE_METER, amount=seconds
+        await metering_service.refund(
+            subject_type="user",
+            subject_id=_room_user(room),
+            meter=VOICE_METER,
+            amount=seconds - used,
+            day=day,
         )
     except Exception:
-        logger.exception("companion: could not charge %ds of voice for %s", seconds, room)
-    logger.info("companion: room %s used %ds of voice", room, seconds)
+        logger.exception("companion: refund failed for %s, keeping %ds charged", room, seconds)
+        return
+    logger.info("companion: room %s used %ds of %ds reserved", room, used, seconds)
 
 
 async def voice_budget(workspace_id: str, user_id: str) -> tuple[int | None, int]:
@@ -836,15 +847,44 @@ async def create_companion_room(
 ) -> dict[str, Any]:
     livekit_service._ensure_configured()
     # One live room per user: a new one replaces the last (this process's registry).
-    # It ends (and is charged) first, so the budget below counts its time.
+    # It ends (and refunds) first, so its unused time is free again below.
     for old in [r for r in _rooms if _owns(user_id, r)]:
         await end_room(old)
     cap, used = await voice_budget(workspace_id, user_id)
     remaining = _max_seconds() if cap is None else cap - used
-    if remaining <= 0:
-        raise CallLimitError(cap)
+    if remaining < MIN_SESSION_SECONDS:
+        raise _voice_limit()
     seconds = min(_max_seconds(), remaining)
     budget_bound = seconds < _max_seconds()
+    # The atomic reserve is the real gate: a parallel create (any worker) that read the
+    # same ``used`` loses here. Uncapped plans count nothing and reserve 0.
+    day = metering_service.today()
+    if not await metering_service.try_spend(
+        subject_type="user", subject_id=user_id, meter=VOICE_METER, amount=seconds, cap=cap, day=day
+    ):
+        raise _voice_limit()
+    reserved = 0 if cap is None else seconds
+    try:
+        return await _open_room(
+            workspace_id, user_id, session_id, seconds, budget_bound, reserved, day
+        )
+    except BaseException:
+        if reserved:  # nothing was opened: hand the whole reservation back
+            await metering_service.refund(
+                subject_type="user", subject_id=user_id, meter=VOICE_METER, amount=reserved, day=day
+            )
+        raise
+
+
+async def _open_room(
+    workspace_id: str,
+    user_id: str,
+    session_id: str | None,
+    seconds: int,
+    budget_bound: bool,
+    reserved: int,
+    day: str,
+) -> dict[str, Any]:
     expires_at = datetime.now(UTC) + timedelta(seconds=seconds)
     pet_id, voice = await _pet_and_voice(workspace_id, user_id)
     if session_id:
@@ -881,7 +921,7 @@ async def create_companion_room(
     proc = await _spawn_bot(room, bot_token, voice)
     loop_task = asyncio.create_task(_turn_loop(room, workspace_id, user_id, session_id))
     _rooms[room] = (proc, loop_task)
-    _created[room] = time.time()
+    _reserved[room] = (reserved, day, time.time())
     _spawn(_end_at(room, expires_at, goodbye=budget_bound))
     return {
         "room": room,

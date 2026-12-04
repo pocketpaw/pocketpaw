@@ -1,23 +1,23 @@
 [
   {
-    "label": "charge on every end_room call, not only the one that popped the room",
+    "label": "refund on every end_room call, not only the one that popped the room",
     "file": "ee/pocketpaw_ee/cloud/livekit/companion.py",
-    "find": "    if entry is not None:\n        # Only the caller that popped the room charges it, before the slow teardown.\n        await _charge_voice(room, created, time.time())\n",
-    "replace": "    await _charge_voice(room, created or time.time() - 30, time.time())\n    if entry is not None:\n",
+    "find": "    if entry is not None and reserved is not None:\n",
+    "replace": "    reserved = reserved or (100, metering_service.today(), time.time() - 40)\n    if reserved is not None:\n",
     "tests": ["tests/cloud/companion/test_companion_voice_budget.py"]
   },
   {
-    "label": "room creation ignores a spent budget",
+    "label": "the atomic reserve is skipped: parallel creates each get a room",
     "file": "ee/pocketpaw_ee/cloud/livekit/companion.py",
-    "find": "    if remaining <= 0:\n        raise CallLimitError(cap)\n",
-    "replace": "    remaining = max(remaining, 1)\n",
+    "find": "        subject_type=\"user\", subject_id=user_id, meter=VOICE_METER, amount=seconds, cap=cap, day=day\n    ):\n        raise _voice_limit()\n",
+    "replace": "        subject_type=\"user\", subject_id=user_id, meter=VOICE_METER, amount=seconds, cap=None, day=day\n    ):\n        raise _voice_limit()\n",
     "tests": ["tests/cloud/companion/test_companion_voice_budget.py"]
   },
   {
-    "label": "the meter is keyed per workspace instead of per user",
+    "label": "the budget read is keyed per workspace instead of per user",
     "file": "ee/pocketpaw_ee/cloud/livekit/companion.py",
-    "find": "subject_type=\"user\", subject_id=user_id, meter=VOICE_METER",
-    "replace": "subject_type=\"user\", subject_id=workspace_id, meter=VOICE_METER",
+    "find": "    used = await metering_service.used(subject_type=\"user\", subject_id=user_id, meter=VOICE_METER)\n",
+    "replace": "    used = await metering_service.used(subject_type=\"user\", subject_id=workspace_id, meter=VOICE_METER)\n",
     "tests": ["tests/cloud/companion/test_companion_voice_budget.py"]
   },
   {
@@ -32,6 +32,20 @@
     "file": "ee/pocketpaw_ee/cloud/livekit/companion.py",
     "find": "    seconds = min(_max_seconds(), remaining)\n",
     "replace": "    seconds = _max_seconds()\n",
+    "tests": ["tests/cloud/companion/test_companion_voice_budget.py"]
+  },
+  {
+    "label": "a room nobody joined is charged its whole reservation",
+    "file": "ee/pocketpaw_ee/cloud/livekit/companion.py",
+    "find": "    used = 0 if not raw else min(",
+    "replace": "    used = seconds if not raw else min(",
+    "tests": ["tests/cloud/companion/test_companion_voice_budget.py"]
+  },
+  {
+    "label": "an unreadable join mark refunds everything (fail open)",
+    "file": "ee/pocketpaw_ee/cloud/livekit/companion.py",
+    "find": "            \"companion: join time unreadable for %s, keeping it all\", room, exc_info=True\n        )\n        return\n",
+    "replace": "            \"companion: join time unreadable for %s, keeping it all\", room, exc_info=True\n        )\n        raw = None\n",
     "tests": ["tests/cloud/companion/test_companion_voice_budget.py"]
   }
 ]
