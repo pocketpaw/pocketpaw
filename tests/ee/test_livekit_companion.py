@@ -1,4 +1,4 @@
-"""Companion voice spike: the room endpoint (flag, spawn mocked) and the turn handler.
+"""Companion voice: the room endpoint (flag, spawn mocked), the turn handler and barge-in.
 
 The bot subprocess is never spawned: ``_spawn_bot`` and the LiveKit API are
 patched, and ``tests/conftest.py``'s ``_refuse_real_livekit_agent`` also covers
@@ -8,6 +8,7 @@ patched, and ``tests/conftest.py``'s ``_refuse_real_livekit_agent`` also covers
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -17,7 +18,11 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pocketpaw_ee.cloud._core.http import add_error_handler
 from pocketpaw_ee.cloud.livekit import companion
-from pocketpaw_ee.cloud.livekit.agent_companion import CompanionVoiceAgent, turn_metrics
+from pocketpaw_ee.cloud.livekit.agent_companion import (
+    CompanionVoiceAgent,
+    is_barge_in,
+    turn_metrics,
+)
 from pocketpaw_ee.cloud.shared.deps import current_user, current_workspace_id
 
 
@@ -115,6 +120,7 @@ class TestRunTurn:
         )
         says = [c["text"] for c in published if c["type"] == "say"]
         assert says == ["Hi there!", "How are you?", "I'm fine."]
+        assert published[0] == {"type": "turn_start", "ask_id": "t1"}
         assert published[-1]["type"] == "say_end"
         assert published[-1]["agent_first_token_ms"] is not None
         assert all(c["ask_id"] == "t1" for c in published)
@@ -170,15 +176,19 @@ class TestCardMarker:
         assert out == "Use [brackets] freely. Done ["
         assert found == []
 
-    async def test_run_turn_speaks_without_marker_and_hands_card_to_on_reply(self):
+    async def test_run_turn_speaks_without_marker_and_hands_card_to_on_card(self):
         published: list[dict] = []
         replies: list[tuple] = []
+        cards: list[str] = []
 
         async def publish(cmd):
             published.append(cmd)
 
-        async def on_reply(text, card):
-            replies.append((text, card))
+        async def on_reply(text, interrupted):
+            replies.append((text, interrupted))
+
+        async def on_card(card):
+            cards.append(card)
 
         def brain(_t):
             return _aiter(["On it. I'll put that ", "in the chat.\n[[CARD:", " a habit tracker]]"])
@@ -190,10 +200,12 @@ class TestCardMarker:
             emit_state=AsyncMock(),
             wait_done=AsyncMock(),
             on_reply=on_reply,
+            on_card=on_card,
         )
         says = [c["text"] for c in published if c["type"] == "say"]
         assert says == ["On it.", "I'll put that in the chat."]
-        assert replies == [("On it. I'll put that in the chat.", "a habit tracker")]
+        assert replies == [("On it. I'll put that in the chat.", False)]
+        assert cards == ["a habit tracker"]
 
 
 class TestVoicePrompt:
@@ -266,7 +278,7 @@ class TestVoiceBrain:
         assert seen["max_tokens"] == companion._VOICE_MAX_TOKENS
         assert seen["prefer"] == "cloudflare"
 
-    async def _finish(self, card):
+    async def _finish(self, card, interrupted=False):
         from pocketpaw_ee.cloud.chat import message_service
         from pocketpaw_ee.cloud.chat.runs import executor as executor_mod
         from pocketpaw_ee.cloud.chat.runs import service as run_service
@@ -288,11 +300,14 @@ class TestVoiceBrain:
             patch.object(executor_mod, "get_executor", return_value=SimpleNamespace(submit=submit)),
             patch("pocketpaw.agents.pool.get_agent_pool", return_value=pool),
         ):
-            await brain.finish("On it.", card)
+            if card:
+                await brain.start_card(card)
+            await brain.finish("On it.", interrupted)
             for _ in range(5):
                 await asyncio.sleep(0)
         persist.assert_awaited_once()
         assert persist.await_args.kwargs["content"] == "On it."
+        assert persist.await_args.kwargs["run_status"] == ("interrupted" if interrupted else None)
         pool.observe.assert_awaited_once_with("agent1", "plan my week", "On it.")
         return create_run, submit
 
@@ -308,6 +323,9 @@ class TestVoiceBrain:
         spec = submit.await_args.args[0]
         assert spec.user_message_id == "m1"
         assert "plan my week" in spec.content and "a weekly plan" in spec.content
+
+    async def test_interrupted_reply_is_persisted_marked_interrupted(self):
+        await self._finish(None, interrupted=True)
 
 
 def test_merge_utterances_keeps_latest_turn_and_joins_text():
@@ -325,6 +343,24 @@ def test_merge_utterances_keeps_latest_turn_and_joins_text():
 
 
 class TestWaitDone:
+    async def test_ask_paw_playback_wait_survives_the_socket_timeout(self):
+        """A 20-sentence answer waits 45 s; one BLPOP that long used to raise TimeoutError."""
+        from pocketpaw_ee.cloud._core import redis_client
+        from pocketpaw_ee.cloud.livekit import assistant
+
+        timeouts: list[int] = []
+
+        class _Redis:
+            async def blpop(self, _keys, timeout):
+                if timeout >= redis_client._BLOCKING_SOCKET_TIMEOUT_SECONDS:
+                    raise TimeoutError("Timeout reading from socket")
+                timeouts.append(timeout)
+                return None if len(timeouts) < 4 else ("k", "1")
+
+        with patch.object(assistant, "_blocking_redis", return_value=_Redis()):
+            assert await assistant.wait_for_playback("a1", 20) is True
+        assert len(timeouts) == 4
+
     async def test_polls_in_blpops_shorter_than_the_socket_timeout(self):
         from pocketpaw_ee.cloud._core import redis_client
 
@@ -339,6 +375,300 @@ class TestWaitDone:
             await companion._wait_done("t1")
         assert len(timeouts) == 4
         assert all(t < redis_client._BLOCKING_SOCKET_TIMEOUT_SECONDS for t in timeouts)
+
+
+async def _hang_after(items, closed: list[str]):
+    """A provider stream: yields ``items``, then waits forever; records when it is closed."""
+    try:
+        for d in items:
+            await asyncio.sleep(0)
+            yield d
+        await asyncio.Event().wait()
+    finally:
+        closed.append("closed")
+
+
+class _Turn:
+    """``run_turn`` wired to recorders, with a barge the test fires by hand."""
+
+    def __init__(self, deltas, *, wait_done=None):
+        self.published: list[dict] = []
+        self.states: list[str] = []
+        self.replies: list[tuple] = []
+        self.cards: list[str] = []
+        self.barge: asyncio.Future = asyncio.get_running_loop().create_future()
+        self.said = asyncio.Event()
+        self.deltas = deltas
+        self.wait_done = wait_done or AsyncMock()
+
+    async def publish(self, cmd):
+        self.published.append(cmd)
+        if cmd["type"] == "say":
+            self.said.set()
+
+    async def emit_state(self, s):
+        self.states.append(s)
+
+    async def on_reply(self, text, interrupted):
+        self.replies.append((text, interrupted))
+
+    async def on_card(self, card):
+        self.cards.append(card)
+
+    async def wait_barge(self, _turn_id):
+        return await self.barge
+
+    def start(self, turn_id="t9"):
+        return asyncio.ensure_future(
+            companion.run_turn(
+                {"turn_id": turn_id, "text": "hi", "t_final": time.time()},
+                agent_deltas=lambda _t: self.deltas,
+                publish=self.publish,
+                emit_state=self.emit_state,
+                wait_done=self.wait_done,
+                on_reply=self.on_reply,
+                on_card=self.on_card,
+                wait_barge=self.wait_barge,
+            )
+        )
+
+    def says(self):
+        return [c["text"] for c in self.published if c["type"] == "say"]
+
+
+class TestBargeIn:
+    async def test_barge_mid_stream_cancels_the_provider_stream_and_keeps_heard_text(self):
+        closed: list[str] = []
+        t = _Turn(_hang_after(["Hello there. ", "And then"], closed))
+        task = t.start()
+        await asyncio.wait_for(t.said.wait(), 1)
+        t.barge.set_result({"text": "wait", "heard": "Hello there."})
+        metrics = await asyncio.wait_for(task, 1)
+        assert closed == ["closed"]  # stream_text's own cleanup ran: the request is gone
+        assert t.says() == ["Hello there."]
+        assert t.published[-1]["type"] == "say_end"
+        t.wait_done.assert_not_awaited()
+        assert t.replies == [("Hello there.", True)]
+        assert t.states == ["thinking", "talking", "listening"]
+        assert metrics["interrupted"] is True
+
+    async def test_barge_during_playback_persists_only_what_was_heard(self):
+        playing = asyncio.Event()
+
+        async def wait_done(_turn_id):
+            playing.set()
+            await asyncio.Event().wait()  # the bot is still talking
+
+        t = _Turn(_aiter(["First one. Second one. Third one."]), wait_done=wait_done)
+        task = t.start()
+        await asyncio.wait_for(playing.wait(), 1)
+        t.barge.set_result({"text": "hold on", "heard": "First one. Second one."})
+        await asyncio.wait_for(task, 1)
+        assert t.says() == ["First one.", "Second one.", "Third one."]
+        assert t.replies == [("First one. Second one.", True)]
+        assert t.states == ["thinking", "talking", "listening"]
+
+    async def test_barge_while_thinking_says_nothing_and_listens(self):
+        closed: list[str] = []
+        t = _Turn(_hang_after([], closed))
+        task = t.start()
+        await asyncio.sleep(0.01)
+        t.barge.set_result({"text": "actually never mind", "heard": ""})
+        await asyncio.wait_for(task, 1)
+        assert closed == ["closed"]
+        assert t.says() == []
+        assert t.replies == [("", True)]
+        assert t.states == ["thinking", "listening"]
+
+    async def test_card_still_runs_when_its_marker_fully_streamed_before_the_cut(self):
+        t = _Turn(_hang_after(["On it, I'll put that in the chat.\n[[CARD: a list]]"], []))
+        task = t.start()
+        await asyncio.wait_for(t.said.wait(), 1)
+        await asyncio.sleep(0.01)
+        t.barge.set_result({"text": "thanks", "heard": "On it, I'll put that in the chat."})
+        await asyncio.wait_for(task, 1)
+        assert t.cards == ["a list"]
+
+    async def test_partial_marker_at_the_cut_starts_no_card(self):
+        t = _Turn(_hang_after(["On it.\n[[CARD: a li"], []))
+        task = t.start()
+        await asyncio.wait_for(t.said.wait(), 1)
+        t.barge.set_result({"text": "no wait", "heard": "On it."})
+        await asyncio.wait_for(task, 1)
+        assert t.cards == []
+
+    async def test_a_broken_barge_watch_lets_the_answer_finish(self):
+        t = _Turn(_aiter(["All good."]))
+        t.barge.set_exception(ConnectionError("redis down"))
+        await asyncio.wait_for(t.start(), 1)
+        assert t.replies == [("All good.", False)]
+        t.wait_done.assert_awaited_once()
+
+    async def test_cancelling_the_turn_still_propagates(self):
+        t = _Turn(_hang_after([], []))
+        task = t.start()
+        await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+
+@pytest.mark.parametrize(
+    ("text", "barges"),
+    [
+        ("mm", False),
+        ("Mm-hmm.", False),
+        ("yeah", False),
+        ("OK", False),
+        ("Yeah, yeah, okay.", False),
+        ("no", False),  # too short to tell from noise
+        ("", False),
+        ("stop", True),
+        ("Wait, actually", True),
+        ("Yeah but what about tomorrow", True),
+    ],
+)
+def test_is_barge_in_ignores_backchannels_and_tiny_interims(text, barges):
+    assert is_barge_in(text) is barges
+
+
+def _bot(redis) -> CompanionVoiceAgent:
+    bot = CompanionVoiceAgent("companion-u1-x", "tok")
+    bot._redis = redis
+    bot._running = True
+    return bot
+
+
+def _event(kind, text):
+    return SimpleNamespace(type=kind, alternatives=[SimpleNamespace(text=text, end_time=0.0)])
+
+
+async def _events(items):
+    for e in items:
+        await asyncio.sleep(0)
+        yield e
+
+
+class TestBotBargeIn:
+    async def test_interim_stops_the_voice_and_reports_what_was_heard(self):
+        import fakeredis
+        from livekit.agents.stt import SpeechEventType
+
+        r = fakeredis.aioredis.FakeRedis(decode_responses=True)
+        bot = _bot(r)
+        bot._turns["t1"] = {
+            "turn_id": "t1",
+            "tts_chars": 0,
+            "t_final": 1.0,
+            "t_eos": 1.0,
+            "stt_stream_s": 1.0,
+            "heard": ["Hello there."],
+        }
+        bot._handle_command('{"type": "turn_start", "ask_id": "t1"}')
+        bot._handle_command('{"type": "say", "ask_id": "t1", "text": "Next sentence."}')
+        assert bot._say_queue.qsize() == 1
+        await bot._collect_stt_results(
+            _events(
+                [
+                    _event(SpeechEventType.INTERIM_TRANSCRIPT, "mm-hm"),  # backchannel: ignored
+                    _event(SpeechEventType.INTERIM_TRANSCRIPT, "wait, what about"),
+                    _event(SpeechEventType.FINAL_TRANSCRIPT, "Wait, what about Friday?"),
+                ]
+            ),
+            "u1",
+            "User",
+        )
+        await asyncio.gather(*list(bot._bg_tasks))
+        assert bot._say_queue.qsize() == 0  # queued speech dropped at once, locally
+        barge = json.loads(await r.lpop("livekit:companion:barge:t1"))
+        assert barge == {"text": "wait, what about", "heard": "Hello there."}
+        assert await r.llen("livekit:companion:barge:t1") == 0  # one notice per turn
+        assert await r.llen("livekit:ask:done:t1") == 0  # the API hears it from barge only
+        # The API's tail for the cut turn is never voiced.
+        bot._handle_command('{"type": "say", "ask_id": "t1", "text": "Late sentence."}')
+        bot._handle_command('{"type": "say_end", "ask_id": "t1"}')
+        assert bot._say_queue.qsize() == 0
+        # The barging words were handed off as the next turn.
+        utt = json.loads(await r.lpop("livekit:companion:utt:companion-u1-x"))
+        assert utt["text"] == "Wait, what about Friday?"
+        metrics = json.loads(await r.lpop("livekit:companion:metrics:companion-u1-x"))
+        assert metrics["interrupted"] is True
+        await r.aclose()
+
+    async def test_no_live_turn_means_no_barge(self):
+        import fakeredis
+        from livekit.agents.stt import SpeechEventType
+
+        r = fakeredis.aioredis.FakeRedis(decode_responses=True)
+        bot = _bot(r)
+        await bot._collect_stt_results(
+            _events([_event(SpeechEventType.INTERIM_TRANSCRIPT, "tell me a story")]), "u1", "U"
+        )
+        assert await r.keys("livekit:companion:barge:*") == []
+        await r.aclose()
+
+    async def test_done_clears_the_live_turn(self):
+        bot = _bot(MagicMock(rpush=AsyncMock(), expire=AsyncMock()))
+        bot._handle_command('{"type": "turn_start", "ask_id": "t1"}')
+        await bot._signal_done("t1")
+        assert bot._live_turn == ""
+
+
+class TestTurnLoop:
+    async def test_the_interrupting_utterance_becomes_the_next_turn(self):
+        import fakeredis
+        from pocketpaw_ee.cloud._core import redis_client
+
+        r = fakeredis.aioredis.FakeRedis(decode_responses=True)
+        room = "companion-u1-x"
+        utt_key = f"livekit:companion:utt:{room}"
+        seen: list[str] = []
+        finished: list[tuple] = []
+        second_done = asyncio.Event()
+
+        class _Brain:
+            def __init__(self, *_a):
+                pass
+
+            async def deltas(self, text):
+                seen.append(text)
+                if len(seen) == 1:
+                    yield "Let me tell you a long story. "
+                    await asyncio.Event().wait()
+                yield "Sure."
+
+            async def finish(self, reply, interrupted=False):
+                finished.append((reply, interrupted))
+                if len(finished) == 2:
+                    second_done.set()
+
+            async def start_card(self, _card):
+                return
+
+        def utt(turn_id, text):
+            return json.dumps({"turn_id": turn_id, "text": text, "t_final": time.time()})
+
+        with (
+            patch.object(redis_client, "get_blocking_redis", return_value=r),
+            patch.object(redis_client, "get_redis", return_value=r),
+            patch.object(companion, "_VoiceBrain", _Brain),
+        ):
+            loop = asyncio.ensure_future(companion._turn_loop(room, "ws1", "u1", "sess1"))
+            await r.rpush(utt_key, utt("a", "Tell me a story."))
+            while len(seen) < 1:
+                await asyncio.sleep(0.01)
+            # The user cuts in: the bot reports the barge, then hands off the final.
+            await r.rpush("livekit:companion:barge:a", json.dumps({"heard": "Let me tell"}))
+            await r.rpush(utt_key, utt("b", "Actually, a short one."))
+            # Turn b's playback finishes.
+            await r.rpush("livekit:ask:done:b", "1")
+            await asyncio.wait_for(second_done.wait(), 5)
+            loop.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await loop
+        assert seen == ["Tell me a story.", "Actually, a short one."]
+        assert finished == [("Let me tell", True), ("Sure.", False)]
+        await r.aclose()
 
 
 class TestBotMetrics:
