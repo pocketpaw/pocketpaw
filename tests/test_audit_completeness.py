@@ -6,6 +6,7 @@ the append-only guarantee is enforced, and no silent failures occur.
 
 import json
 import shutil
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -293,6 +294,7 @@ class TestOAuth2AuditLogging:
             old_token.revoked = False
             old_token.client_id = "test-client"
             old_token.scope = "read"
+            old_token.created_at = datetime.now(UTC)  # inside REFRESH_TOKEN_TTL
             server.storage.get_token_by_refresh.return_value = old_token
 
             result, error = server.refresh("old_refresh_token")

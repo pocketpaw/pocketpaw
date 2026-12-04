@@ -3,7 +3,25 @@
     "label": "consent POST accepts a signed-out caller",
     "file": "src/pocketpaw/api/v1/oauth2.py",
     "find": "    who = _principal(request)\n    if who is None:\n        return _page(*_SIGNED_OUT)\n    server = get_oauth_server()",
-    "replace": "    who = (\"owner\", None)\n    server = get_oauth_server()",
+    "replace": "    who = _Who(\"owner\", None, None, True)\n    server = get_oauth_server()",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  },
+  {
+    "label": "any signed-in user may grant unbound or non-sites tokens",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "    if who.full_access:\n        return True\n    scopes = scope.split()",
+    "replace": "    if who is not None:\n        return True\n    scopes = scope.split()",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  },
+  {
+    "label": "consenting workspace not stamped on the token",
+    "file": "src/pocketpaw/api/oauth2/server.py",
+    "find": "            workspace_id=auth_code.workspace_id,",
+    "replace": "            workspace_id=None,",
     "tests": [
       "tests/test_api_oauth2.py"
     ]
@@ -11,7 +29,7 @@
   {
     "label": "consent POST skips the CSRF check",
     "file": "src/pocketpaw/api/v1/oauth2.py",
-    "find": "    if not _check_csrf(str(form.get(\"csrf_token\", \"\")), who[0], fields):",
+    "find": "    if not _check_csrf(str(form.get(\"csrf_token\", \"\")), who.key, fields):",
     "replace": "    if False:",
     "tests": [
       "tests/test_api_oauth2.py"

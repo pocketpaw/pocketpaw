@@ -58,6 +58,7 @@ class AuthorizationServer:
         code_challenge_method: str = "S256",
         resource: str | None = None,
         user_id: str | None = None,
+        workspace_id: str | None = None,
     ) -> tuple[str | None, str | None]:
         """Create an authorization code for the PKCE flow.
 
@@ -95,6 +96,7 @@ class AuthorizationServer:
             code_challenge_method=code_challenge_method,
             resource=resource,
             user_id=user_id,
+            workspace_id=workspace_id,
         )
         self.storage.store_code(auth_code)
         return code, None
@@ -156,6 +158,7 @@ class AuthorizationServer:
             expires_at=now + ACCESS_TOKEN_TTL,
             resource=auth_code.resource,
             user_id=auth_code.user_id,
+            workspace_id=auth_code.workspace_id,
         )
         self.storage.store_token(token)
 

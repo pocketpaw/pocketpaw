@@ -12,11 +12,15 @@
 #
 # Consent needs a signed-in principal: the instance owner (``full_access``: the
 # dashboard session, master token or genuine localhost) or a cloud user resolved
-# by the EE auth bridge. API keys and OAuth tokens cannot consent. The page
+# by the EE auth bridge. API keys and OAuth tokens cannot consent. Only a
+# full-access principal (the owner, or an EE platform superuser, which the bridge
+# marks full_access) may grant an unbound token or any non-``sites:*`` scope;
+# anyone else may only grant ``sites:*`` scopes bound to ``<issuer>/mcp`` and
+# gets a 403 page otherwise. The page
 # carries a CSRF token (HMAC over the principal and every form field, 10 min
 # TTL, single use) that the POST must return. Unknown client or unregistered
 # redirect_uri never redirects; it renders an error page. The consenting user's
-# id is stamped on the code and from there on the tokens.
+# id and active workspace are stamped on the code and from there on the tokens.
 #
 # /oauth/token and /oauth/revoke take JSON (the desktop client) or
 # application/x-www-form-urlencoded (RFC 6749 clients such as MCP hosts). A
@@ -34,6 +38,7 @@ import logging
 import os
 import secrets
 import time
+from typing import NamedTuple
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -111,17 +116,37 @@ _CSRF_TTL = 600
 _used_csrf: dict[str, int] = {}
 
 
-def _principal(request: Request) -> tuple[str, str | None] | None:
-    """(csrf binding key, user_id) of who may consent, or None when signed out."""
+class _Who(NamedTuple):
+    key: str  # CSRF binding
+    user_id: str | None
+    workspace_id: str | None
+    full_access: bool
+
+
+def _principal(request: Request) -> _Who | None:
+    """Who may consent, or None when signed out (or only holding an API key/token)."""
     state = request.state
+    full = bool(getattr(state, "full_access", False))
     user_id = getattr(state, "user_id", None)
-    if user_id and (
-        getattr(state, "ee_user_authenticated", False) or getattr(state, "full_access", False)
-    ):
-        return f"user:{user_id}", str(user_id)
-    if getattr(state, "full_access", False):
-        return "owner", None
+    ws = getattr(state, "workspace_id", None)
+    ws = str(ws) if ws else None
+    if user_id and (getattr(state, "ee_user_authenticated", False) or full):
+        return _Who(f"user:{user_id}", str(user_id), ws, full)
+    if full:
+        return _Who("owner", None, ws, True)
     return None
+
+
+def _grant_allowed(request: Request, who: _Who, scope: str, resource: str | None) -> bool:
+    """Non-owners may only grant sites:* scopes bound to this server's /mcp."""
+    if who.full_access:
+        return True
+    scopes = scope.split()
+    return (
+        resource == f"{_issuer(request)}/mcp"
+        and bool(scopes)
+        and all(s in SITES_SCOPES for s in scopes)
+    )
 
 
 def _csrf_sig(principal: str, fields: list[str], exp: int, nonce: str) -> str:
@@ -169,6 +194,11 @@ _SIGNED_OUT = (
     "Sign in to PocketPaw in this browser, then start the connection again from your app.",
 )
 _BAD_CLIENT = (400, "Invalid authorization request", "Unknown app or redirect address.")
+_NOT_ALLOWED = (
+    403,
+    "Not allowed",
+    "Your account can only connect apps to Paw Sites. Ask the workspace owner for anything else.",
+)
 
 
 @router.get("/oauth/authorize")
@@ -199,8 +229,10 @@ async def authorize(
     client = server.storage.get_client(client_id)
     if client is None or not client.matches_redirect_uri(redirect_uri):
         raise HTTPException(status_code=400, detail="Invalid authorization request")
+    if not _grant_allowed(request, who, scope, resource):
+        return _page(*_NOT_ALLOWED)
     csrf = _make_csrf(
-        who[0],
+        who.key,
         [
             client_id,
             redirect_uri,
@@ -265,6 +297,8 @@ async def authorize_consent(request: Request):
     client = server.storage.get_client(client_id)
     if client is None or not client.matches_redirect_uri(redirect_uri):
         return _page(*_BAD_CLIENT)
+    if not _grant_allowed(request, who, scope, resource):
+        return _page(*_NOT_ALLOWED)
     fields = [
         client_id,
         redirect_uri,
@@ -274,7 +308,7 @@ async def authorize_consent(request: Request):
         state,
         resource or "",
     ]
-    if not _check_csrf(str(form.get("csrf_token", "")), who[0], fields):
+    if not _check_csrf(str(form.get("csrf_token", "")), who.key, fields):
         return _page(403, "Request expired", "Reload the authorization page and try again.")
 
     if action != "allow":
@@ -291,7 +325,8 @@ async def authorize_consent(request: Request):
         code_challenge=code_challenge,
         code_challenge_method=code_challenge_method,
         resource=resource,
-        user_id=who[1],
+        user_id=who.user_id,
+        workspace_id=who.workspace_id,
     )
 
     if error:

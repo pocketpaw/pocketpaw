@@ -1042,12 +1042,14 @@ class TestConsentCsrf:
         monkeypatch.setattr(routes.time, "time", lambda: real() + routes._CSRF_TTL + 5)
         assert self._post(client, data).status_code == 403
 
-    def test_cloud_user_id_stamped_on_code_and_tokens(self, test_app, server):
+    def test_superuser_cloud_user_id_stamped_on_code_and_tokens(self, test_app, server):
         app = FastAPI()
 
         @app.middleware("http")
-        async def _cloud_user(request, call_next):
+        async def _cloud_superuser(request, call_next):
+            # ee_auth_bridge marks platform superusers full_access.
             request.state.ee_user_authenticated = True
+            request.state.full_access = True
             request.state.user_id = "user-42"
             return await call_next(request)
 
@@ -1251,3 +1253,105 @@ class TestHardening:
             "error": "invalid_request",
             "error_description": "duplicate parameter",
         }
+
+
+# ============ Only a full-access principal may mint unbound or non-sites tokens ============
+
+
+@pytest.fixture
+def cloud_user_client(test_app, server, issuer_env):
+    """A signed-in, active, NOT superuser cloud user, state stamped as ee_auth_bridge does."""
+    from pocketpaw.security.rate_limiter import api_limiter, auth_limiter
+
+    auth_limiter._buckets.clear()
+    api_limiter._buckets.clear()
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def _cloud_user(request, call_next):
+        request.state.workspace_id = "ws-7"
+        request.state.user_id = "user-42"
+        request.state.ee_user_authenticated = True
+        request.state.full_access = False
+        return await call_next(request)
+
+    app.include_router(router, prefix="/api/v1")
+    return TestClient(app)
+
+
+class TestCloudUserConsentLimits:
+    DESKTOP_ADMIN = {
+        "client_id": "pocketpaw-desktop",
+        "redirect_uri": "tauri://oauth-callback",
+        "scope": "admin chat",
+        "code_challenge": "c" * 43,
+        "code_challenge_method": "S256",
+        "state": "",
+    }
+
+    def _mcp_form(self, **over):
+        return {
+            "client_id": "test-mcp",
+            "redirect_uri": "https://client.example/cb",
+            "scope": "sites:read sites:write",
+            "code_challenge": "c" * 43,
+            "code_challenge_method": "S256",
+            "state": "",
+            "resource": MCP_RESOURCE,
+            **over,
+        }
+
+    def test_cloud_user_cannot_open_desktop_admin_consent(self, cloud_user_client):
+        resp = cloud_user_client.get("/api/v1/oauth/authorize", params=self.DESKTOP_ADMIN)
+        assert resp.status_code == 403
+        assert "csrf_token" not in resp.text
+
+    def test_cloud_user_cannot_post_desktop_admin_consent(self, cloud_user_client):
+        from pocketpaw.api.v1.oauth2 import _make_csrf
+
+        f = self.DESKTOP_ADMIN
+        csrf = _make_csrf(
+            "user:user-42",
+            [f["client_id"], f["redirect_uri"], f["scope"], f["code_challenge"], "S256", "", ""],
+        )
+        resp = cloud_user_client.post(
+            "/api/v1/oauth/authorize/consent",
+            data={**f, "action": "allow", "csrf_token": csrf},
+            follow_redirects=False,
+        )
+        assert resp.status_code == 403
+        assert "location" not in resp.headers
+
+    @pytest.mark.parametrize(
+        "over",
+        [
+            {"resource": None},
+            {"resource": "https://other.example.test/mcp"},
+            {"resource": ISSUER + "/api"},
+        ],
+    )
+    def test_cloud_user_needs_the_mcp_resource(self, cloud_user_client, mcp_client, over):
+        form = {k: v for k, v in self._mcp_form(**over).items() if v is not None}
+        resp = cloud_user_client.get("/api/v1/oauth/authorize", params=form)
+        assert resp.status_code == 403
+
+    def test_cloud_user_gets_bound_sites_token_with_user_and_workspace(
+        self, cloud_user_client, server, mcp_client
+    ):
+        verifier, challenge = _make_pkce_pair()
+        form = {**self._mcp_form(code_challenge=challenge), "action": "allow"}
+        resp = cloud_user_client.post(
+            "/api/v1/oauth/authorize/consent",
+            data=_with_csrf(cloud_user_client, form),
+            follow_redirects=False,
+        )
+        assert resp.status_code == 302
+        code = parse_qs(urlparse(resp.headers["location"]).query)["code"][0]
+        body, err = server.exchange(code, "test-mcp", verifier)
+        assert err is None
+        tok = server.verify_access_token(body["access_token"])
+        assert (tok.resource, tok.user_id, tok.workspace_id) == (MCP_RESOURCE, "user-42", "ws-7")
+        assert tok.scopes == ["sites:read", "sites:write"]
+        new, _ = server.refresh(body["refresh_token"])
+        tok2 = server.verify_access_token(new["access_token"])
+        assert (tok2.user_id, tok2.workspace_id) == ("user-42", "ws-7")

@@ -8836,13 +8836,19 @@ third-party MCP clients. Code flow only, public clients only, PKCE `S256` only.
 **Who can consent.** Both consent routes need a signed-in principal: the
 instance owner (dashboard session cookie, master token, or a genuine localhost
 request on a self-hosted install) or a cloud user resolved by the EE auth bridge
-(`paw_auth`). API keys and OAuth tokens cannot consent. Signed out, both routes
+(`paw_auth`). API keys and OAuth tokens cannot consent. Only a full-access
+principal (the owner, or a platform superuser, which the EE bridge marks
+full-access) may grant an unbound token or any scope outside `sites:*`. Any other
+signed-in user may only grant `sites:*` scopes with `resource` equal to
+`<issuer>/mcp`; anything else gets a 403 page from both routes, never a code.
+Signed out, both routes
 return a 401 HTML page, never a code. The page carries a `csrf_token` (HMAC over
 the principal and every form field, 10 minute TTL, single use); the post without
 a matching one gets a 403 page. An unknown `client_id` or unregistered
 `redirect_uri` gets a 400 page, never a redirect. Both pages send
-`Cache-Control: no-store`. The consenting cloud user's id becomes the code's and
-the tokens' `user_id`; the instance owner leaves it `None`.
+`Cache-Control: no-store`. The consenting cloud user's id and active workspace
+become the code's and the tokens' `user_id` and `workspace_id`; the instance
+owner leaves `user_id` as `None`.
 
 **Request and error formats.** Both endpoints take a JSON body (what the desktop
 app sends) or `application/x-www-form-urlencoded` (what RFC 6749 clients such as
