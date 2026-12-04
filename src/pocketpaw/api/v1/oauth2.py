@@ -58,10 +58,10 @@ well_known_router = APIRouter(tags=["OAuth2"])
 
 def _issuer(request: Request) -> str:
     """The authorization server's issuer: the public origin, no trailing slash."""
-    # Mirrors public_base_url(); keep the default in step with it.
-    base = os.environ.get("POCKETPAW_PUBLIC_BASE_URL", "http://localhost:8888").strip().rstrip("/")
-    # ponytail: an explicitly blank env var falls back to the request origin.
-    return base or str(request.base_url).rstrip("/")
+    # Mirrors public_base_url(); keep the default in step with it. A blank value
+    # counts as unset: never fall back to the Host header, which the caller picks.
+    base = (os.environ.get("POCKETPAW_PUBLIC_BASE_URL") or "").strip().rstrip("/")
+    return base or "http://localhost:8888"
 
 
 @well_known_router.get("/.well-known/oauth-authorization-server")

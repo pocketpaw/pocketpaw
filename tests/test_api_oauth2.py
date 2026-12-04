@@ -1355,3 +1355,96 @@ class TestCloudUserConsentLimits:
         new, _ = server.refresh(body["refresh_token"])
         tok2 = server.verify_access_token(new["access_token"])
         assert (tok2.user_id, tok2.workspace_id) == ("user-42", "ws-7")
+
+
+# ============ Tokens issued before the consent fix are dead (grant-version marker) ============
+
+
+def _legacy_token_file(path, access="ppat_legacyAAAA", refresh="pprt_legacyBBBB"):
+    """A token record in the pre-fix shape: no grant_v, no resource, no user_id."""
+    import json
+    from datetime import UTC, datetime, timedelta
+
+    now = datetime.now(UTC)
+    path.write_text(
+        json.dumps(
+            [
+                {
+                    "access_token": access,
+                    "refresh_token": refresh,
+                    "client_id": "pocketpaw-desktop",
+                    "scope": "admin chat",
+                    "token_type": "Bearer",
+                    "expires_at": (now + timedelta(hours=1)).isoformat(),
+                    "created_at": now.isoformat(),
+                    "revoked": False,
+                }
+            ]
+        )
+    )
+    return access, refresh
+
+
+class TestLegacyTokensRefused:
+    def test_legacy_record_refused_by_lookup_and_refresh(self, tmp_path):
+        access, refresh = _legacy_token_file(tmp_path / "t.json")
+        srv = AuthorizationServer(OAuthStorage(persist_path=tmp_path / "t.json"))
+        assert srv.verify_unbound_access_token(access) is None
+        assert srv.verify_access_token(access) is None
+        assert srv.refresh(refresh) == (None, "invalid_refresh_token")
+
+    def test_legacy_record_refused_on_lookup_even_if_in_memory(self, tmp_path):
+        from pocketpaw.api.oauth2.models import OAuthToken
+
+        storage = OAuthStorage(persist_path=tmp_path / "t.json")
+        legacy = OAuthToken(access_token="ppat_x", refresh_token="pprt_x", client_id="c", scope="")
+        legacy.grant_v = None
+        storage._tokens["ppat_x"] = legacy
+        storage._refresh_index["pprt_x"] = "ppat_x"
+        assert storage.get_token("ppat_x") is None
+        assert storage.get_token_by_refresh("pprt_x") is None
+
+    def test_legacy_record_dropped_from_file_on_next_save(self, tmp_path):
+        import json
+
+        path = tmp_path / "t.json"
+        access, _ = _legacy_token_file(path)
+        srv = AuthorizationServer(OAuthStorage(persist_path=path))
+        new, _ = _issue(srv, "pocketpaw-desktop", "tauri://oauth-callback", "chat")
+        saved = json.loads(path.read_text())
+        assert [e["access_token"] for e in saved] == [new["access_token"]]
+        assert saved[0]["grant_v"] == 2
+
+    def test_new_records_carry_marker(self, server):
+        result, _ = _issue(server, "pocketpaw-desktop", "tauri://oauth-callback", "chat")
+        assert server.storage.get_token(result["access_token"]).grant_v == 2
+
+    def test_legacy_token_refused_at_both_cookie_logins(self, tmp_path, monkeypatch):
+        import pocketpaw.api.oauth2.server as mod
+        from pocketpaw.api.v1.auth import router as v1_auth_router
+        from pocketpaw.dashboard import app
+        from pocketpaw.security.rate_limiter import api_limiter, auth_limiter
+
+        access, _ = _legacy_token_file(tmp_path / "t.json")
+        srv = AuthorizationServer(OAuthStorage(persist_path=tmp_path / "t.json"))
+        monkeypatch.setattr(mod, "_server", srv)
+        monkeypatch.setattr("pocketpaw.dashboard_auth._is_genuine_localhost", lambda r: False)
+        auth_limiter._buckets.clear()
+        api_limiter._buckets.clear()
+        v1_app = FastAPI()
+        v1_app.include_router(v1_auth_router, prefix="/api/v1")
+        full = TestClient(app, raise_server_exceptions=False)
+        for c, path in ((full, "/api/auth/login"), (TestClient(v1_app), "/api/v1/auth/login")):
+            assert c.post(path, json={"token": access}).status_code == 401
+
+
+class TestIssuerBlankEnv:
+    def test_blank_env_is_treated_as_unset_not_host_header(self, monkeypatch, test_app):
+        monkeypatch.setenv("POCKETPAW_PUBLIC_BASE_URL", "   ")
+        test_app.include_router(well_known_router)
+        body = (
+            TestClient(test_app)
+            .get("/.well-known/oauth-authorization-server", headers={"host": "evil.example"})
+            .json()
+        )
+        assert body["issuer"] == "http://localhost:8888"

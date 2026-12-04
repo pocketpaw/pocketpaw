@@ -2,6 +2,8 @@
 #
 # File-backed token persistence — tokens survive server restarts.
 # Auth codes remain in-memory (short-lived, 10 min TTL).
+# Fail closed on legacy grants: a code or token without the current grant_v is
+# skipped on load (so the next save drops it) and invisible to every lookup.
 
 from __future__ import annotations
 
@@ -10,7 +12,12 @@ import logging
 from datetime import UTC, datetime
 from pathlib import Path
 
-from pocketpaw.api.oauth2.models import AuthorizationCode, OAuthClient, OAuthToken
+from pocketpaw.api.oauth2.models import (
+    GRANT_VERSION,
+    AuthorizationCode,
+    OAuthClient,
+    OAuthToken,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +41,11 @@ DEFAULT_DESKTOP_CLIENT = OAuthClient(
         "admin",
     ],
 )
+
+
+def _current(record: AuthorizationCode | OAuthToken | None) -> bool:
+    """True only for a record issued under the current consent rules."""
+    return record is not None and record.grant_v == GRANT_VERSION
 
 
 def _default_persist_path() -> Path:
@@ -89,7 +101,10 @@ class OAuthStorage:
                     resource=entry.get("resource"),
                     user_id=entry.get("user_id"),
                     workspace_id=entry.get("workspace_id"),
+                    grant_v=entry.get("grant_v"),
                 )
+                if not _current(token):
+                    continue
                 self._tokens[token.access_token] = token
                 self._refresh_index[token.refresh_token] = token.access_token
             logger.debug("Loaded %d OAuth tokens from %s", len(self._tokens), path)
@@ -115,6 +130,7 @@ class OAuthStorage:
                     "resource": token.resource,
                     "user_id": token.user_id,
                     "workspace_id": token.workspace_id,
+                    "grant_v": token.grant_v,
                 }
             )
         path.write_text(json.dumps(data, indent=2))
@@ -130,7 +146,8 @@ class OAuthStorage:
         self._codes[code.code] = code
 
     def get_code(self, code: str) -> AuthorizationCode | None:
-        return self._codes.get(code)
+        record = self._codes.get(code)
+        return record if _current(record) else None
 
     def mark_code_used(self, code: str) -> None:
         if code in self._codes:
@@ -142,12 +159,13 @@ class OAuthStorage:
         self._save_tokens()
 
     def get_token(self, access_token: str) -> OAuthToken | None:
-        return self._tokens.get(access_token)
+        record = self._tokens.get(access_token)
+        return record if _current(record) else None
 
     def get_token_by_refresh(self, refresh_token: str) -> OAuthToken | None:
         access_token = self._refresh_index.get(refresh_token)
         if access_token:
-            return self._tokens.get(access_token)
+            return self.get_token(access_token)
         return None
 
     def revoke_token(self, access_token: str) -> bool:

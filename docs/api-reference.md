@@ -8874,7 +8874,14 @@ or 422 for a body that fails validation.
 `POCKETPAW_PUBLIC_BASE_URL` (trimmed, no trailing slash), falling back to the
 `POCKETPAW_PUBLIC_BASE_URL` default (`http://localhost:8888`), the same value as
 `public_base_url()`, so it matches the base the `/mcp` protected-resource
-metadata names. Production must set it to the public API origin.
+metadata names. A blank value counts as unset; the request's `Host` header is
+never used. Production must set it to the public API origin.
+
+**Grant version.** Every code, access token and refresh token carries
+`grant_v` (currently 2). A record without the current value is treated as
+nonexistent: lookups miss it (401 at the API and both cookie logins), a refresh
+with it is `invalid_grant`, and it is dropped from `oauth_tokens.json` on the
+next save. Tokens issued before consent required a signed-in principal are void.
 
 **`iss` (RFC 9207).** Every redirect from the consent post (code, `access_denied`
 and error redirects) carries `iss=<issuer>`, the same value the metadata lists.

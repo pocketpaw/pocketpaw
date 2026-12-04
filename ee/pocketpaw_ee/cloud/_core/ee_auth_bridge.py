@@ -10,7 +10,7 @@ decodes the token, rejects revoked sessions, loads the User, and sets:
   * ``ee_user_authenticated`` — active users only (guests included). A
     limiter-only marker: the OSS middleware skips its per-IP ``api_limiter``
     for it. It grants no access.
-  * ``full_access`` — platform admins (``is_superuser``) ONLY. It is the OSS
+  * ``full_access`` — ACTIVE platform admins (``is_superuser``) ONLY. It is the OSS
     superuser bypass that skips every ``require_scope`` check, so it is never
     derived from a workspace role (the W4b escalation fix).
 
@@ -206,7 +206,7 @@ class EEAuthBridgeMiddleware:
         # full_access is the OSS superuser bypass — reserve it for genuine
         # platform administrators. A workspace owner/admin stays subject to OSS
         # require_scope like everyone else.
-        if getattr(user, "is_superuser", False):
+        if getattr(user, "is_superuser", False) and getattr(user, "is_active", False):
             request.state.full_access = True
 
 

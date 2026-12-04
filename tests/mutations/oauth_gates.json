@@ -27,6 +27,51 @@
     ]
   },
   {
+    "label": "grant-version marker check removed",
+    "file": "src/pocketpaw/api/oauth2/storage.py",
+    "find": "    return record is not None and record.grant_v == GRANT_VERSION",
+    "replace": "    return record is not None",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  },
+  {
+    "label": "token lookup ignores the grant-version marker",
+    "file": "src/pocketpaw/api/oauth2/storage.py",
+    "find": "        record = self._tokens.get(access_token)\n        return record if _current(record) else None",
+    "replace": "        record = self._tokens.get(access_token)\n        return record",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  },
+  {
+    "label": "legacy records kept on load (and re-saved)",
+    "file": "src/pocketpaw/api/oauth2/storage.py",
+    "find": "                if not _current(token):\n                    continue",
+    "replace": "                if False:\n                    continue",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  },
+  {
+    "label": "issuer falls back to the Host header when the env var is blank",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "    return base or \"http://localhost:8888\"",
+    "replace": "    return base or str(request.base_url).rstrip(\"/\")",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  },
+  {
+    "label": "inactive superuser keeps full_access",
+    "file": "ee/pocketpaw_ee/cloud/_core/ee_auth_bridge.py",
+    "find": "        if getattr(user, \"is_superuser\", False) and getattr(user, \"is_active\", False):",
+    "replace": "        if getattr(user, \"is_superuser\", False):",
+    "tests": [
+      "tests/cloud/auth/test_ee_auth_bridge_inactive_superuser.py"
+    ]
+  },
+  {
     "label": "consent POST skips the CSRF check",
     "file": "src/pocketpaw/api/v1/oauth2.py",
     "find": "    if not _check_csrf(str(form.get(\"csrf_token\", \"\")), who.key, fields):",
