@@ -52,6 +52,7 @@ import json
 import logging
 import uuid
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends
@@ -306,14 +307,27 @@ def _sse(event: str, data: dict[str, Any], *, entry_id: str | None = None) -> by
     return f"{head}event: {event}\ndata: {json.dumps(data)}\n\n".encode()
 
 
-@router.post("/cloud/chat/{scope}/{scope_id}/agent")
-async def post_agent_chat(
+@dataclass(frozen=True)
+class StartedTurn:
+    """What ``start_agent_turn`` hands back once the run is submitted."""
+
+    run_id: str
+    user_message_id: str | None
+    client_message_id: str
+    session_id: str | None
+
+
+async def start_agent_turn(
     scope: Scope,
     scope_id: str,
     body: CloudAgentChatRequest,
-    user_id: str = Depends(current_user_id),
-    workspace_id: str = Depends(current_workspace_id),
-) -> StreamingResponse:
+    user_id: str,
+    workspace_id: str,
+) -> StartedTurn:
+    """The pre-stream half of a chat turn: scope check, run-start gates, supersede,
+    history, user message, run doc and executor submit. Raises ``CloudError`` for a
+    refused turn before anything is written. The HTTP route and the public Paw Sites
+    tools both start runs through here, so the gates live in one place."""
     transport = get_stream_transport()
 
     try:
@@ -482,6 +496,27 @@ async def post_agent_chat(
         logger.info("stop landed before run %s existed; cancelling it", run_id)
         await transport.request_cancel(run_id)
     await get_executor().submit(spec)
+    return StartedTurn(
+        run_id=run_id,
+        user_message_id=user_message_id,
+        client_message_id=client_message_id,
+        session_id=ctx.session_id,
+    )
+
+
+@router.post("/cloud/chat/{scope}/{scope_id}/agent")
+async def post_agent_chat(
+    scope: Scope,
+    scope_id: str,
+    body: CloudAgentChatRequest,
+    user_id: str = Depends(current_user_id),
+    workspace_id: str = Depends(current_workspace_id),
+) -> StreamingResponse:
+    transport = get_stream_transport()
+    started = await start_agent_turn(scope, scope_id, body, user_id, workspace_id)
+    run_id = started.run_id
+    user_message_id = started.user_message_id
+    client_message_id = started.client_message_id
 
     async def gen() -> AsyncIterator[bytes]:
         persisted_payload: dict[str, Any] = {
@@ -489,8 +524,8 @@ async def post_agent_chat(
             "client_message_id": client_message_id,
             "run_id": run_id,
         }
-        if ctx.session_id:
-            persisted_payload["session_id"] = ctx.session_id
+        if started.session_id:
+            persisted_payload["session_id"] = started.session_id
         yield _sse("message.persisted", persisted_payload)
 
         cursor = "0"

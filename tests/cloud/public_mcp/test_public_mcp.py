@@ -378,9 +378,10 @@ async def test_other_paths_pass_through(oauth):
             assert (await c.get(path)).status_code == 299
 
 
-async def test_every_tool_is_read_only_with_title():
+async def test_every_read_tool_is_read_only_with_title():
     tools = {t.name: t for t in await build_mcp().list_tools()}
-    assert set(tools) == {"list_sites", "get_site", "open_in_paw_os"}
+    assert set(tools) >= {"list_sites", "get_site", "open_in_paw_os"}
+    tools = {n: t for n, t in tools.items() if n in {"list_sites", "get_site", "open_in_paw_os"}}
     for tool in tools.values():
         assert tool.title
         assert tool.description and "you must" not in tool.description.lower()

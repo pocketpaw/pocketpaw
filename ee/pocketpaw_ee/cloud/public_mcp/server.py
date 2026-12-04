@@ -11,18 +11,21 @@
 #     to open (the SDK would otherwise hold a stream that can never carry data).
 #   * a per-token rate limit, ``POCKETPAW_PUBLIC_MCP_RATE_PER_MIN`` (default 60) -> 429;
 #   * a request body cap, ``POCKETPAW_PUBLIC_MCP_MAX_BODY_BYTES`` (default 1 MB) -> 413,
-#     enforced while reading, before the SDK sees the body.
+#     enforced while reading, before the SDK sees the body;
+#   * per-tool scopes: a ``tools/call`` of a write tool (``TOOL_SCOPES``) without
+#     ``sites:write`` / ``sites:publish`` -> 403 naming the scope.
 # No CORS: callers are server-side MCP clients, so ``OPTIONS /mcp`` gets no
 # ``Access-Control-*`` headers (a browser-based client cannot connect; deliberate).
 #
 # Every ``tools/call`` (including an unknown tool or bad arguments) writes one
 # audit record through the canonical ``agent.mcp_servers._audit`` helper, so the
-# workspace owner sees third-party reads, plus one audit-logger line. Records carry
+# workspace owner sees third-party reads and writes, plus one audit-logger line. Records carry
 # tool, workspace, user, cleaned client id and ok/error; never arguments or tokens.
 
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import time
@@ -42,16 +45,30 @@ from pocketpaw_ee.cloud.public_mcp.auth import (
     PRM_PATH,
     PublicMcpContext,
     authenticate,
+    forbidden,
     protected_resource_metadata,
     refuse,
 )
 from pocketpaw_ee.cloud.public_mcp.results import clean, error_result
-from pocketpaw_ee.cloud.public_mcp.tools import get_site, list_sites, open_in_paw_os
+from pocketpaw_ee.cloud.public_mcp.tools import (
+    create_site,
+    edit_site,
+    get_site,
+    list_sites,
+    open_in_paw_os,
+    publish_site,
+)
 
 logger = logging.getLogger(__name__)
 audit_logger = logging.getLogger("pocketpaw_ee.cloud.public_mcp.audit")
 
 MCP_PATHS = ("/mcp", "/mcp/")
+# Tools that need more than the endpoint's ``sites:read``.
+TOOL_SCOPES = {
+    "create_site": "sites:write",
+    "edit_site": "sites:write",
+    "publish_site": "sites:publish",
+}
 SCOPE_KEY = "public_mcp"
 TOOL_SERVER = "public_mcp"
 
@@ -121,13 +138,13 @@ async def _call(
         return await fn(pctx)
     except Exception:
         logger.warning("public mcp tool %s failed", name, exc_info=True)
-        return error_result("Something went wrong reading your sites. Try again.")
+        return error_result("Something went wrong with your sites. Try again.")
 
 
 @lru_cache(maxsize=1)
 def build_mcp() -> FastMCP:
     mcp = _AuditedMcp(name="Paw Sites")
-    for tool in (list_sites, get_site, open_in_paw_os):
+    for tool in (list_sites, get_site, open_in_paw_os, create_site, edit_site, publish_site):
         tool.register(mcp, _call)
     return mcp
 
@@ -153,6 +170,24 @@ def _rate_ok(token_key: str) -> bool:
         return False
     window.append(now)
     return True
+
+
+def _missing_tool_scope(body: bytes, scopes: frozenset[str]) -> str | None:
+    """The scope a ``tools/call`` in ``body`` needs and the token lacks, if any.
+    A batch is checked message by message; unparseable bodies are left to the SDK."""
+    try:
+        parsed = json.loads(body)
+    except ValueError:
+        return None
+    for msg in parsed if isinstance(parsed, list) else [parsed]:
+        if not isinstance(msg, dict) or msg.get("method") != "tools/call":
+            continue
+        params = msg.get("params")
+        name = params.get("name") if isinstance(params, dict) else None
+        needed = TOOL_SCOPES.get(name) if isinstance(name, str) else None
+        if needed and needed not in scopes:
+            return needed
+    return None
 
 
 def _plain(status: int, message: str, **headers: str) -> JSONResponse:
@@ -205,6 +240,12 @@ def build_app() -> ASGIApp:
         if body is None:
             refuse(413, "body_too_large", result.client_id)
             await _plain(413, "The request body is too large.")(scope, receive, send)
+            return
+
+        needed = _missing_tool_scope(body, result.scopes)
+        if needed:
+            refuse(403, "missing_scope", result.client_id)
+            await forbidden(needed)(scope, receive, send)
             return
 
         replayed = False

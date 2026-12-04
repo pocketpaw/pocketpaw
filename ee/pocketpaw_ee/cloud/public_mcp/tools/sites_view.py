@@ -1,8 +1,8 @@
-# How a site looks to public MCP callers: status in four words, links, and a
-# plain-words build error. Reads go through the sites service's tenant-scoped
-# ``list_for_workspace`` only; nothing here returns site content or keys. Names
-# are cleaned to one capped line, and a link is returned only when it is https
-# (http for a loopback host, for local dev).
+# How a site looks to public MCP callers: status in four words (a draft the agent
+# is still writing reads as building), links, and a plain-words build error. Reads
+# go through the sites service's tenant-scoped ``list_for_workspace`` only; nothing
+# here returns site content or keys. Names are cleaned to one capped line, and a
+# link is returned only when it is https (http for a loopback host, for local dev).
 
 from __future__ import annotations
 
@@ -49,6 +49,8 @@ def site_status(site: Any) -> str:
     provision = getattr(site, "provision_status", "none") or "none"
     if build == "failed" or provision == "failed":
         return "failed"
+    if getattr(site, "generation", None) in ("generating", "waiting") and not site.deployed:
+        return "building"  # the agent is still writing it (``sites.generation``)
     if (build != "none" and build not in TERMINAL_STATUSES) or provision == "provisioning":
         return "building"
     if site.deployed and site.url:
@@ -90,3 +92,7 @@ async def find_site(workspace_id: str, site_id: str) -> Any | None:
         if site.id == site_id:
             return site
     return None
+
+
+def billing_page_url() -> str | None:
+    return safe_url(f"{app_base_url()}/settings/billing")

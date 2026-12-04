@@ -1,0 +1,49 @@
+# publish_site: puts a site live through ``sites.service.publish_pocket`` and
+# returns its live URL. It never passes ``purchase_authorized``, so the publish
+# cannot start a recurring charge. Another workspace's site is "not found".
+
+from mcp.server.fastmcp import Context
+from mcp.types import CallToolResult, ToolAnnotations
+
+from pocketpaw_ee.cloud.public_mcp import agent_run
+from pocketpaw_ee.cloud.public_mcp.results import error_result, tool_result
+from pocketpaw_ee.cloud.public_mcp.tools.sites_view import find_site, safe_url, site_name
+
+TITLE = "Publish site"
+DESCRIPTION = (
+    "Publishes a site in Paw Sites to its public web address, replacing the live "
+    "version if it was published before, and returns the live URL."
+)
+ANNOTATIONS = ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True)
+
+
+async def run(pctx, site_id: str) -> CallToolResult:
+    site = await find_site(pctx.workspace_id, site_id)
+    if site is None:
+        return error_result("Site not found.")
+    from pocketpaw_ee.sites import service as sites_service
+
+    try:
+        doc = await sites_service.publish_pocket(
+            workspace_id=pctx.workspace_id, user_id=pctx.user_id, pocket_id=site.pocket_id
+        )
+    except Exception as exc:
+        message = agent_run.refusal_message(exc)
+        if message is None:
+            raise
+        return error_result(message)
+    url = safe_url(getattr(doc, "url", None))
+    summary = f"{site_name(site)} is live at {url}." if url else f"{site_name(site)} is published."
+    return tool_result(summary, {"site_id": site_id, "live_url": url})
+
+
+def register(mcp, call) -> None:
+    @mcp.tool(
+        name="publish_site",
+        title=TITLE,
+        description=DESCRIPTION,
+        annotations=ANNOTATIONS,
+        structured_output=False,
+    )
+    async def publish_site(site_id: str, ctx: Context) -> CallToolResult:
+        return await call("publish_site", ctx, lambda pctx: run(pctx, site_id))
