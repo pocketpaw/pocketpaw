@@ -18,17 +18,25 @@
 #   GET  /game/worlds/{wid}/snapshot       -> snapshot dict + "engine"
 #   POST /game/worlds/{wid}/reputation     {npc, player} -> {npc, player, line, notoriety}
 #   POST /game/seed_example                {} -> {pocket_id, created}
+#   GET  /game/pockets/{pid}/world         -> {world, report}
+#   POST /game/pockets/{pid}/world         {replace} | {merge} -> {ok, world, problems,
+#                                          warnings, report}; ok:false saves nothing
+#
+# The composed-world pair runs through game/world_service.py (the same functions
+# the agent's MCP tools call). A body over 1 MB is a 413 before the engine is
+# spawned (after FastAPI has parsed it); an engine that isn't installed is a
+# 503 "engine not installed".
 
 """REST surface for running game worlds (start / beat / poll / reputation)."""
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 
 from pocketpaw_ee.cloud._core.context import RequestContext, request_context
 from pocketpaw_ee.cloud._core.deps import require_action_any_workspace, require_plan_feature
-from pocketpaw_ee.cloud._core.errors import BadRequest, CloudError, NotFound
-from pocketpaw_ee.game import runtime
+from pocketpaw_ee.cloud._core.errors import BadRequest, CloudError, NotFound, PayloadTooLarge
+from pocketpaw_ee.game import engine, runtime, world_service
 from pocketpaw_ee.game.dto import (
     BeatRequest,
     EventsResponse,
@@ -37,6 +45,9 @@ from pocketpaw_ee.game.dto import (
     SeedExampleResponse,
     StartWorldRequest,
     StartWorldResponse,
+    WorldChangeRequest,
+    WorldChangeResponse,
+    WorldResponse,
 )
 
 router = APIRouter(
@@ -228,3 +239,51 @@ async def seed_example(
     if not pocket_id:
         raise CloudError(500, "game.seed_failed", "seed create returned no pocket id")
     return SeedExampleResponse(pocket_id=pocket_id, created=True)
+
+
+#: A change body: the 1 MB world cap plus the ``{"merge": ...}`` envelope.
+MAX_WORLD_BODY = world_service.MAX_WORLD_BYTES + 1024
+
+
+async def _world_body_limit(request: Request) -> None:
+    """Refuse a world change over 1 MB before it reaches the engine. FastAPI has
+    already read and parsed the body by the time a dependency runs, so this caps
+    what is sent on, not what is parsed; the proxy's body limit bounds that."""
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > MAX_WORLD_BODY:
+        raise PayloadTooLarge("game.world_too_large", "That world change is too large.")
+    if len(await request.body()) > MAX_WORLD_BODY:
+        raise PayloadTooLarge("game.world_too_large", "That world change is too large.")
+
+
+@router.get("/pockets/{pocket_id}/world", response_model=WorldResponse)
+async def get_world(
+    pocket_id: str,
+    ctx: RequestContext = Depends(request_context),
+    _: object = Depends(require_action_any_workspace("game.read")),
+) -> WorldResponse:
+    """The pocket's composed world and its last check report. Another
+    workspace's pocket is a 404; a non-game pocket is a 400."""
+    return WorldResponse(**await world_service.read_world(ctx.workspace_id, ctx.user_id, pocket_id))
+
+
+@router.post(
+    "/pockets/{pocket_id}/world",
+    response_model=WorldChangeResponse,
+    dependencies=[Depends(_world_body_limit)],
+)
+async def change_world(
+    pocket_id: str,
+    body: WorldChangeRequest,
+    ctx: RequestContext = Depends(request_context),
+    _: object = Depends(require_action_any_workspace("game.write")),
+) -> WorldChangeResponse:
+    """Merge or replace the world through the engine. The engine's check runs
+    first: ``ok:false`` comes back with its problems and nothing is saved."""
+    try:
+        result = await world_service.change_world(
+            ctx.workspace_id, ctx.user_id, pocket_id, merge=body.merge, replace=body.replace
+        )
+    except engine.EngineError as exc:
+        raise world_service.to_cloud_error(exc) from exc
+    return WorldChangeResponse(**result)

@@ -1037,6 +1037,53 @@ read a private pocket, `422` (`pocket.not_a_site`) when the pocket is not a site
 and `402` (`billing.pocket_limit`) when the workspace is at its plan's pocket cap.
 Returns `403` (`plan.feature_denied`) when the workspace's plan does not include Sites.
 
+## Game — composed world
+
+A game pocket (`type: "game"`) can carry a composed world: the JSON world the
+paw-engine CLI checks, merges and plays (flat `things`/`recipes`/`game`, or a
+block world with `items`). It sits beside the souls world in `rippleSpec` and
+never replaces it. Both routes sit under the `game` plan feature (Go and up) and
+the `game.read` / `game.write` member actions, like the rest of `/api/v1/game`.
+The `/game` agent reaches the same functions through the `game_world_read`,
+`game_world_merge`, `game_play` and `game_describe` MCP tools.
+
+### `GET /game/pockets/{pocket_id}/world`
+
+Returns `{world, report}`: the saved world and the engine's last check report
+(`report.bots.idle` / `report.bots.greedy` with `outcome`, `time`, `counters`,
+plus `report.ms`). Both are `null` before the first change. A pocket in another
+workspace is a 404; a pocket that isn't `type: "game"` is a 400.
+
+### `POST /game/pockets/{pocket_id}/world`
+
+Body: exactly one of `{"replace": {...}}` (a whole world) or `{"merge": {...}}`
+(an RFC 7386 merge-patch: objects merge, `null` deletes a key, arrays replace).
+Both or neither is a 422; a body over 1 MB is a 413 before the engine runs.
+The engine runs with a minimal environment (`PATH`, `HOME`, `NODE_OPTIONS`) and
+is killed on timeout or when the request is cancelled.
+
+The engine applies the change and runs its full check (two bots play the world).
+The answer is `{ok, world, problems, warnings, report}`:
+
+- `ok: true` — the world and report are saved, `PocketUpdated` is emitted, and a
+  draft version is recorded under `scope_type: "game_world"` (its own timeline,
+  not the pocket's, so a pocket revert never writes a world into `rippleSpec`).
+  A pocket with no `pattern` is stamped `"composed-world"`; a living-world
+  pocket keeps its pattern.
+- `ok: false` — HTTP 200, `world` is the refused world, `problems` say why
+  (`"too hard: ..."`, `"no part ..."`), and nothing is saved.
+
+Errors: 409 `game.world_conflict` when another change landed between the read
+and the save (a revision counter guards the save; read again and retry); 422
+`game.invalid_world` when the merged world or report has a key starting with `$`
+or containing `.`, or an integer outside int64 (nothing is saved); 503
+`game.engine_busy` ("engine busy") when the engine's 4 slots per process stay
+taken for 5 s; 503 `game.engine_missing` ("engine not
+installed") when `PAW_ENGINE_DIR` doesn't point at a built engine
+(`<dir>/dist/cli.js`, run with `node`, else `bun`); 504 `game.timeout` past 10 s;
+400 `game.bad_input` when the engine refuses the input; 502
+`game.engine_failed` for any other engine failure.
+
 ## Sites — publish gate
 
 ### `POST /sites/publish`: `confirm_placeholders`

@@ -1,16 +1,17 @@
 # ee/pocketpaw_ee/game/dto.py — request/response DTOs for the /api/v1/game
-# REST surface. Mirrors the sites/dto.py posture: distinct <Op>Request and
-# <...>Response classes, never one model for both directions. The beat
-# summary and the world snapshot stay UNMODELED dicts on purpose: their shape
-# is owned by soul-protocol's GameWorld, and a Pydantic mirror here would
-# drift the moment the profile grows a field. Field names are a fixed
-# contract; the /game frontend is built against them.
+# REST surface (running worlds and the composed world). Mirrors the sites/dto.py
+# posture: distinct <Op>Request and <...>Response classes, never one model for
+# both directions. The beat summary, the world snapshot, the composed world and
+# its check report stay UNMODELED dicts on purpose: their shapes are owned by
+# soul-protocol's GameWorld and by paw-engine, and a Pydantic mirror here would
+# drift the moment either grows a field. Field names are a fixed contract; the
+# /game frontend is built against them.
 
 """DTOs for the game-worlds REST surface."""
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class StartWorldRequest(BaseModel):
@@ -68,3 +69,37 @@ class SeedExampleResponse(BaseModel):
 
     pocket_id: str
     created: bool
+
+
+class WorldChangeRequest(BaseModel):
+    """POST /game/pockets/{id}/world — EXACTLY ONE of ``replace`` (a whole
+    world) or ``merge`` (an RFC 7386 merge-patch; null deletes a key). Both or
+    neither is a 422."""
+
+    replace: dict | None = None
+    merge: dict | None = None
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> WorldChangeRequest:
+        if (self.replace is None) == (self.merge is None):
+            raise ValueError("Body must carry exactly one of 'replace' or 'merge'.")
+        return self
+
+
+class WorldResponse(BaseModel):
+    """GET /game/pockets/{id}/world — the saved world and its last check
+    report (both null before the first change)."""
+
+    world: dict | None
+    report: dict | None
+
+
+class WorldChangeResponse(BaseModel):
+    """The engine's answer to a change. ``ok`` false → nothing was saved and
+    ``world`` is the refused world; ``problems`` say why."""
+
+    ok: bool
+    world: dict | None
+    problems: list[str]
+    warnings: list[str]
+    report: dict
