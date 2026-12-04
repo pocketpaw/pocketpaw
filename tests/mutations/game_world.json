@@ -29,10 +29,11 @@
   {
     "label": "a change that raced another write overwrites it",
     "file": "ee/pocketpaw_ee/cloud/pockets/service.py",
-    "find": "    if getattr(doc, \"gameWorld\", None) != base:\n",
-    "replace": "    if False:\n",
+    "find": "        {\"_id\": doc.id, \"gameWorldRev\": rev_filter},\n",
+    "replace": "        {\"_id\": doc.id},\n",
     "tests": [
-      "tests/ee/game/test_world_endpoint.py::test_concurrent_write_is_409_and_keeps_the_other_world"
+      "tests/ee/game/test_world_endpoint.py::test_concurrent_write_is_409_and_keeps_the_other_world",
+      "tests/ee/game/test_world_endpoint.py::test_write_racing_after_the_read_is_409"
     ]
   },
   {
@@ -42,6 +43,33 @@
     "replace": "    if False:\n",
     "tests": [
       "tests/ee/agent/test_game_mcp_server/test_world_tools.py::test_oversized_merge_is_refused_before_the_engine"
+    ]
+  },
+  {
+    "label": "a world with a $ / dotted key or an int past int64 is saved",
+    "file": "ee/pocketpaw_ee/cloud/pockets/service.py",
+    "find": "    if problem:\n        raise ValidationError(\"game.invalid_world\"",
+    "replace": "    if False:\n        raise ValidationError(\"game.invalid_world\"",
+    "tests": [
+      "tests/ee/game/test_world_endpoint.py::test_world_mongo_cannot_store_is_422_and_nothing_saved"
+    ]
+  },
+  {
+    "label": "the agent view carries the 1 MB composed world",
+    "file": "ee/pocketpaw_ee/cloud/pockets/service.py",
+    "find": "    \"gameWorld\",\n    \"gameWorldReport\",\n    \"gameWorldRev\",\n)",
+    "replace": ")",
+    "tests": [
+      "tests/ee/game/test_world_endpoint.py::test_agent_view_omits_the_world"
+    ]
+  },
+  {
+    "label": "a cancelled engine call leaves the child running",
+    "file": "ee/pocketpaw_ee/game/engine.py",
+    "find": "    except BaseException:\n        # Cancelled (client went away, shutdown): never leave the child running.\n        _kill(proc)\n        raise\n",
+    "replace": "",
+    "tests": [
+      "tests/ee/game/test_world_endpoint.py::test_bridge_kills_the_child_on_cancellation"
     ]
   }
 ]

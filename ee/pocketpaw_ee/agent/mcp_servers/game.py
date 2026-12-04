@@ -297,6 +297,9 @@ async def _call_world(fn: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
         return _error_response(f"{err.code}: {err.message}")
     except CloudError as exc:
         return _error_response(f"{exc.code}: {exc.message}")
+    except Exception:  # noqa: BLE001 — the agent gets a reason, never a raw exception
+        logger.warning("game world tool failed", exc_info=True)
+        return _error_response("the game world call failed; try again")
 
 
 def _pocket_id(args: dict) -> str | None:

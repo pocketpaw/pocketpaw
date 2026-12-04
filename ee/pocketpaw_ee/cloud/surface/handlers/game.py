@@ -8,9 +8,9 @@
 # Mirrors the layout of handlers/studio.py: an async ``build_preamble``
 # returning an XML-ish ``<surface>`` + ``<orientation>`` + ``<procedure>``
 # block. The procedure PREFERS the bundled ``game`` skill (invoked by intent —
-# no slash command), and points the fallback at the in-process game MCP tool
-# (``create_game_world``). Tool errors are relayed plainly so the agent never
-# fakes a created world.
+# no slash command), points the fallback at the in-process game MCP tool
+# (``create_game_world``), and names the composed-world read/merge loop. Tool
+# errors are relayed plainly so the agent never fakes a created world.
 #
 # The /game SurfaceProfile sets ``ripple_mode="off"`` (see surface_registry.py)
 # so the agent does not inherit the ~20k-char "default to ui-spec" ripple LAW
@@ -50,6 +50,11 @@ async def build_preamble(workspace_id: str, user_id: str, meta: SurfaceMeta) -> 
         "the tool fills them from the vibe preset). The tool composes and "
         "persists the world deterministically; you do NOT hand-build widgets "
         "and you do NOT use the pocket specialist.\n"
+        "To change an existing game's composed (playable) world, follow the "
+        "game skill's composed-world loop: read it with "
+        "`mcp__pocketpaw_game__game_world_read`, change it with small "
+        "`mcp__pocketpaw_game__game_world_merge` calls, and fix until the "
+        "engine's check says ok (a refused change is NOT saved).\n"
         "If the tool returns ok=false, relay its error message PLAINLY (e.g. "
         "an invalid world_spec, or a plan that doesn't include /game) — NEVER "
         "claim a phantom world was created. After it succeeds, briefly "

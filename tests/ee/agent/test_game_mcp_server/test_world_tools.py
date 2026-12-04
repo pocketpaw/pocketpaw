@@ -201,3 +201,17 @@ async def test_oversized_merge_is_refused_before_the_engine(
     assert out["is_error"]
     assert "world_too_large" in out["content"][0]["text"]
     assert fake_engine == []
+
+
+@pytest.mark.asyncio
+async def test_unexpected_error_is_a_tool_error(beanie_test_db, monkeypatch) -> None:
+    from pocketpaw_ee.agent.mcp_servers import game as game_mcp
+    from pocketpaw_ee.game import world_service
+
+    async def _boom():
+        raise RuntimeError("secret internals")
+
+    monkeypatch.setattr(world_service, "describe", _boom)
+    out = await game_mcp._game_describe_handler({})
+    assert out["is_error"]
+    assert "secret internals" not in out["content"][0]["text"]

@@ -3629,12 +3629,39 @@ async def _fetch_game_pocket(workspace_id: str, pocket_id: str) -> _PocketDoc:
     return doc
 
 
+_INT64_MIN, _INT64_MAX = -(2**63), 2**63 - 1
+
+
+def _game_json_problem(value: Any, where: str) -> str | None:
+    """The first thing in ``value`` Mongo can't store safely, or ``None``.
+
+    A key starting with ``$`` or holding ``.`` would read as an operator / path,
+    and an int outside int64 does not encode as BSON. Iterative, so a deeply
+    nested world can't exhaust the recursion limit."""
+    stack: list[tuple[Any, str]] = [(value, where)]
+    while stack:
+        node, path = stack.pop()
+        if isinstance(node, dict):
+            for key, child in node.items():
+                if not isinstance(key, str) or key.startswith("$") or "." in key:
+                    return f"{path}: key {str(key)[:40]!r} may not start with '$' or contain '.'"
+                stack.append((child, f"{path}.{key}"))
+        elif isinstance(node, list):
+            stack.extend((child, f"{path}[{n}]") for n, child in enumerate(node))
+        elif isinstance(node, int) and not isinstance(node, bool):
+            if not _INT64_MIN <= node <= _INT64_MAX:
+                return f"{path}: integer out of range"
+    return None
+
+
 async def get_game_world(
     workspace_id: str, user_id: str, pocket_id: str, *, for_edit: bool = False
 ) -> dict:
-    """``{world, report}`` of a game pocket's composed world (both ``None`` when it
-    has none yet). Read access as for any pocket read; ``for_edit`` checks edit
-    access instead, so a change is refused before the engine is spawned."""
+    """``{world, report, rev}`` of a game pocket's composed world (world and
+    report ``None`` when it has none yet). ``rev`` is the guard a later
+    ``set_game_world`` passes back. Read access as for any pocket read;
+    ``for_edit`` checks edit access instead, so a change is refused before the
+    engine is spawned."""
     doc = await _fetch_game_pocket(workspace_id, pocket_id)
     if for_edit:
         _check_domain_edit_access(_pocket_to_domain(doc), user_id)
@@ -3643,6 +3670,7 @@ async def get_game_world(
     return {
         "world": getattr(doc, "gameWorld", None),
         "report": getattr(doc, "gameWorldReport", None),
+        "rev": getattr(doc, "gameWorldRev", 0) or 0,
     }
 
 
@@ -3651,32 +3679,49 @@ async def set_game_world(
     user_id: str,
     pocket_id: str,
     *,
-    base: dict[str, Any] | None,
+    base_rev: int,
     world: dict[str, Any],
     report: dict[str, Any] | None,
 ) -> None:
     """Save a composed world the engine has already checked ok.
 
-    Compare-and-set on ``base`` (the world the caller read before running the
-    engine): when another write landed meanwhile nothing is saved and a 409 tells
-    the caller to read again. Emits ``PocketUpdated`` and records a draft version
-    under its own ``scope_type="game_world"`` timeline, never the pocket's, whose
-    revert writes ``rippleSpec`` / ``source`` back."""
+    A world or report Mongo can't store safely (``$`` / ``.`` keys, ints past
+    int64) is a 422 and nothing is saved. Compare-and-set on ``gameWorldRev``
+    (``base_rev`` is what the caller read before running the engine): when
+    another write landed meanwhile nothing is saved and a 409 tells the caller to
+    read again. Emits ``PocketUpdated`` and records a draft version under its own
+    ``scope_type="game_world"`` timeline, never the pocket's, whose revert writes
+    ``rippleSpec`` / ``source`` back."""
+    from datetime import UTC, datetime
+
+    problem = _game_json_problem(world, "world") or _game_json_problem(report, "report")
+    if problem:
+        raise ValidationError("game.invalid_world", f"The world can't be saved: {problem}.")
     doc = await _fetch_game_pocket(workspace_id, pocket_id)
     _check_domain_edit_access(_pocket_to_domain(doc), user_id)
-    if getattr(doc, "gameWorld", None) != base:
-        raise ConflictError(
-            "game.world_conflict", "The world changed since it was read. Read it again and retry."
-        )
-    changes: dict[str, Any] = {"gameWorld": world, "gameWorldReport": report}
+    conflict = ConflictError(
+        "game.world_conflict", "The world changed since it was read. Read it again and retry."
+    )
+    now = datetime.now(UTC)
+    changes: dict[str, Any] = {
+        "gameWorld": world,
+        "gameWorldReport": report,
+        "gameWorldRev": base_rev + 1,
+    }
     if not doc.pattern:
         changes["pattern"] = COMPOSED_WORLD_PATTERN
-    try:
-        await _commit_fields(doc, changes, guard_field="gameWorld")
-    except _SourceRaced as exc:
-        raise ConflictError(
-            "game.world_conflict", "The world changed since it was read. Read it again and retry."
-        ) from exc
+    # A doc that predates the field has no gameWorldRev at all: rev 0 matches it.
+    rev_filter: Any = base_rev if base_rev else {"$in": [0, None]}
+    result = await _PocketDoc.get_pymongo_collection().update_one(
+        {"_id": doc.id, "gameWorldRev": rev_filter},
+        {"$set": {**changes, "updatedAt": now}},
+    )
+    if result.matched_count == 0:
+        raise conflict
+    for name, value in changes.items():
+        setattr(doc, name, value)
+    doc.updatedAt = now
+    doc._save_state()
     await emit(PocketUpdated(data=await _pocket_event_payload(doc)))
     try:
         from pocketpaw_ee.versions import service as versions_service
@@ -4312,6 +4357,10 @@ _AGENT_INVISIBLE_FIELDS = (
     "shared_with",
     "team",
     "agents",
+    # The composed game world can be 1 MB; the game tools read it on purpose.
+    "gameWorld",
+    "gameWorldReport",
+    "gameWorldRev",
 )
 
 

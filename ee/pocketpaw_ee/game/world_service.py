@@ -7,8 +7,10 @@
 #   * a change runs the engine's ``merge`` (merge-patch or replace, then the full
 #     check) BEFORE anything is saved; ``ok:false`` returns the problems and saves
 #     NOTHING, so a stored world always passed its check;
-#   * the save is a compare-and-set on the world that was read, so two agents
-#     merging at once cannot silently drop one change (409, read again);
+#   * the save is a compare-and-set on the world's revision counter, so two
+#     agents merging at once cannot silently drop one change (409, read again);
+#   * a world Mongo can't store safely ($ / . keys, ints past int64) is a 422
+#     from pockets.service.set_game_world, and nothing is saved;
 #   * the request is size-capped here, not only at the HTTP edge, so the MCP path
 #     is capped too;
 #   * persistence goes through ``pockets.service`` (the only Pocket writer); this
@@ -37,13 +39,15 @@ MAX_WORLD_BYTES = 1024 * 1024
 MAX_PLAY_SECONDS = 600
 PLAY_BOTS = ("idle", "greedy")
 
-_ENGINE_STATUS = {"engine_missing": 503, "timeout": 504, "bad_input": 400}
+_ENGINE_STATUS = {"engine_missing": 503, "engine_busy": 503, "timeout": 504, "bad_input": 400}
 
 
 def to_cloud_error(exc: engine.EngineError) -> CloudError:
     """The HTTP envelope for an engine failure."""
     status = _ENGINE_STATUS.get(exc.code, 502)
-    message = "engine not installed" if exc.code == "engine_missing" else exc.message
+    message = {"engine_missing": "engine not installed", "engine_busy": "engine busy"}.get(
+        exc.code, exc.message
+    )
     return CloudError(status, f"game.{exc.code}", message)
 
 
@@ -52,7 +56,8 @@ def _size(value: Any) -> int:
 
 
 async def read_world(workspace_id: str, user_id: str, pocket_id: str) -> dict:
-    """``{world, report}`` of the pocket (both ``None`` before the first change)."""
+    """``{world, report, rev}`` of the pocket (world and report ``None`` before the
+    first change; ``rev`` counts saved changes)."""
     from pocketpaw_ee.cloud.pockets import service as pockets_service
 
     return await pockets_service.get_game_world(workspace_id, user_id, pocket_id)
@@ -84,8 +89,7 @@ async def change_world(
     from pocketpaw_ee.cloud.pockets import service as pockets_service
 
     current = await pockets_service.get_game_world(workspace_id, user_id, pocket_id, for_edit=True)
-    base = current["world"]
-    payload: dict[str, Any] = {"world": base or {}}
+    payload: dict[str, Any] = {"world": current["world"] or {}}
     payload["replace" if replace is not None else "merge"] = change
     result = await engine.run("merge", payload)
 
@@ -104,7 +108,12 @@ async def change_world(
     }
     if ok:
         await pockets_service.set_game_world(
-            workspace_id, user_id, pocket_id, base=base, world=world, report=out["report"]
+            workspace_id,
+            user_id,
+            pocket_id,
+            base_rev=current["rev"],
+            world=world,
+            report=out["report"],
         )
     return out
 

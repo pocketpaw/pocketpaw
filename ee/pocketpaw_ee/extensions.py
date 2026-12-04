@@ -1033,11 +1033,13 @@ class CloudMediaMcpProvider:
 
 class CloudGameMcpProvider:
     """`pocketpaw.mcp_servers` — the GAME world-composition in-process server
-    (``pocketpaw_game``). Hosts ``create_game_world`` only.
+    (``pocketpaw_game``). Hosts ``create_game_world`` and the composed-world
+    tools (``game_world_read``, ``game_world_merge``, ``game_play``,
+    ``game_describe``).
 
     Ambient (NOT in ``OPT_IN_MCP_SERVERS``), like media: the cloud chat agent
     only sees in-process MCP servers, so the bundled ``game`` skill needs it
-    here. The /game surface profile allow-lists the tool id.
+    here. The /game surface profile allow-lists the tool ids.
     """
 
     def build_server(self) -> tuple[str, Any] | None:

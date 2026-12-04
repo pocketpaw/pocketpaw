@@ -190,6 +190,9 @@ class Pocket(TimestampedDocument):
     # ``None`` on every other pocket. Additive, no migration.
     gameWorld: dict[str, Any] | None = None
     gameWorldReport: dict[str, Any] | None = None
+    # Bumped on every saved world change: the compare-and-set guard (the world
+    # itself is AI-authored JSON and must never be a Mongo filter value).
+    gameWorldRev: int = 0
     # Default "workspace": new pockets are visible to every workspace member.
     # Owner can tighten to "private" (owner-only + explicit shared_with) via
     # the visibility toggle in the pocket UI.

@@ -1059,6 +1059,8 @@ workspace is a 404; a pocket that isn't `type: "game"` is a 400.
 Body: exactly one of `{"replace": {...}}` (a whole world) or `{"merge": {...}}`
 (an RFC 7386 merge-patch: objects merge, `null` deletes a key, arrays replace).
 Both or neither is a 422; a body over 1 MB is a 413 before the engine runs.
+The engine runs with a minimal environment (`PATH`, `HOME`, `NODE_OPTIONS`) and
+is killed on timeout or when the request is cancelled.
 
 The engine applies the change and runs its full check (two bots play the world).
 The answer is `{ok, world, problems, warnings, report}`:
@@ -1072,7 +1074,11 @@ The answer is `{ok, world, problems, warnings, report}`:
   (`"too hard: ..."`, `"no part ..."`), and nothing is saved.
 
 Errors: 409 `game.world_conflict` when another change landed between the read
-and the save (read again and retry); 503 `game.engine_missing` ("engine not
+and the save (a revision counter guards the save; read again and retry); 422
+`game.invalid_world` when the merged world or report has a key starting with `$`
+or containing `.`, or an integer outside int64 (nothing is saved); 503
+`game.engine_busy` ("engine busy") when the engine's 4 slots per process stay
+taken for 5 s; 503 `game.engine_missing` ("engine not
 installed") when `PAW_ENGINE_DIR` doesn't point at a built engine
 (`<dir>/dist/cli.js`, run with `node`, else `bun`); 504 `game.timeout` past 10 s;
 400 `game.bad_input` when the engine refuses the input; 502

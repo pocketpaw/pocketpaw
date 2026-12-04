@@ -24,7 +24,8 @@
 #
 # The composed-world pair runs through game/world_service.py (the same functions
 # the agent's MCP tools call). A body over 1 MB is a 413 before the engine is
-# spawned; an engine that isn't installed is a 503 "engine not installed".
+# spawned (after FastAPI has parsed it); an engine that isn't installed is a
+# 503 "engine not installed".
 
 """REST surface for running game worlds (start / beat / poll / reputation)."""
 
@@ -245,7 +246,9 @@ MAX_WORLD_BODY = world_service.MAX_WORLD_BYTES + 1024
 
 
 async def _world_body_limit(request: Request) -> None:
-    """Refuse a world change over 1 MB before it is parsed or sent to the engine."""
+    """Refuse a world change over 1 MB before it reaches the engine. FastAPI has
+    already read and parsed the body by the time a dependency runs, so this caps
+    what is sent on, not what is parsed; the proxy's body limit bounds that."""
     declared = request.headers.get("content-length", "")
     if declared.isdigit() and int(declared) > MAX_WORLD_BODY:
         raise PayloadTooLarge("game.world_too_large", "That world change is too large.")
