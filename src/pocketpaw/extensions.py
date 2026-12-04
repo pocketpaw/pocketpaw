@@ -96,6 +96,22 @@ class AuthProvider(Protocol):
         """
         ...
 
+    # Optional, looked up with getattr by the OAuth consent (``api/v1/oauth2.py``);
+    # a provider without them leaves the consent on the session's workspace.
+    async def member_workspaces(self, user_id: str) -> list[tuple[str, str]]:
+        """``(id, name)`` of the workspaces an active user belongs to."""
+        ...
+
+    async def ensure_personal_workspace(self, user_id: str) -> str:
+        """A workspace the user owns, created (license and plan checks included)
+        when there is none. Idempotent."""
+        ...
+
+    def sign_in_url(self, return_to: str) -> str:
+        """Where a signed-out browser signs in, coming back to ``return_to`` (a
+        relative path)."""
+        ...
+
 
 @runtime_checkable
 class StoreProvider(Protocol):

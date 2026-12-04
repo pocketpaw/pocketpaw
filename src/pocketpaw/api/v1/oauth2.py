@@ -16,8 +16,21 @@
 # Consent needs a signed-in principal: the owner (``full_access``) or a cloud
 # user from the EE auth bridge. Non-full-access users may only grant ``sites:*``
 # scopes bound to ``<issuer>/mcp``. The page carries a single-use HMAC CSRF token
-# over the principal and every field. An unknown client or redirect_uri renders
-# an error page, never a redirect. Every reflected value is HTML-escaped.
+# over the principal and every field.
+#
+# MCP requests (``resource == <issuer>/mcp``) get three extras through optional
+# ``pocketpaw.auth`` provider hooks (``_auth_hook``; core never imports EE):
+#   * signed out: a redirect to ``sign_in_url`` with the authorize URL as a
+#     relative return-to (``safe_return_to``), instead of the 401 page;
+#   * a workspace picker over ``member_workspaces``. The offered set is in the CSRF
+#     fields, the chosen one must be in it and is re-checked for membership on
+#     POST, then bound into the code (``workspace_id``). A user with none is
+#     offered "new", which on Allow calls ``ensure_personal_workspace``;
+#   * plain-words scope lines (``SCOPE_WORDS``).
+# Without the hooks (OSS) or when the lookup fails, the consent keeps the
+# session's workspace as before. Desktop and other non-MCP flows are unchanged.
+# An unknown client or redirect_uri renders an error page, never a redirect.
+# Every reflected value is HTML-escaped.
 #
 # /oauth/token and /oauth/revoke take JSON (desktop) or form-encoded RFC 6749
 # requests; form or ``resource``-carrying requests get RFC errors. Grant failures
@@ -103,10 +116,71 @@ h2 {{ margin-bottom: 8px; }}
 <input type="hidden" name="scope" value="{scope}">
 <input type="hidden" name="code_challenge" value="{code_challenge}">
 <input type="hidden" name="code_challenge_method" value="{code_challenge_method}">
-<input type="hidden" name="state" value="{state}">{resource_input}
+<input type="hidden" name="state" value="{state}">{resource_input}{picker}
 <button type="submit" name="action" value="allow" class="btn allow">Allow</button>
 <button type="submit" name="action" value="deny" class="btn deny">Deny</button>
 </form></body></html>"""
+
+
+SCOPE_WORDS = {
+    "sites:read": "See your sites",
+    "sites:write": "Build and edit your sites",
+    "sites:publish": "Publish sites to the web",
+}
+_AUTHORIZE_PATH = "/api/v1/oauth/authorize"
+
+
+def _auth_hook(name: str):
+    """An optional method of the registered ``pocketpaw.auth`` provider, or None."""
+    from pocketpaw import _registry
+
+    return getattr(_registry.first("pocketpaw.auth"), name, None)
+
+
+def safe_return_to(value: str) -> str | None:
+    """``value`` when it is a relative URL of this authorize page, else None."""
+    if (
+        isinstance(value, str)
+        and value.startswith(_AUTHORIZE_PATH + "?")
+        and "\\" not in value
+        and not any(c in value for c in "\r\n")
+    ):
+        return value
+    return None
+
+
+async def _offered_workspaces(user_id: str) -> list[tuple[str, str]] | None:
+    """The user's workspaces via the provider hook; None when there is no hook or
+    it failed (the consent then keeps the session's workspace)."""
+    hook = _auth_hook("member_workspaces")
+    if hook is None:
+        return None
+    try:
+        return [(str(i), str(n)) for i, n in await hook(user_id)]
+    except Exception:
+        logger.warning("oauth consent: workspace lookup failed", exc_info=True)
+        return None
+
+
+def _picker(offered: list[tuple[str, str]], offered_key: str) -> str:
+    esc = html.escape
+    hidden = f'\n<input type="hidden" name="workspaces_offered" value="{esc(offered_key)}">'
+    if not offered:
+        return (
+            hidden + '\n<input type="hidden" name="workspace_id" value="new">'
+            "\n<p>A personal workspace will be created for your sites.</p>"
+        )
+    if len(offered) == 1:
+        wid, name = offered[0]
+        return (
+            hidden + f'\n<input type="hidden" name="workspace_id" value="{esc(wid)}">'
+            f"\n<p>Workspace: <strong>{esc(name)}</strong></p>"
+        )
+    options = "".join(f'<option value="{esc(wid)}">{esc(name)}</option>' for wid, name in offered)
+    return (
+        hidden + '\n<p><label>Workspace: <select name="workspace_id">'
+        f"{options}</select></label></p>"
+    )
 
 
 _NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
@@ -218,6 +292,13 @@ _SIGNED_OUT = (
     "Sign in first",
     "Sign in to PocketPaw in this browser, then start the connection again from your app.",
 )
+_EXPIRED = (403, "Request expired", "Reload the authorization page and try again.")
+_NOT_A_MEMBER = (403, "Not allowed", "You are not a member of that workspace.")
+_NO_WORKSPACE = (
+    403,
+    "Could not set up your workspace",
+    "Your account could not get a workspace right now. Try again later.",
+)
 _BAD_CLIENT = (400, "Invalid authorization request", "Unknown app or redirect address.")
 _NOT_ALLOWED_CLIENT = (
     403,
@@ -251,9 +332,17 @@ async def authorize(
 
     from pocketpaw.api.oauth2.server import get_oauth_server
 
+    mcp = resource == f"{_issuer(request)}/mcp"
     who = _principal(request)
     if who is None:
-        return _page(*_SIGNED_OUT)
+        sign_in = _auth_hook("sign_in_url") if mcp else None
+        return_to = safe_return_to(f"{request.url.path}?{request.url.query}")
+        if sign_in is None or return_to is None:
+            return _page(*_SIGNED_OUT)
+        client = await resolve_client(client_id, get_oauth_server().storage)
+        if client is None or not client.matches_redirect_uri(redirect_uri):
+            raise HTTPException(status_code=400, detail="Invalid authorization request")
+        return RedirectResponse(sign_in(return_to), status_code=302, headers=_NO_STORE)
 
     client = await resolve_client(client_id, get_oauth_server().storage)
     if client is None or not client.matches_redirect_uri(redirect_uri):
@@ -264,21 +353,28 @@ async def authorize(
         return _page(*_NOT_ALLOWED_CLIENT)
     if not _grant_allowed(request, who, scope, resource):
         return _page(*_NOT_ALLOWED)
-    csrf = _make_csrf(
-        who.key,
-        [
-            client_id,
-            redirect_uri,
-            scope,
-            code_challenge,
-            code_challenge_method,
-            state,
-            resource or "",
-        ],
-    )
+    fields = [
+        client_id,
+        redirect_uri,
+        scope,
+        code_challenge,
+        code_challenge_method,
+        state,
+        resource or "",
+    ]
+    picker = ""
+    offered = await _offered_workspaces(who.user_id) if mcp and who.user_id else None
+    if offered is not None:
+        offered_key = " ".join(sorted(w for w, _ in offered)) or "new"
+        fields.append(offered_key)
+        picker = _picker(offered, offered_key)
+    csrf = _make_csrf(who.key, fields)
 
     esc = html.escape
-    scope_badges = " ".join(f'<span class="scope">{esc(s)}</span>' for s in scope.split())
+    scope_badges = " ".join(
+        f'<span class="scope">{esc(SCOPE_WORDS.get(s, s) if mcp else s)}</span>'
+        for s in scope.split()
+    )
 
     page = _CONSENT_HTML.format(
         client_name=esc(client.client_name),
@@ -296,6 +392,7 @@ async def authorize(
             if resource is None
             else f'\n<input type="hidden" name="resource" value="{esc(resource)}">'
         ),
+        picker=picker,
     )
     return HTMLResponse(page, headers=_NO_STORE)
 
@@ -344,8 +441,11 @@ async def authorize_consent(request: Request):
         state,
         resource or "",
     ]
+    raw_offered = form.get("workspaces_offered")
+    if raw_offered is not None:
+        fields.append(str(raw_offered))
     if not _check_csrf(str(form.get("csrf_token", "")), who.key, fields):
-        return _page(403, "Request expired", "Reload the authorization page and try again.")
+        return _page(*_EXPIRED)
 
     if action != "allow":
         params = {"error": "access_denied"}
@@ -353,6 +453,28 @@ async def authorize_consent(request: Request):
             params["state"] = state
         params["iss"] = iss
         return RedirectResponse(f"{redirect_uri}?{urlencode(params)}", status_code=302)
+
+    workspace_id = who.workspace_id
+    if raw_offered is not None:
+        chosen = str(form.get("workspace_id", ""))
+        if not chosen or chosen not in str(raw_offered).split():
+            return _page(*_EXPIRED)
+        if not who.user_id or resource != f"{iss}/mcp":
+            return _page(*_NOT_ALLOWED)
+        if chosen == "new":
+            ensure = _auth_hook("ensure_personal_workspace")
+            try:
+                workspace_id = await ensure(who.user_id) if ensure else None
+            except Exception:
+                logger.warning("oauth consent: personal workspace setup failed", exc_info=True)
+                workspace_id = None
+            if not workspace_id:
+                return _page(*_NO_WORKSPACE)
+        else:
+            current = await _offered_workspaces(who.user_id)
+            if current is None or chosen not in {w for w, _ in current}:
+                return _page(*_NOT_A_MEMBER)
+            workspace_id = chosen
 
     code, error = server.authorize(
         client_id=client_id,
@@ -362,7 +484,7 @@ async def authorize_consent(request: Request):
         code_challenge_method=code_challenge_method,
         resource=resource,
         user_id=who.user_id,
-        workspace_id=who.workspace_id,
+        workspace_id=workspace_id,
         client=client,
     )
 

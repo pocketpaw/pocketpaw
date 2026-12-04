@@ -1261,9 +1261,13 @@ class TestHardening:
 
 
 @pytest.fixture
-def cloud_user_client(test_app, server, issuer_env):
-    """A signed-in, active, NOT superuser cloud user, state stamped as ee_auth_bridge does."""
+def cloud_user_client(test_app, server, issuer_env, monkeypatch):
+    """A signed-in, active, NOT superuser cloud user, state stamped as ee_auth_bridge does.
+    Provider hooks are off (the OSS shape) unless a test installs them."""
+    from pocketpaw.api.v1 import oauth2 as oauth2_mod
     from pocketpaw.security.rate_limiter import api_limiter, auth_limiter
+
+    monkeypatch.setattr(oauth2_mod, "_auth_hook", lambda name: None)
 
     auth_limiter._buckets.clear()
     api_limiter._buckets.clear()
@@ -1450,3 +1454,156 @@ class TestIssuerBlankEnv:
             .json()
         )
         assert body["issuer"] == "http://localhost:8888"
+
+
+# ============ MCP consent: sign-in redirect and the workspace picker ============
+
+
+class TestMcpConsentWorkspace:
+    @pytest.fixture
+    def hooks(self, monkeypatch):
+        from pocketpaw.api.v1 import oauth2 as mod
+
+        state = {"workspaces": [("ws-a", "Acme"), ("ws-b", "Bakery")], "ensured": []}
+
+        async def member_workspaces(user_id):
+            return list(state["workspaces"])
+
+        async def ensure_personal_workspace(user_id):
+            state["ensured"].append(user_id)
+            return "ws-new"
+
+        impl = {
+            "member_workspaces": member_workspaces,
+            "ensure_personal_workspace": ensure_personal_workspace,
+            "sign_in_url": lambda rt: "https://api.example.test/signin?next=" + rt,
+        }
+        monkeypatch.setattr(mod, "_auth_hook", lambda name: impl.get(name))
+        return state
+
+    def _form(self, challenge="c" * 43):
+        return {
+            "client_id": "test-mcp",
+            "redirect_uri": "https://client.example/cb",
+            "scope": "sites:read sites:write",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "state": "",
+            "resource": MCP_RESOURCE,
+        }
+
+    def _page_fields(self, client, form):
+        import re
+
+        page = client.get("/api/v1/oauth/authorize", params=form)
+        assert page.status_code == 200, page.text
+        csrf = re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
+        offered = re.search(r'name="workspaces_offered" value="([^"]*)"', page.text).group(1)
+        return page.text, {**form, "csrf_token": csrf, "workspaces_offered": offered}
+
+    def _post(self, client, data):
+        return client.post(
+            "/api/v1/oauth/authorize/consent",
+            data={**data, "action": "allow"},
+            follow_redirects=False,
+        )
+
+    def test_page_offers_member_workspaces_in_plain_words(
+        self, cloud_user_client, mcp_client, hooks
+    ):
+        text, _ = self._page_fields(cloud_user_client, self._form())
+        assert '<select name="workspace_id">' in text
+        assert "Acme" in text and "Bakery" in text
+        assert "See your sites" in text and "Build and edit your sites" in text
+
+    def test_consent_binds_the_chosen_workspace(self, cloud_user_client, server, mcp_client, hooks):
+        verifier, challenge = _make_pkce_pair()
+        _, data = self._page_fields(cloud_user_client, self._form(challenge))
+        resp = self._post(cloud_user_client, {**data, "workspace_id": "ws-b"})
+        assert resp.status_code == 302
+        code = parse_qs(urlparse(resp.headers["location"]).query)["code"][0]
+        body, err = server.exchange(code, "test-mcp", verifier)
+        assert err is None
+        assert server.verify_access_token(body["access_token"]).workspace_id == "ws-b"
+
+    def test_a_workspace_not_offered_is_refused(self, cloud_user_client, mcp_client, hooks):
+        _, data = self._page_fields(cloud_user_client, self._form())
+        resp = self._post(cloud_user_client, {**data, "workspace_id": "ws-evil"})
+        assert resp.status_code == 403 and "location" not in resp.headers
+
+    def test_tampering_the_offered_set_breaks_csrf(self, cloud_user_client, mcp_client, hooks):
+        _, data = self._page_fields(cloud_user_client, self._form())
+        data = {**data, "workspaces_offered": "ws-a ws-b ws-evil", "workspace_id": "ws-evil"}
+        resp = self._post(cloud_user_client, data)
+        assert resp.status_code == 403 and "Request expired" in resp.text
+
+    def test_membership_is_rechecked_on_post(self, cloud_user_client, mcp_client, hooks):
+        _, data = self._page_fields(cloud_user_client, self._form())
+        hooks["workspaces"] = [("ws-a", "Acme")]  # removed from ws-b meanwhile
+        resp = self._post(cloud_user_client, {**data, "workspace_id": "ws-b"})
+        assert resp.status_code == 403 and "not a member" in resp.text
+
+    def test_no_workspace_creates_a_personal_one_on_allow_only(
+        self, cloud_user_client, server, mcp_client, hooks
+    ):
+        hooks["workspaces"] = []
+        verifier, challenge = _make_pkce_pair()
+        text, data = self._page_fields(cloud_user_client, self._form(challenge))
+        assert "personal workspace" in text and hooks["ensured"] == []
+        resp = self._post(cloud_user_client, {**data, "workspace_id": "new"})
+        assert resp.status_code == 302 and hooks["ensured"] == ["user-42"]
+        code = parse_qs(urlparse(resp.headers["location"]).query)["code"][0]
+        body, _ = server.exchange(code, "test-mcp", verifier)
+        assert server.verify_access_token(body["access_token"]).workspace_id == "ws-new"
+
+    def test_signed_out_mcp_authorize_redirects_to_sign_in(
+        self, test_app, server, issuer_env, mcp_client, hooks
+    ):
+        from urllib.parse import unquote
+
+        from pocketpaw.security.rate_limiter import auth_limiter
+
+        auth_limiter._buckets.clear()
+        app = FastAPI()
+        app.include_router(router, prefix="/api/v1")
+        resp = TestClient(app).get(
+            "/api/v1/oauth/authorize", params=self._form(), follow_redirects=False
+        )
+        assert resp.status_code == 302
+        location = resp.headers["location"]
+        assert location.startswith("https://api.example.test/signin?next=/api/v1/oauth/authorize?")
+        assert "client_id=test-mcp" in unquote(location)
+
+    def test_signed_out_desktop_authorize_keeps_the_401_page(self, test_app, server, hooks):
+        from pocketpaw.security.rate_limiter import auth_limiter
+
+        auth_limiter._buckets.clear()
+        app = FastAPI()
+        app.include_router(router, prefix="/api/v1")
+        resp = TestClient(app).get(
+            "/api/v1/oauth/authorize",
+            params={
+                "client_id": "pocketpaw-desktop",
+                "redirect_uri": "tauri://oauth-callback",
+                "code_challenge": "c" * 43,
+            },
+            follow_redirects=False,
+        )
+        assert resp.status_code == 401
+
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            "https://evil.example/api/v1/oauth/authorize?x=1",
+            "//evil.example/api/v1/oauth/authorize?x=1",
+            "/api/v1/oauth/authorize",
+            "/api/v1/other?x=1",
+            "/api/v1/oauth/authorize?x=1\\@evil",
+            "/api/v1/oauth/authorize?x=1\r\nSet-Cookie: a=b",
+        ],
+    )
+    def test_return_to_must_be_this_authorize_page(self, bad):
+        from pocketpaw.api.v1.oauth2 import safe_return_to
+
+        assert safe_return_to(bad) is None
+        assert safe_return_to("/api/v1/oauth/authorize?client_id=x") is not None

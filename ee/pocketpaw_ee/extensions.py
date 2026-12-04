@@ -297,6 +297,28 @@ class CloudAuthProvider:
 
         return await redeem_dashboard_ws_ticket(ticket)
 
+    async def member_workspaces(self, user_id: str) -> list[tuple[str, str]]:
+        from pocketpaw_ee.cloud.workspace import service as workspace_service
+
+        return await workspace_service.member_workspaces(user_id)
+
+    async def ensure_personal_workspace(self, user_id: str) -> str:
+        # The license gate the POST /workspaces route runs, then the same create().
+        from pocketpaw_ee.cloud.license import require_license
+        from pocketpaw_ee.cloud.workspace import service as workspace_service
+
+        await require_license()
+        return await workspace_service.ensure_personal_workspace(user_id)
+
+    def sign_in_url(self, return_to: str) -> str:
+        from urllib.parse import quote
+
+        from pocketpaw_ee.cloud._core.public_url import public_base_url
+        from pocketpaw_ee.cloud.auth.social.router import _safe_next
+
+        next_path = quote(_safe_next(return_to), safe="")
+        return f"{public_base_url()}/api/v1/auth/social/google/login?next={next_path}"
+
 
 class CloudRouteProvider:
     """`pocketpaw.routes` — mounts the multi-tenant cloud API."""

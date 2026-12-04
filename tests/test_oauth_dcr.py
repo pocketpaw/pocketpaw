@@ -71,7 +71,9 @@ def owner(server):
 
 
 @pytest.fixture
-def cloud_user(server):
+def cloud_user(server, monkeypatch):
+    # Provider hooks off (the OSS shape); the workspace picker is tested in test_api_oauth2.
+    monkeypatch.setattr("pocketpaw.api.v1.oauth2._auth_hook", lambda name: None)
     return _app(
         {
             "full_access": False,

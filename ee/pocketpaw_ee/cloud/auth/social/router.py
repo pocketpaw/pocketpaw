@@ -71,6 +71,9 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["Social auth"])
 
+# ``next`` values that go back to the OAuth consent page on the API origin.
+OAUTH_AUTHORIZE_RETURN = "/api/v1/oauth/authorize?"
+
 
 def _safe_next(next_path: Any) -> str:
     """Reduce a caller-supplied ``next`` to a same-origin relative path.
@@ -304,10 +307,15 @@ async def social_callback(
     # a relative redirect from here resolves against the API origin — which is
     # the same host only when both are served from one domain. In production
     # they are; in local dev they are not, and the user lands on the API root.
-    redirect = RedirectResponse(
-        url=f"{social_service.frontend_base_url(result.get('origin'))}{safe_next}",
-        status_code=302,
-    )
+    # An OAuth authorize page (the public MCP sign-in) lives on the API origin, where
+    # this callback just set the cookie; everything else returns to the app.
+    if safe_next.startswith(OAUTH_AUTHORIZE_RETURN):
+        from pocketpaw_ee.cloud._core.public_url import public_base_url
+
+        base = public_base_url()
+    else:
+        base = social_service.frontend_base_url(result.get("origin"))
+    redirect = RedirectResponse(url=f"{base}{safe_next}", status_code=302)
     for key, value in response.headers.items():
         if key.lower() == "set-cookie":
             redirect.headers.append("set-cookie", value)
