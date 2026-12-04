@@ -1,7 +1,8 @@
 # ee/pocketpaw_ee/game/world_service.py — the composed game world of a game
-# pocket: read it, change it through the engine, play it headless, describe the
-# vocabulary. Both the HTTP routes (game/router.py) and the /game agent's MCP
-# tools (agent/mcp_servers/game.py) call these, so the two share one gate.
+# pocket: read it, change it through the engine, play it headless, view what its
+# blocks resolve to, describe the vocabulary. Both the HTTP routes
+# (game/router.py) and the /game agent's MCP tools (agent/mcp_servers/game.py)
+# call these, so the two share one gate.
 #
 # Invariants:
 #   * a change runs the engine's ``merge`` (merge-patch or replace, then the full
@@ -144,6 +145,14 @@ async def play_world(
     }
 
 
+async def view_world(world: dict) -> dict:
+    """The engine's resolved view of a block world: ``{ok, game, parts, things,
+    warnings}`` (the game section, every part in use with its source, every thing
+    with its hex and the block it came from). Needs the engine; ``read_world``
+    does not, so the REST read keeps working where no engine is installed."""
+    return await engine.run("view", {"world": world})
+
+
 async def describe() -> dict:
     """The engine's vocabulary (traits, effects, reactions, when, ops, verbs, ...)."""
     return await engine.run("describe", {})
@@ -157,4 +166,5 @@ __all__ = [
     "play_world",
     "read_world",
     "to_cloud_error",
+    "view_world",
 ]

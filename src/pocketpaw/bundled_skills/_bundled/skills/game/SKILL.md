@@ -122,7 +122,11 @@ beside the souls world and never replaces it. Four tools drive it:
   reactions, `when` conditions, ops, verbs, picks and value ranges. Call it
   once before composing. Use only these words; a part, trait or effect that
   isn't listed does not exist.
-- `game_world_read(pocket_id)` — the saved world and its last check report.
+- `game_world_read(pocket_id)` — the saved world, its last check report, and
+  `view`: what the blocks hold. `view.game` is the resolved game section,
+  `view.parts` every part in use with its `source` (`item` or `builtin`), and
+  `view.things` every thing with its hex `at` and the block it came `from`.
+  `view` is `null` (with a `view_note`) when the engine can't give one.
 - `game_world_merge(pocket_id, merge | replace)` — exactly one of `merge`
   (an RFC 7386 merge-patch: objects merge, `null` deletes a key, arrays
   replace whole) or `replace` (a whole world, for the first one). The engine
@@ -132,8 +136,40 @@ beside the souls world and never replaces it. Four tools drive it:
 
 **Block placement.** A block world names its pieces under `items`: each item
 is `{block, at: [q, r], rot}` (`rot` 0–5) or an inline piece such as `land`.
-`blocks` you don't define fall back to the engine's built-in library. Place
-blocks on free tiles and keep paths connected to the goal.
+`blocks` you don't define fall back to the engine's built-in library: places
+`field`, `fort`, `harbour`, `lighthouse-point`, `river-ford`, `village`, and
+games `defend`, `escort`, `harvest` (place a game with
+`{"items": {"game": {"block": "escort"}}}`). Place blocks on free tiles and keep
+paths connected to the goal. A single thing is its own item:
+`{"thing": {"kind": "cottage", "at": [q, r], "rot": 0}}`.
+
+**Changing what a block holds.** A block item is only `{block, at, rot}`;
+never put extra keys on it, the check refuses it. Leave the block item alone
+and add a NEW item after it that overrides what it holds (later items win). In
+these examples `...` means "copied from `view`":
+
+- Tune a game number (start gold 20): add a `{game}` item holding the whole
+  section from `view.game`, changing only the field:
+  `{"items": {"tuned": {"game": {..., "counters": {"gold": {..., "start": 20}}}}}}`.
+  A `{game}` item replaces the whole section, so copy all of `view.game`.
+  Arrays replace whole too. Don't delete the game block: it also brings parts
+  the game needs.
+- Add a rule: the same pattern, with `rules` set to the existing rules plus
+  the new one: `{"items": {"tuned": {"game": {..., "rules": [..., {<new rule>}]}}}}`.
+  Next time, edit `tuned` itself.
+- Tune one part field (raider speed):
+  `{"items": {"raider": {"part": {..., "traits": {..., "move": {..., "speed": 2}}}}}}`.
+  A `{part}` item replaces the whole part: copy all of `view.parts.raider.part`
+  (tags, health, on, atoms) or the part loses them.
+
+When a problem names a part (`part watchtower ...`), find its things in
+`view.things`: `from` says which block placed them, so you know which block to
+remove, move or swap.
+
+Thing ids are global. Placing a second copy of a block moves the first one's
+things (warning "overrides thing"); to add more, place things under new ids.
+If a balance change keeps failing "too hard" / "too easy", say so and offer
+another lever (lives, spawn count, a part's speed) instead of forcing it.
 
 **The loop.** read → merge → read the check → fix until `ok`:
 

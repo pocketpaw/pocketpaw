@@ -1045,7 +1045,11 @@ block world with `items`). It sits beside the souls world in `rippleSpec` and
 never replaces it. Both routes sit under the `game` plan feature (Go and up) and
 the `game.read` / `game.write` member actions, like the rest of `/api/v1/game`.
 The `/game` agent reaches the same functions through the `game_world_read`,
-`game_world_merge`, `game_play` and `game_describe` MCP tools.
+`game_world_merge`, `game_play` and `game_describe` MCP tools. `game_world_read`
+also returns `view`, the engine's resolved view of a saved world (the game
+section, every part in use with its source, every thing with its hex and source
+block); it is `null` with a `view_note` when the engine can't give one, and the
+read still succeeds. The REST `GET` below does not include it.
 
 ### `GET /game/pockets/{pocket_id}/world`
 
