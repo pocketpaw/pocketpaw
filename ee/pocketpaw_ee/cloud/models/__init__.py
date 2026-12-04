@@ -59,6 +59,7 @@ from pocketpaw_ee.cloud.models.foresight_workspace_config import (
 from pocketpaw_ee.cloud.models.foresight_workspace_scenario import (
     ForesightWorkspaceScenario,
 )
+from pocketpaw_ee.cloud.models.format_refs import FormatRefs
 from pocketpaw_ee.cloud.models.group import Group, GroupAgent
 from pocketpaw_ee.cloud.models.growth_blueprint import GrowthBlueprint
 from pocketpaw_ee.cloud.models.growth_blueprint_unit import GrowthBlueprintUnit
@@ -579,6 +580,9 @@ def get_all_documents():
         SocialProfile,
         SocialIdea,
         SocialPulse,
+        # Each brand's UGC Formats references (FR-1). Only
+        # ``ee.cloud.growth.social.format_refs`` imports it.
+        FormatRefs,
         SocialPostizOrg,
         # Growth › Social daily repo stars and traffic; same import boundary.
         RepoMetric,

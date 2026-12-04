@@ -1224,6 +1224,7 @@ forbidden_modules = [
     "pocketpaw_ee.cloud.models.social_profile",
     "pocketpaw_ee.cloud.models.social_idea",
     "pocketpaw_ee.cloud.models.social_pulse",
+    "pocketpaw_ee.cloud.models.format_refs",
     "pocketpaw_ee.cloud.models.social_postiz_org",
     "pocketpaw_ee.cloud.models.repo_metric",
     "pocketpaw_ee.cloud.models.social_post_metric",
