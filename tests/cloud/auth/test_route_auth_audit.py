@@ -129,6 +129,9 @@ ROUTER_MODULES = [
     # raising the pin — which is the point of the pin.
     ("byok", "pocketpaw_ee.cloud.byok.router"),
     ("other_hand", "pocketpaw_ee.cloud.other_hand.router"),
+    # Companion voice rooms (behind COMPANION_VOICE). The one route carries
+    # current_user and current_workspace_id.
+    ("companion_voice", "pocketpaw_ee.cloud.livekit.companion"),
     ("chat", "pocketpaw_ee.cloud.chat.router"),
     ("chat_runs", "pocketpaw_ee.cloud.chat.runs.router"),
     ("codeagent", "pocketpaw_ee.cloud.codeagent.router"),

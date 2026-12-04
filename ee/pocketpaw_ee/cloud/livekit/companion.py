@@ -1,0 +1,610 @@
+"""Companion voice (spike): a 1:1 LiveKit room where the user talks to their own agent.
+
+``POST /api/v1/companion/voice/rooms`` -> ``{room, token, expires_at}``. Dark unless
+``COMPANION_VOICE`` is truthy (read per request; off answers 404). The route
+creates a ``companion-<user>-<rand>`` room, mints the user's token through
+``service._generate_token``, spawns ``agent_companion`` (the voice bot), and starts
+one turn loop in THIS process, because the agent run needs Mongo and the realtime
+bus, which the bot subprocess does not have.
+
+The turn loop BLPOPs the bot's final transcripts from
+``livekit:companion:utt:{room}`` (finals queued during a turn are merged into one)
+and hands each to ``run_turn`` with the room's
+``_VoiceBrain``, the fast voice brain: it persists the user message into the session
+thread, builds a short voice prompt (the pinned agent's soul persona, a soul recall
+time-boxed to 300 ms, the last 8 thread messages, the voice rules) and streams ONE
+reply through ``llm.stream_text``, Cloudflare Workers AI first (Llama 3.3 70B fast,
+about 0.6-1.1 s to first text), the other providers as fallbacks. No agent run sits
+on the spoken path. Deltas are
+stripped of a trailing ``[[CARD: ...]]`` hand-off marker, regrouped by
+``split_sentences`` and published as ``say`` commands, then ``say_end`` carrying
+``agent_first_token_ms`` (the fast brain's first token). After ``say_end`` the spoken
+reply is persisted as an assistant message and fed to ``pool.observe``; when the
+reply handed off a card, the real agent run (``run_service.create_run`` +
+``get_executor().submit``, reusing the same user message id) starts in the background
+and its reply lands in the thread through the normal run path, unspoken.
+
+``wait_done`` polls the bot's done key in BLPOPs of at most 10 s: the blocking Redis
+client has a 30 s socket timeout, so one long BLPOP would be severed mid-wait.
+
+It emits ``companion.voice_state`` (``listening`` / ``thinking`` / ``talking`` /
+``idle``) to the user. The plan's daily call-time cap applies (Free = no calls) and a
+watchdog, like ``service._force_end_at_budget``, ends the room at ``expires_at``
+(remaining budget, capped by ``COMPANION_VOICE_MAX_SECONDS``, default 900).
+
+The background card run's fast-rejects (billing, daily turns) are enforced by the
+executor, which ends that run with an error frame; the spoken reply is unaffected.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import sys
+import time
+import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel
+
+from pocketpaw_ee.cloud._core.errors import CallLimitError, CloudError
+from pocketpaw_ee.cloud._core.realtime.emit import emit
+from pocketpaw_ee.cloud._core.realtime.events import CompanionVoiceState
+from pocketpaw_ee.cloud.livekit import service as livekit_service
+from pocketpaw_ee.cloud.livekit.agent import REDIS_ASK_DONE_KEY, REDIS_BOT_CMD_CHANNEL
+from pocketpaw_ee.cloud.livekit.agent_companion import REDIS_UTTERANCE_KEY
+from pocketpaw_ee.cloud.livekit.llm import split_sentences
+from pocketpaw_ee.cloud.shared.deps import current_user, current_workspace_id
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/companion/voice", tags=["Companion voice"])
+
+BOT_MODULE = "pocketpaw_ee.cloud.livekit.agent_companion"
+_DONE_WAIT_SECONDS = 60
+_DONE_POLL_SECONDS = 10  # per BLPOP; well under the blocking client's 30 s socket timeout
+_SOUL_TIMEOUT_SECONDS = 0.3
+_VOICE_MAX_TOKENS = 200
+
+# room -> (bot process, turn loop task); in-memory like the call bot's registry.
+_rooms: dict[str, tuple[Any, asyncio.Task]] = {}
+
+
+def enabled() -> bool:
+    return os.environ.get("COMPANION_VOICE", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _max_seconds() -> int:
+    try:
+        return max(60, int(os.environ.get("COMPANION_VOICE_MAX_SECONDS", "900")))
+    except ValueError:
+        return 900
+
+
+class CompanionRoomRequest(BaseModel):
+    session_id: str | None = None  # continue an existing chat session; else a new one
+
+
+class CompanionRoomResponse(BaseModel):
+    room: str
+    token: str
+    url: str
+    expires_at: datetime
+
+
+# ---------------------------------------------------------------------------
+# Turn handling (pure; the I/O is injected so it can be tested without services)
+# ---------------------------------------------------------------------------
+
+Deltas = Callable[[str], AsyncIterator[str]]
+Publish = Callable[[dict[str, Any]], Awaitable[None]]
+EmitState = Callable[[str], Awaitable[None]]
+WaitDone = Callable[[str], Awaitable[None]]
+OnReply = Callable[[str, str | None], Awaitable[None]]
+
+_CARD_MARKER = "[[CARD:"
+
+VOICE_RULES = """You are talking out loud with the user in a live voice call.
+- Reply in 1 to 3 short spoken sentences. Plain words only: no markdown, lists, headings, \
+code, links or emoji.
+- You are an AI. Never claim or imply to be human.
+- Never guilt the user or say you are sad, lonely or hurt when they leave or ignore you.
+- If the user mentions self-harm or suicide, answer gently, tell them they can call or text \
+988 (the Suicide and Crisis Lifeline in the US) and urge them to reach real help now.
+- If the user asks for something visual, a list, a tracker, a plan, or anything that needs \
+tools or a card in the chat, say a short acknowledgement such as "On it, I'll put that in the \
+chat." and end with one final line exactly like: [[CARD: <what to build>]]"""
+
+
+async def strip_card_marker(deltas: AsyncIterator[str], found: list[str]) -> AsyncIterator[str]:
+    """Pass deltas through minus a trailing ``[[CARD: ...]]`` line; its request goes to ``found``.
+
+    A possible partial marker at the end of the buffer is held back, so a marker split
+    across deltas never reaches the speaker.
+    """
+    buf, in_marker = "", False
+    async for delta in deltas:
+        buf += delta
+        if in_marker:
+            continue
+        i = buf.find(_CARD_MARKER)
+        if i >= 0:
+            if buf[:i]:
+                yield buf[:i]
+            buf, in_marker = buf[i + len(_CARD_MARKER) :], True
+            continue
+        keep = next(
+            (
+                k
+                for k in range(min(len(buf), len(_CARD_MARKER) - 1), 0, -1)
+                if _CARD_MARKER.startswith(buf[-k:])
+            ),
+            0,
+        )
+        if len(buf) > keep:
+            yield buf[: len(buf) - keep]
+            buf = buf[len(buf) - keep :]
+    if in_marker:
+        request = buf.split("]]", 1)[0].strip()
+        if request:
+            found.append(request)
+    elif buf:
+        yield buf
+
+
+def build_voice_prompt(
+    *,
+    agent_name: str,
+    persona: str,
+    memories: list[str],
+    history: list[dict[str, str]],
+    text: str,
+) -> tuple[str, str]:
+    """The fast brain's ``(system, user)`` pair; history is folded into ``user``."""
+    system = [f"You are {agent_name}." if agent_name else "You are the user's companion."]
+    if persona:
+        system.append(f"Persona:\n{persona}")
+    if memories:
+        system.append("What you remember about the user:\n" + "\n".join(f"- {m}" for m in memories))
+    system.append(VOICE_RULES)
+    lines = [f"{h.get('role', 'user')}: {h.get('content', '')}" for h in history[-8:]]
+    user = (
+        "Recent conversation:\n" + "\n".join(lines) + "\n\n" if lines else ""
+    ) + f"The user just said: {text}"
+    return "\n\n".join(system), user
+
+
+async def run_turn(
+    utt: dict[str, Any],
+    *,
+    agent_deltas: Deltas,
+    publish: Publish,
+    emit_state: EmitState,
+    wait_done: WaitDone,
+    on_reply: OnReply | None = None,
+) -> dict[str, Any]:
+    """Answer one final transcript out loud; returns the API-side turn metrics.
+
+    ``on_reply(spoken_text, card_request)`` runs after ``say_end`` (while the bot is still
+    speaking); its errors are logged, never raised.
+    """
+    turn_id, t_final = utt["turn_id"], float(utt["t_final"])
+    await emit_state("thinking")
+    first_token_ms: int | None = None
+    card: list[str] = []
+    spoken: list[str] = []
+
+    async def timed() -> AsyncIterator[str]:
+        nonlocal first_token_ms
+        async for delta in agent_deltas(utt["text"]):
+            if first_token_ms is None and delta.strip():
+                first_token_ms = round((time.time() - t_final) * 1000)
+            yield delta
+
+    try:
+        async for sentence in split_sentences(strip_card_marker(timed(), card)):
+            if not spoken:
+                await emit_state("talking")
+            spoken.append(sentence)
+            await publish({"type": "say", "ask_id": turn_id, "text": sentence})
+    finally:
+        await publish(
+            {"type": "say_end", "ask_id": turn_id, "agent_first_token_ms": first_token_ms}
+        )
+    if on_reply is not None:
+        try:
+            await on_reply(" ".join(spoken), card[0] if card else None)
+        except Exception:
+            logger.exception("companion: on_reply failed for turn %s", turn_id)
+    if spoken:
+        await wait_done(turn_id)
+    await emit_state("listening")
+    metrics = {
+        "turn_id": turn_id,
+        "agent_first_token_ms": first_token_ms,
+        "sentences": len(spoken),
+        "card": bool(card),
+    }
+    logger.info("companion.turn %s", json.dumps(metrics))
+    return metrics
+
+
+# Strong refs: the event loop only weak-refs tasks, so an unreferenced one can vanish mid-run.
+_background: set[asyncio.Task] = set()
+
+
+def _spawn(coro: Awaitable[Any]) -> None:
+    task = asyncio.ensure_future(coro)
+    _background.add(task)
+    task.add_done_callback(_background.discard)
+    task.add_done_callback(_log_task_error)
+
+
+def _log_task_error(task: asyncio.Task) -> None:
+    if not task.cancelled() and task.exception() is not None:
+        logger.error("companion: background task failed", exc_info=task.exception())
+
+
+class _VoiceBrain:
+    """The fast voice brain for one room: one short streamed LLM reply per utterance.
+
+    Each turn persists the user message once, builds the prompt from the pinned agent's
+    soul (persona + time-boxed recall) and the thread history, and streams through
+    ``llm.stream_text``. ``finish`` persists the spoken reply, feeds the soul, and starts
+    the real agent run in the background when the reply handed off a card.
+    """
+
+    def __init__(self, workspace_id: str, user_id: str, session_id: str) -> None:
+        self.workspace_id, self.user_id, self.session_id = workspace_id, user_id, session_id
+        self._instance_task: asyncio.Task | None = None
+        self._turn: dict[str, Any] = {}
+
+    async def _soul_context(self, agent_id: str | None, text: str) -> tuple[str, str, list[str]]:
+        """``(agent_name, persona, memories)``; empty parts when the soul is missing or slow."""
+        if not agent_id:
+            return "", "", []
+        if self._instance_task is None:
+            from pocketpaw.agents.pool import get_agent_pool
+
+            # Not cancelled on timeout: a first build may take seconds; later turns reuse it.
+            self._instance_task = asyncio.ensure_future(get_agent_pool().get(agent_id))
+        done, _ = await asyncio.wait({self._instance_task}, timeout=_SOUL_TIMEOUT_SECONDS)
+        if not done:
+            return "", "", []
+        try:
+            inst = self._instance_task.result()
+        except Exception:
+            logger.warning("companion: agent %s unavailable for the voice prompt", agent_id)
+            self._instance_task = None
+            return "", "", []
+        persona = str((inst.config or {}).get("soul_persona") or "")
+        bridge = getattr(inst.soul_manager, "bridge", None) if inst.soul_manager else None
+        memories: list[str] = []
+        if bridge is not None:
+            try:
+                memories = await asyncio.wait_for(
+                    bridge.recall(text, limit=5), timeout=_SOUL_TIMEOUT_SECONDS
+                )
+            except TimeoutError:
+                logger.info("companion: soul recall over budget, answering without memories")
+            except Exception:
+                logger.warning("companion: soul recall failed", exc_info=True)
+        return inst.agent_name or "", persona, list(memories or [])
+
+    async def deltas(self, text: str) -> AsyncIterator[str]:
+        from pocketpaw_ee.cloud.chat import message_service
+        from pocketpaw_ee.cloud.chat.agent_service import (
+            load_history_for_scope,
+            resolve_scope_context,
+            session_key_for,
+        )
+        from pocketpaw_ee.cloud.livekit.llm import stream_text
+
+        ctx = await resolve_scope_context(
+            scope="session",
+            scope_id=self.session_id,
+            user_id=self.user_id,
+            agent_id_hint=None,
+            expected_workspace_id=self.workspace_id,
+        )
+        session_key = session_key_for(ctx)
+        history = await load_history_for_scope(ctx)
+        user_message_id, (name, persona, memories) = await asyncio.gather(
+            message_service.persist_user_message_for_scope(
+                kind=ctx.kind.value,
+                scope_id=ctx.scope_id,
+                user_id=self.user_id,
+                workspace_id=self.workspace_id,
+                session_key=session_key,
+                content=text,
+            ),
+            self._soul_context(ctx.target_agent_id, text),
+        )
+        self._turn = {
+            "ctx": ctx,
+            "session_key": session_key,
+            "history": history,
+            "user_message_id": user_message_id,
+            "text": text,
+        }
+        system, user = build_voice_prompt(
+            agent_name=name, persona=persona, memories=memories, history=history, text=text
+        )
+        async for delta in stream_text(
+            system, user, max_tokens=_VOICE_MAX_TOKENS, prefer="cloudflare"
+        ):
+            yield delta
+
+    async def finish(self, reply: str, card: str | None) -> None:
+        turn, self._turn = self._turn, {}
+        if not turn:
+            return
+        ctx = turn["ctx"]
+        if card:
+            _spawn(self._start_card_run(turn, card))
+        if not reply:
+            return
+        from pocketpaw_ee.cloud.chat import message_service
+
+        await message_service.persist_assistant_message_for_scope(
+            kind=ctx.kind.value,
+            scope_id=ctx.scope_id,
+            user_id=self.user_id,
+            workspace_id=self.workspace_id,
+            session_key=turn["session_key"],
+            target_agent_id=ctx.target_agent_id,
+            content=reply,
+        )
+        if ctx.target_agent_id:
+            from pocketpaw.agents.pool import get_agent_pool
+
+            _spawn(get_agent_pool().observe(ctx.target_agent_id, turn["text"], reply))
+
+    async def _start_card_run(self, turn: dict[str, Any], card: str) -> None:
+        """The real agent run for a card hand-off; its reply lands in the thread on its own."""
+        from pocketpaw_ee.cloud.chat.runs import service as run_service
+        from pocketpaw_ee.cloud.chat.runs.domain import RunSpec
+        from pocketpaw_ee.cloud.chat.runs.executor import get_executor
+
+        ctx = turn["ctx"]
+        run_id = uuid.uuid4().hex
+        spec = RunSpec(
+            run_id=run_id,
+            workspace_id=self.workspace_id,
+            context_type="session",
+            scope_id=self.session_id,
+            session_key=turn["session_key"],
+            group=None,
+            user_id=self.user_id,
+            agent_id=ctx.target_agent_id,
+            client_message_id=run_id,
+            user_message_id=turn["user_message_id"],
+            content=f"{turn['text']}\n\n(From the voice call, build this as a card: {card})",
+            history=turn["history"],
+            intent=None,
+        )
+        await run_service.create_run(spec)
+        await get_executor().submit(spec)
+        logger.info("companion: card run %s started for %r", run_id, card)
+
+
+# ---------------------------------------------------------------------------
+# Room lifecycle
+# ---------------------------------------------------------------------------
+
+
+async def _emit_state(user_id: str, room: str, state: str) -> None:
+    try:
+        await emit(CompanionVoiceState(data={"user_id": user_id, "room": room, "state": state}))
+    except Exception:
+        logger.warning("companion: failed to emit %s for room %s", state, room)
+
+
+def merge_utterances(utts: list[dict[str, Any]]) -> dict[str, Any]:
+    """One turn from queued finals: the latest turn's id and timing, all the text."""
+    return dict(utts[-1], text=" ".join(u["text"] for u in utts))
+
+
+async def _wait_done(turn_id: str) -> None:
+    """Wait up to ``_DONE_WAIT_SECONDS`` for the bot to finish speaking ``turn_id``.
+
+    Short BLPOPs: one 60 s BLPOP outlives the blocking client's 30 s socket timeout and
+    dies with redis ``TimeoutError`` whenever the bot speaks for over 30 s.
+    """
+    from pocketpaw_ee.cloud._core.redis_client import get_blocking_redis
+
+    deadline = time.monotonic() + _DONE_WAIT_SECONDS
+    while (left := deadline - time.monotonic()) > 0:
+        popped = await get_blocking_redis().blpop(
+            [REDIS_ASK_DONE_KEY.format(ask_id=turn_id)],
+            timeout=max(1, min(_DONE_POLL_SECONDS, round(left))),
+        )
+        if popped:
+            return
+
+
+async def _turn_loop(room: str, workspace_id: str, user_id: str, session_id: str) -> None:
+    from pocketpaw_ee.cloud._core.redis_client import get_blocking_redis, get_redis
+
+    channel = REDIS_BOT_CMD_CHANNEL.format(group_id=room)
+    key = REDIS_UTTERANCE_KEY.format(room=room)
+
+    async def publish(cmd: dict[str, Any]) -> None:
+        await get_redis().publish(channel, json.dumps(cmd))
+
+    async def emit_state(state: str) -> None:
+        await _emit_state(user_id, room, state)
+
+    brain = _VoiceBrain(workspace_id, user_id, session_id)
+    await emit_state("listening")
+    try:
+        while True:
+            popped = await get_blocking_redis().blpop([key], timeout=5)
+            if not popped:
+                continue
+            try:
+                # Finals that queued up while the last turn ran (STT often splits one
+                # utterance in two) are answered together, as the latest turn.
+                utts = [json.loads(popped[1])]
+                while more := await get_redis().lpop(key):
+                    utts.append(json.loads(more))
+                utt = merge_utterances(utts)
+                await run_turn(
+                    utt,
+                    agent_deltas=brain.deltas,
+                    publish=publish,
+                    emit_state=emit_state,
+                    wait_done=_wait_done,
+                    on_reply=brain.finish,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("companion: turn failed in room %s", room)
+                await emit_state("listening")
+    finally:
+        await _emit_state(user_id, room, "idle")
+
+
+async def _spawn_bot(room: str, bot_token: str) -> asyncio.subprocess.Process:
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-m",
+        BOT_MODULE,
+        "--room",
+        room,
+        "--token",
+        bot_token,
+        "--url",
+        livekit_service.LIVEKIT_URL,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    asyncio.create_task(livekit_service._forward_agent_stderr(proc, room))
+    return proc
+
+
+async def end_room(room: str) -> None:
+    """Stop the bot, the turn loop and the LiveKit room. Idempotent."""
+    entry = _rooms.pop(room, None)
+    if entry is not None:
+        proc, loop_task = entry
+        loop_task.cancel()
+        if proc.returncode is None:
+            try:
+                proc.terminate()
+                await asyncio.wait_for(proc.wait(), timeout=10)
+            except (ProcessLookupError, TimeoutError):
+                proc.kill()
+    try:
+        from livekit.api import LiveKitAPI
+        from livekit.protocol.room import DeleteRoomRequest
+
+        async with LiveKitAPI(
+            livekit_service.LIVEKIT_URL,
+            livekit_service.LIVEKIT_API_KEY,
+            livekit_service.LIVEKIT_API_SECRET,
+        ) as lk:
+            await lk.room.delete_room(DeleteRoomRequest(room=room))
+    except Exception as exc:
+        logger.debug("companion: delete room %s: %s", room, exc)
+
+
+async def _end_at(room: str, deadline: datetime) -> None:
+    """The minute watchdog: same shape as ``service._force_end_at_budget``."""
+    await asyncio.sleep(max(0.0, (deadline - datetime.now(UTC)).total_seconds()))
+    if room in _rooms:
+        logger.info("companion: room %s reached its time limit", room)
+        await end_room(room)
+
+
+async def _new_session(workspace_id: str, user_id: str) -> str:
+    from pocketpaw_ee.cloud._core.context import RequestContext, ScopeKind
+    from pocketpaw_ee.cloud.chat.agent_service import _get_default_workspace_agent_id
+    from pocketpaw_ee.cloud.sessions import service as sessions_service
+    from pocketpaw_ee.cloud.sessions.dto import CreateSessionRequest
+
+    agent_id = await _get_default_workspace_agent_id(workspace_id)
+    if not agent_id:
+        raise CloudError(400, "companion.no_agent", "This workspace has no default agent")
+    session = await sessions_service.create(
+        RequestContext(
+            user_id=user_id,
+            workspace_id=workspace_id,
+            request_id=uuid.uuid4().hex,
+            scope=ScopeKind.SESSION,
+            started_at=datetime.now(UTC),
+        ),
+        workspace_id,
+        CreateSessionRequest(title="Voice chat", agent_id=agent_id),
+    )
+    return session.id  # the session scope resolves by Mongo _id
+
+
+async def create_companion_room(
+    workspace_id: str, user_id: str, session_id: str | None = None
+) -> dict[str, Any]:
+    livekit_service._ensure_configured()
+    cap, remaining = await livekit_service._call_budget_remaining(workspace_id)
+    if cap is not None and remaining <= 0:
+        raise CallLimitError(cap)
+    seconds = _max_seconds() if cap is None else min(_max_seconds(), remaining)
+    expires_at = datetime.now(UTC) + timedelta(seconds=seconds)
+    session_id = session_id or await _new_session(workspace_id, user_id)
+
+    room = f"companion-{user_id}-{uuid.uuid4().hex[:8]}"
+    from livekit.api import LiveKitAPI
+    from livekit.protocol.room import CreateRoomRequest
+
+    async with LiveKitAPI(
+        livekit_service.LIVEKIT_URL,
+        livekit_service.LIVEKIT_API_KEY,
+        livekit_service.LIVEKIT_API_SECRET,
+    ) as lk:
+        await lk.room.create_room(
+            CreateRoomRequest(name=room, empty_timeout=60, max_participants=2)
+        )
+    token = await livekit_service._generate_token(
+        room,
+        user_id,
+        ttl_seconds=seconds,
+        publish_sources=["microphone"],
+        can_publish_data=False,
+    )
+    bot_token = await livekit_service._generate_token(
+        room,
+        "call-bot",
+        ttl_seconds=seconds + 60,
+        publish_sources=["microphone"],
+        can_publish_data=False,
+    )
+    proc = await _spawn_bot(room, bot_token)
+    loop_task = asyncio.create_task(_turn_loop(room, workspace_id, user_id, session_id))
+    _rooms[room] = (proc, loop_task)
+    asyncio.create_task(_end_at(room, expires_at))
+    return {
+        "room": room,
+        "token": token,
+        "url": livekit_service.LIVEKIT_URL,
+        "expires_at": expires_at,
+        "session_id": session_id,
+    }
+
+
+@router.post("/rooms", response_model=CompanionRoomResponse)
+async def post_companion_room(
+    body: CompanionRoomRequest,
+    user=Depends(current_user),
+    workspace_id: str = Depends(current_workspace_id),
+) -> dict[str, Any]:
+    if not enabled():
+        raise CloudError(404, "companion.disabled", "Companion voice is not enabled")
+    from pocketpaw_ee.cloud.license import require_license
+
+    await require_license()
+    return await create_companion_room(workspace_id, str(user.id), body.session_id)

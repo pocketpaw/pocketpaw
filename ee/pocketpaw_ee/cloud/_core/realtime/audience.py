@@ -321,6 +321,10 @@ class AudienceResolver:
                 return await self._group(gid)
             return []
 
+        # --- Companion voice: a 1:1 room, so only its user ----------------------
+        if t == "companion.voice_state":
+            return [d["user_id"]] if d.get("user_id") else []
+
         # --- Connectors (workspace-scoped adapter rows) -------------------------
         if t in {
             "connector.enabled",

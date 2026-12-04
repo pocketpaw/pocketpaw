@@ -99,7 +99,7 @@ ROWS: list[tuple[str, str, tuple[str, ...], tuple[str, ...], int, str]] = [
         r"/v1/chat/completions",
         ("*",),
         ("ee/pocketpaw_ee/catalog/litellm_client.py",),
-        8,
+        7,
         "a completion helper beside ee/pocketpaw_ee/catalog/litellm_client.py",
     ),
     (
