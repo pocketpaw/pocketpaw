@@ -8,7 +8,8 @@ one turn loop in THIS process, because the agent run needs Mongo and the realtim
 bus, which the bot subprocess does not have.
 
 The turn loop BLPOPs the bot's final transcripts from
-``livekit:companion:utt:{room}`` and hands each to ``run_turn`` with the room's
+``livekit:companion:utt:{room}`` (finals queued during a turn are merged into one)
+and hands each to ``run_turn`` with the room's
 ``_VoiceBrain``, the fast voice brain: it persists the user message into the session
 thread, builds a short voice prompt (the pinned agent's soul persona, a soul recall
 time-boxed to 300 ms, the last 8 thread messages, the voice rules) and streams ONE
@@ -393,6 +394,11 @@ async def _emit_state(user_id: str, room: str, state: str) -> None:
         logger.warning("companion: failed to emit %s for room %s", state, room)
 
 
+def merge_utterances(utts: list[dict[str, Any]]) -> dict[str, Any]:
+    """One turn from queued finals: the latest turn's id and timing, all the text."""
+    return dict(utts[-1], text=" ".join(u["text"] for u in utts))
+
+
 async def _wait_done(turn_id: str) -> None:
     """Wait up to ``_DONE_WAIT_SECONDS`` for the bot to finish speaking ``turn_id``.
 
@@ -431,7 +437,12 @@ async def _turn_loop(room: str, workspace_id: str, user_id: str, session_id: str
             if not popped:
                 continue
             try:
-                utt = json.loads(popped[1])
+                # Finals that queued up while the last turn ran (STT often splits one
+                # utterance in two) are answered together, as the latest turn.
+                utts = [json.loads(popped[1])]
+                while more := await get_redis().lpop(key):
+                    utts.append(json.loads(more))
+                utt = merge_utterances(utts)
                 await run_turn(
                     utt,
                     agent_deltas=brain.deltas,

@@ -124,7 +124,7 @@ async def run(audio: Path, workspace: str, user: str, report: Path, turns: int) 
     )
     info = await companion.create_companion_room(workspace, user)
     room_name = info["room"]
-    print("room", room_name)
+    print("room", room_name, "session", info["session_id"])
 
     room = rtc.Room()
     first_frame: dict[str, float] = {}
@@ -184,6 +184,15 @@ async def run(audio: Path, workspace: str, user: str, report: Path, turns: int) 
 
     raw = await get_redis().lrange(REDIS_METRICS_KEY.format(room=room_name), 0, -1)
     stages = [json.loads(r) for r in raw]
+    # A card hand-off runs the real agent in the background of THIS process: let it
+    # land in the thread before the process exits.
+    from pocketpaw_ee.cloud.chat.runs import service as run_service
+
+    card_until = time.time() + 180
+    while time.time() < card_until and await run_service.find_active_run_for_scope(
+        workspace_id=workspace, context_type="session", scope_id=info["session_id"]
+    ):
+        await source.capture_frame(silence)
     await room.disconnect()
     await companion.end_room(room_name)
     _write_report(report, measured, stages, session_min, len(files))

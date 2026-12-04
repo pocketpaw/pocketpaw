@@ -309,6 +309,20 @@ class TestVoiceBrain:
         assert "plan my week" in spec.content and "a weekly plan" in spec.content
 
 
+def test_merge_utterances_keeps_latest_turn_and_joins_text():
+    merged = companion.merge_utterances(
+        [
+            {"turn_id": "a", "text": "I'm feeling a bit tired.", "t_final": 1.0},
+            {"turn_id": "b", "text": "Any advice?", "t_final": 2.0},
+        ]
+    )
+    assert merged == {
+        "turn_id": "b",
+        "text": "I'm feeling a bit tired. Any advice?",
+        "t_final": 2.0,
+    }
+
+
 class TestWaitDone:
     async def test_polls_in_blpops_shorter_than_the_socket_timeout(self):
         from pocketpaw_ee.cloud._core import redis_client
