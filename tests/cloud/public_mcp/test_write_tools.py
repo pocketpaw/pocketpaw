@@ -35,7 +35,7 @@ def turns(monkeypatch):
     sessions: dict[str, SimpleNamespace] = {
         "sess-other": SimpleNamespace(id="sess-other", workspace="ws-b", owner="u7")
     }
-    state = {"mint": False, "raise": None}
+    state = {"mint": False, "raise": None, "gate": None}
 
     async def fake_create(ctx, workspace_id, body):
         sid = f"sess-{len(sessions)}"
@@ -47,7 +47,14 @@ def turns(monkeypatch):
             raise NotFound("session", session_id)
         return sessions[session_id]
 
-    async def fake_turn(scope, scope_id, body, user_id, workspace_id):
+    async def fake_delete(ctx, session_id):
+        sessions.pop(session_id, None)
+
+    async def fake_gates(workspace_id, user_id):
+        if state["gate"] is not None:
+            raise state["gate"]
+
+    async def fake_turn(scope, scope_id, body, user_id, workspace_id, *, origin="chat"):
         calls.append(
             {
                 "scope": scope,
@@ -55,6 +62,7 @@ def turns(monkeypatch):
                 "body": body,
                 "user": user_id,
                 "ws": workspace_id,
+                "origin": origin,
             }
         )
         if state["raise"] is not None:
@@ -75,9 +83,17 @@ def turns(monkeypatch):
 
     monkeypatch.setattr("pocketpaw_ee.cloud.sessions.service.create", fake_create)
     monkeypatch.setattr("pocketpaw_ee.cloud.sessions.service.get", fake_get)
+    monkeypatch.setattr("pocketpaw_ee.cloud.sessions.service.delete", fake_delete)
+    monkeypatch.setattr("pocketpaw_ee.cloud.chat.agent_router.check_turn_gates", fake_gates)
+    runs: dict[str, str] = {}
+
+    async def fake_state(workspace_id, session_id):
+        return runs.get(session_id)
+
+    monkeypatch.setattr("pocketpaw_ee.sites.generation.session_state", fake_state)
     monkeypatch.setattr("pocketpaw_ee.cloud.chat.agent_router.start_agent_turn", fake_turn)
     saved = {ws: list(rows) for ws, rows in SITES.items()}
-    yield SimpleNamespace(calls=calls, state=state, mint=mint)
+    yield SimpleNamespace(calls=calls, state=state, mint=mint, sessions=sessions, runs=runs)
     for ws, rows in saved.items():
         SITES[ws][:] = rows
 
@@ -100,6 +116,7 @@ async def test_create_returns_build_id_at_once(oauth, turns):
     assert call["body"].content.endswith("A bakery site")
     assert call["body"].surface == "sites" and call["body"].surface_meta == {}
     assert (call["user"], call["ws"]) == ("u1", "ws-a")
+    assert call["origin"] == "public_mcp"
 
 
 async def test_create_includes_site_id_when_already_minted(oauth, turns):
@@ -140,6 +157,28 @@ async def test_get_site_by_build_id_before_and_after_the_site_exists(oauth, turn
     assert data["status"] == "building"  # the agent is still writing it
 
 
+async def test_get_site_build_waiting_or_ended_without_a_site(oauth, turns):
+    token = oauth(scopes=WRITE)
+    build_id = (await _call(token, "create_site", {"description": "x"}))["structuredContent"][
+        "build_id"
+    ]
+    turns.runs[build_id] = "waiting"
+    res = await _call(token, "get_site", {"build_id": build_id})
+    assert res["structuredContent"]["status"] == "waiting"
+    text = res["content"][0]["text"]
+    assert "Finish it in Paw OS" in text and "https://os.example.test/sites" in text
+    turns.runs[build_id] = "ready"
+    res = await _call(token, "get_site", {"build_id": build_id})
+    assert res["structuredContent"]["status"] == "failed"
+
+
+async def test_get_site_waiting_site_says_finish_in_paw_os(oauth, turns):
+    SITES["ws-a"].insert(0, _site("s-w", "Asking", generation="waiting"))
+    res = await _call(oauth(), "get_site", {"site_id": "s-w"})
+    assert res["structuredContent"]["status"] == "waiting"
+    assert "https://os.example.test/sites/s-w" in res["content"][0]["text"]
+
+
 async def test_get_site_other_workspace_build_id_is_not_found(oauth, turns):
     turns.mint("sess-other", "ws-b")
     res = await _call(oauth(), "get_site", {"build_id": "sess-other"})
@@ -167,8 +206,39 @@ async def test_writes_have_their_own_hourly_budget(oauth, turns, monkeypatch):
     assert r.status_code == 429 and "site builds" in r.json()["error"]
     assert len(turns.calls) == 2
     assert (await _post(token, _rpc("list_sites"))).status_code == 200  # reads unaffected
-    other = oauth("ppat_" + "c" * 30, scopes=WRITE)
+    other = oauth("ppat_" + "c" * 30, scopes=WRITE, user_id="u7", workspace_id="ws-b")
     assert (await _post(other, create)).status_code == 200
+
+
+async def test_budgets_follow_the_caller_not_the_header_text(oauth, turns, monkeypatch):
+    monkeypatch.setenv("POCKETPAW_PUBLIC_MCP_WRITES_PER_HOUR", "2")
+    token = oauth(scopes=WRITE)
+    refreshed = oauth("ppat_" + "d" * 30, scopes=WRITE)  # same user, workspace, client
+    create = _rpc("create_site", {"description": "x"})
+    async with base._client() as c:
+        spaced = {**base.HEADERS, "Authorization": f"Bearer   {token}"}
+        assert (await c.post("/mcp", headers=spaced, json=create)).status_code == 200
+    assert (await _post(refreshed, create)).status_code == 200
+    assert (await _post(token, create)).status_code == 429
+
+
+async def test_read_rate_follows_the_caller(oauth, monkeypatch):
+    monkeypatch.setenv("POCKETPAW_PUBLIC_MCP_RATE_PER_MIN", "2")
+    token = oauth()
+    async with base._client() as c:
+        spaced = {**base.HEADERS, "Authorization": f"Bearer  {token}"}
+        assert (await c.post("/mcp", headers=spaced, json=_rpc("list_sites"))).status_code == 200
+    assert (await _post(oauth("ppat_" + "e" * 30), _rpc("list_sites"))).status_code == 200
+    assert (await _post(token, _rpc("list_sites"))).status_code == 429
+
+
+async def test_scope_is_rechecked_inside_the_tool_call(oauth, turns, monkeypatch):
+    from pocketpaw_ee.cloud.public_mcp import server as mcp_server
+
+    monkeypatch.setattr(mcp_server, "_missing_tool_scope", lambda names, scopes: None)
+    res = await _call(oauth(), "create_site", {"description": "x"})
+    assert res["isError"] is True and "sites:write" in res["content"][0]["text"]
+    assert turns.calls == []
 
 
 @pytest.mark.parametrize(
@@ -196,6 +266,41 @@ async def test_edit_internal_key_error_is_not_reported_as_not_found(oauth, turns
     turns.state["raise"] = KeyError("x")
     res = await _call(oauth(scopes=WRITE), "edit_site", {"site_id": "s2", "instruction": "x"})
     assert res["isError"] is True and res["content"][0]["text"] != "Site not found."
+
+
+async def test_refused_at_the_gate_opens_no_session(oauth, turns):
+    before = dict(turns.sessions)
+    turns.state["gate"] = CloudError(402, "credits.insufficient", "boom")
+    res = await _call(oauth(scopes=WRITE), "create_site", {"description": "A bakery"})
+    assert res["isError"] is True and "credits" in res["content"][0]["text"]
+    assert turns.sessions == before and turns.calls == []
+
+
+async def test_refused_turn_deletes_its_session(oauth, turns):
+    before = dict(turns.sessions)
+    turns.state["raise"] = CloudError(402, "credits.insufficient", "boom")
+    await _call(oauth(scopes=WRITE), "create_site", {"description": "A bakery"})
+    assert turns.sessions == before
+
+
+async def test_run_in_progress_has_its_own_message(oauth, turns):
+    turns.state["raise"] = CloudError(429, "credits.run_in_progress", "boom")
+    res = await _call(oauth(scopes=WRITE), "create_site", {"description": "A bakery"})
+    assert "already running" in res["content"][0]["text"]
+    assert "out of credits" not in res["content"][0]["text"]
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("create_site", {"description": "x" * 10_001}),
+        ("edit_site", {"site_id": "s2", "instruction": "x" * 10_001}),
+    ],
+)
+async def test_text_over_ten_thousand_chars_is_refused(oauth, turns, tool, args):
+    res = await _call(oauth(scopes=WRITE), tool, args)
+    assert res["isError"] is True and "10,000" in res["content"][0]["text"]
+    assert turns.calls == []
 
 
 async def test_unexpected_run_error_is_generic(oauth, turns):
@@ -228,13 +333,18 @@ async def test_edit_other_workspace_site_is_not_found(oauth, turns):
 @pytest.fixture
 def published(monkeypatch):
     calls: list[dict] = []
-    state = {"raise": None, "deployed": True}
+    state = {"raise": None, "deployed": True, "build_status": "none"}
 
     async def fake_publish(**kw):
         calls.append(kw)
         if state["raise"] is not None:
             raise state["raise"]
-        return SimpleNamespace(url="https://dentist.example", deployed=state["deployed"])
+        return SimpleNamespace(
+            url="https://dentist.example",
+            deployed=state["deployed"],
+            build_status=state["build_status"],
+            provision_status="none",
+        )
 
     monkeypatch.setattr("pocketpaw_ee.sites.service.publish_pocket", fake_publish)
     return SimpleNamespace(calls=calls, state=state)
@@ -255,9 +365,20 @@ async def test_publish_calls_publish_pocket_without_recurring_charge(oauth, publ
 async def test_publish_still_building_does_not_claim_live(oauth, published):
     published.state["deployed"] = False
     res = await _call(oauth(scopes=ALL), "publish_site", {"site_id": "s1"})
-    assert res["structuredContent"] == {"site_id": "s1", "live_url": None, "status": "building"}
+    data = res["structuredContent"]
+    assert data["status"] == "building" and data["live_url"] is None
     text = res["content"][0]["text"]
     assert "live at" not in text and "get_site" in text
+
+
+async def test_republish_with_build_in_flight_is_not_live_yet(oauth, published):
+    published.state["build_status"] = "queued"  # old version still serves meanwhile
+    res = await _call(oauth(scopes=ALL), "publish_site", {"site_id": "s1"})
+    data = res["structuredContent"]
+    assert data["status"] == "building" and data["live_url"] is None
+    assert data["previous_live_url"] == "https://dentist.example"
+    text = res["content"][0]["text"]
+    assert "is live at" not in text and "previous version" in text
 
 
 async def test_publish_other_workspace_site_is_not_found(oauth, published):
@@ -317,7 +438,7 @@ async def test_write_tool_annotations():
     tools = {t.name: t for t in await build_mcp().list_tools()}
     hints = {
         "create_site": (False, False, False),
-        "edit_site": (False, False, False),
+        "edit_site": (False, True, False),
         "publish_site": (False, True, True),
     }
     for name, expected in hints.items():

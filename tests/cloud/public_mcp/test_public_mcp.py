@@ -333,12 +333,12 @@ async def test_get_is_405(oauth):
     assert r.status_code == 405 and r.headers["allow"] == "POST"
 
 
-async def test_rate_limit_is_429_per_token(oauth, monkeypatch):
+async def test_rate_limit_is_429_per_caller(oauth, monkeypatch):
     monkeypatch.setenv("POCKETPAW_PUBLIC_MCP_RATE_PER_MIN", "2")
     token = oauth()
     codes = [(await _post(token, _rpc("list_sites"))).status_code for _ in range(3)]
     assert codes == [200, 200, 429]
-    other = oauth("ppat_" + "b" * 30)
+    other = oauth("ppat_" + "b" * 30, user_id="u7", workspace_id="ws-b")
     assert (await _post(other, _rpc("list_sites"))).status_code == 200
 
 

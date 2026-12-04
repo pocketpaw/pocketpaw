@@ -92,8 +92,8 @@
   {
     "label": "a draft the agent is still writing reads as ready",
     "file": "ee/pocketpaw_ee/cloud/public_mcp/tools/sites_view.py",
-    "find": "    if getattr(site, \"generation\", None) in (\"generating\", \"waiting\") and not site.deployed:",
-    "replace": "    if False:",
+    "find": "    if generation == \"generating\" and not site.deployed:\n        return \"building\"",
+    "replace": "    if False:\n        return \"building\"",
     "tests": [
       "tests/cloud/public_mcp/test_write_tools.py"
     ]
@@ -166,6 +166,177 @@
     "file": "ee/pocketpaw_ee/cloud/public_mcp/server.py",
     "find": "    return _window_ok(_write_hits, token_key, limit, 3600)",
     "replace": "    return _window_ok(_hits, token_key, limit, 3600)",
+    "tests": [
+      "tests/cloud/public_mcp/test_write_tools.py"
+    ]
+  },
+  {
+    "label": "an MCP-started run keeps the agent's publish tool",
+    "file": "ee/pocketpaw_ee/cloud/chat/runs/run_core.py",
+    "find": "    if headless:\n        # A public Paw Sites run: no publish, no ask, no style proposal.\n        ctx.resolved_profile = headless_profile(ctx.resolved_profile)",
+    "replace": "    if False:\n        ctx.resolved_profile = headless_profile(ctx.resolved_profile)",
+    "tests": [
+      "tests/cloud/public_mcp/test_headless_runs.py"
+    ]
+  },
+  {
+    "label": "the headless deny list forgets the publish tool",
+    "file": "ee/pocketpaw_ee/cloud/surface/service.py",
+    "find": "        \"mcp__pocketpaw_sites_manager__publish\",\n",
+    "replace": "",
+    "tests": [
+      "tests/cloud/public_mcp/test_headless_runs.py"
+    ]
+  },
+  {
+    "label": "public MCP runs are started as ordinary chat runs",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/agent_run.py",
+    "find": "ctx.workspace_id, origin=ORIGIN",
+    "replace": "ctx.workspace_id, origin=\"chat\"",
+    "tests": [
+      "tests/cloud/public_mcp/test_write_tools.py"
+    ]
+  },
+  {
+    "label": "the executor ignores the run's origin",
+    "file": "ee/pocketpaw_ee/cloud/chat/runs/run_core.py",
+    "find": "    headless = spec.origin == \"public_mcp\"",
+    "replace": "    headless = False",
+    "tests": [
+      "tests/cloud/public_mcp/test_headless_runs.py"
+    ]
+  },
+  {
+    "label": "the resolver drops the headless flag, so the preamble still says publish in the same turn",
+    "file": "ee/pocketpaw_ee/cloud/surface/service.py",
+    "find": "    if headless:\n        meta = dataclasses.replace(meta, headless=True)",
+    "replace": "    if False:\n        meta = dataclasses.replace(meta, headless=True)",
+    "tests": [
+      "tests/cloud/public_mcp/test_headless_runs.py"
+    ]
+  },
+  {
+    "label": "the create preamble keeps the publish-in-the-same-turn line for MCP runs",
+    "file": "ee/pocketpaw_ee/cloud/surface/handlers/sites.py",
+    "find": "    publish_rule = (\n        _HEADLESS_PUBLISH\n        if meta.headless",
+    "replace": "    publish_rule = (\n        _HEADLESS_PUBLISH\n        if False",
+    "tests": [
+      "tests/cloud/public_mcp/test_headless_runs.py"
+    ]
+  },
+  {
+    "label": "an MCP create still proposes styles and waits",
+    "file": "ee/pocketpaw_ee/cloud/surface/handlers/sites.py",
+    "find": "    elif _refero_configured() and not meta.headless:",
+    "replace": "    elif _refero_configured():",
+    "tests": [
+      "tests/cloud/public_mcp/test_headless_runs.py"
+    ]
+  },
+  {
+    "label": "an MCP refine still offers to publish",
+    "file": "ee/pocketpaw_ee/cloud/surface/handlers/sites.py",
+    "find": "    if meta.headless:\n        publish_step = _HEADLESS_PUBLISH",
+    "replace": "    if False:\n        publish_step = _HEADLESS_PUBLISH",
+    "tests": [
+      "tests/cloud/public_mcp/test_headless_runs.py"
+    ]
+  },
+  {
+    "label": "budgets key on the raw header again, so re-spacing it resets them",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/server.py",
+    "find": "            f\"{result.user_id}|{result.workspace_id}|{result.client_id}\".encode()",
+    "replace": "            (authorization or \"\").encode()",
+    "tests": [
+      "tests/cloud/public_mcp/test_write_tools.py"
+    ]
+  },
+  {
+    "label": "a site waiting on a question reads as building forever",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/tools/sites_view.py",
+    "find": "    if generation == \"waiting\" and not site.deployed:\n        return \"waiting\"",
+    "replace": "    if generation == \"waiting\" and not site.deployed:\n        return \"building\"",
+    "tests": [
+      "tests/cloud/public_mcp/test_write_tools.py"
+    ]
+  },
+  {
+    "label": "a build waiting on a question reads as building forever",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/agent_run.py",
+    "find": "    if state == generation.WAITING:\n        return \"waiting\"",
+    "replace": "    if state == generation.WAITING:\n        return \"building\"",
+    "tests": [
+      "tests/cloud/public_mcp/test_write_tools.py"
+    ]
+  },
+  {
+    "label": "a re-publish with a build in flight is reported as live",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/tools/publish_site.py",
+    "find": "    if url is None or site_status(doc) != \"published\":",
+    "replace": "    if url is None:",
+    "tests": [
+      "tests/cloud/public_mcp/test_write_tools.py"
+    ]
+  },
+  {
+    "label": "write scopes are only checked in the body pre-parse",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/server.py",
+    "find": "    if needed and needed not in pctx.scopes:",
+    "replace": "    if False:",
+    "tests": [
+      "tests/cloud/public_mcp/test_write_tools.py"
+    ]
+  },
+  {
+    "label": "descriptions have no length cap",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/tools/create_site.py",
+    "find": "    if len(description) > MAX_TEXT:",
+    "replace": "    if False:",
+    "tests": [
+      "tests/cloud/public_mcp/test_write_tools.py"
+    ]
+  },
+  {
+    "label": "instructions have no length cap",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/tools/edit_site.py",
+    "find": "    if len(instruction) > MAX_TEXT:",
+    "replace": "    if False:",
+    "tests": [
+      "tests/cloud/public_mcp/test_write_tools.py"
+    ]
+  },
+  {
+    "label": "edit_site is not marked destructive",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/tools/edit_site.py",
+    "find": "readOnlyHint=False, destructiveHint=True, openWorldHint=False",
+    "replace": "readOnlyHint=False, destructiveHint=False, openWorldHint=False",
+    "tests": [
+      "tests/cloud/public_mcp/test_write_tools.py"
+    ]
+  },
+  {
+    "label": "a run already in progress reads as out of credits",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/agent_run.py",
+    "find": "    if code == \"credits.run_in_progress\":",
+    "replace": "    if False:",
+    "tests": [
+      "tests/cloud/public_mcp/test_write_tools.py"
+    ]
+  },
+  {
+    "label": "a refused run is checked only after its session exists",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/agent_run.py",
+    "find": "    await agent_router.check_turn_gates(ctx.workspace_id, ctx.user_id)\n",
+    "replace": "",
+    "tests": [
+      "tests/cloud/public_mcp/test_write_tools.py"
+    ]
+  },
+  {
+    "label": "a refused turn leaves its session behind",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/agent_run.py",
+    "find": "            await sessions_service.delete(rctx, session.id)",
+    "replace": "            pass",
     "tests": [
       "tests/cloud/public_mcp/test_write_tools.py"
     ]
