@@ -1180,6 +1180,7 @@ class TestGrowthRouteRbac:
             ("POST", "/growth/icps/{icp_id}/pulse/prospects"): "growth.write",
             ("POST", "/growth/prospects/{prospect_id}/signals"): "growth.write",
             ("GET", "/growth/social/pulse"): "growth.read",
+            ("GET", "/growth/social/format-refs"): "growth.read",
             ("POST", "/growth/social/pulse/refresh"): "growth.write",
             ("POST", "/growth/social/pulse/use"): "growth.write",
             ("POST", "/growth/social/ideas/{idea_id}/unschedule"): "growth.write",

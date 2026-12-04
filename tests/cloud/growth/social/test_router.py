@@ -13,11 +13,13 @@
 # analyze success / failure / raise / description-only / 422 with neither /
 # 404 / 503; complete 422 then success; ideas generate (409 before complete,
 # 503 with no writer, 502 on failure), list by status, patch status and copy;
-# tenant isolation for profile and ideas, and a cross-tenant idea patch 404.
+# tenant isolation for profile and ideas, and a cross-tenant idea patch 404;
+# ``GET /format-refs``: empty while the switch is off, every stored field mapped,
+# workspace-scoped, and the same 404 / member access as ``GET /pulse``.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 import pytest
@@ -37,6 +39,7 @@ from pocketpaw_ee.cloud.growth.social.domain import (
     SocialAnalysis,
     SocialProfile,
 )
+from pocketpaw_ee.cloud.growth.social.format_refs import SWITCH_ENV, FormatReference
 from pocketpaw_ee.cloud.growth.social.ideas import (
     clean_svg,
     set_production_ideas_fn,
@@ -55,6 +58,7 @@ from pocketpaw_ee.cloud.growth.social.pulse import (
 )
 from pocketpaw_ee.cloud.growth.social.router import router as social_router
 from pocketpaw_ee.cloud.license import require_license
+from pocketpaw_ee.cloud.models.format_refs import FormatRefs
 
 BASE = "/api/v1/growth/social"
 PROFILE = f"{BASE}/profile"
@@ -925,3 +929,120 @@ async def test_pulse_unavailable_provider_is_a_503(w1):
     await _complete(w1)
     resp = await w1.post(f"{BASE}/pulse/refresh", json={})
     assert resp.status_code == 503 and resp.json()["error"]["code"] == "social.pulse_unavailable"
+
+
+# ---------------------------------------------------------------------------
+# Format references
+# ---------------------------------------------------------------------------
+
+FORMAT_REFS = f"{BASE}/format-refs"
+
+_REF = FormatReference(
+    ref="r1",
+    slug="duolingo-owl-skit",
+    url="https://www.ugcformats.com/p/duolingo-owl-skit",
+    brand="Duolingo",
+    kind="carousel",
+    hook="POV: the owl found your streak",
+    hook_type="POV",
+    style="Skit",
+    views=1_200_000,
+    reach=14.5,
+    beats=["Owl appears", "Streak saved"],
+    why_close="Same daily-habit payoff",
+    borrow="Open on the mascot",
+    collected_on=date(2026, 12, 1),
+)
+
+
+async def _store_refs(workspace: str, profile: str, refs: list[FormatReference]) -> None:
+    await FormatRefs(
+        workspace=workspace,
+        profile=profile,
+        refs=[r.model_dump(mode="json") for r in refs],
+        refreshed_at=datetime(2026, 12, 2, 9, 30, tzinfo=UTC),
+    ).insert()
+
+
+@pytest.mark.asyncio
+async def test_format_refs_are_empty_while_the_switch_is_off(w1, monkeypatch):
+    monkeypatch.delenv(SWITCH_ENV, raising=False)
+    pid = (await _complete(w1))["id"]
+    await _store_refs("w1", pid, [_REF])
+    resp = await w1.get(FORMAT_REFS, params={"profile_id": pid})
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"items": [], "refreshed_at": None}
+
+
+@pytest.mark.asyncio
+async def test_format_refs_are_empty_before_the_first_refresh(w1, monkeypatch):
+    monkeypatch.setenv(SWITCH_ENV, "1")
+    await _complete(w1)
+    assert (await w1.get(FORMAT_REFS)).json() == {"items": [], "refreshed_at": None}
+
+
+@pytest.mark.asyncio
+async def test_stored_format_refs_map_every_field(w1, monkeypatch):
+    # Every FormatReference field is set, so a new field fails here until it is decided on.
+    assert _REF.model_fields_set == set(FormatReference.model_fields)
+    monkeypatch.setenv(SWITCH_ENV, "1")
+    pid = (await _complete(w1))["id"]
+    await _store_refs("w1", pid, [_REF])
+    resp = await w1.get(FORMAT_REFS, params={"profile_id": pid})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["refreshed_at"] == "2026-12-02T09:30:00+00:00"
+    assert len(body["items"]) == 1
+    item = body["items"][0]
+    assert item["label"] == "Duolingo \u00b7 POV hook"
+    assert item["url"] == _REF.url
+    assert item["brand"] == _REF.brand
+    assert item["hook"] == _REF.hook
+    assert item["hook_type"] == _REF.hook_type
+    assert item["style"] == _REF.style
+    assert item["why_close"] == _REF.why_close
+    assert item["borrow"] == _REF.borrow
+    assert item["views"] == 1_200_000
+    assert item["reach"] == 14.5
+    # ref, slug, kind, beats and collected_on stay server-side.
+    assert set(item) == {
+        "label",
+        "url",
+        "brand",
+        "hook",
+        "hook_type",
+        "style",
+        "why_close",
+        "borrow",
+        "views",
+        "reach",
+    }
+
+
+@pytest.mark.asyncio
+async def test_format_refs_are_scoped_to_the_workspace(w1, w2, monkeypatch):
+    monkeypatch.setenv(SWITCH_ENV, "1")
+    pid = (await _complete(w1))["id"]
+    await _store_refs("w1", pid, [_REF])
+    # Another workspace cannot reach w1's profile: the same 404 as GET /pulse.
+    assert (await w2.get(FORMAT_REFS, params={"profile_id": pid})).status_code == 404
+    assert (await w2.get(FORMAT_REFS)).status_code == 404
+    # Refs stored under w2 for the same profile id never reach w1.
+    other = _REF.model_copy(update={"brand": "Other"})
+    await (await FormatRefs.find_one({"workspace": "w1", "profile": pid})).delete()
+    await _store_refs("w2", pid, [other])
+    assert (await w1.get(FORMAT_REFS, params={"profile_id": pid})).json() == {
+        "items": [],
+        "refreshed_at": None,
+    }
+
+
+@pytest.mark.asyncio
+async def test_format_refs_auth_matches_pulse(mongo_db, monkeypatch):
+    monkeypatch.setenv(SWITCH_ENV, "1")
+    async with await _client("w1", role="member") as member:
+        assert (await member.get(FORMAT_REFS)).status_code == 404
+        assert (await member.get(f"{BASE}/pulse")).status_code == 404
+        assert (await member.put(PROFILE, json=_COMPLETE)).status_code == 200
+        assert (await member.get(FORMAT_REFS)).status_code == 200
+        assert (await member.get(f"{BASE}/pulse")).status_code == 200
