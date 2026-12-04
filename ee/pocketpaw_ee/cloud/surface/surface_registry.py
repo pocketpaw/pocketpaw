@@ -50,6 +50,7 @@ from pocketpaw_ee.cloud.surface.handlers import (
     browser,
     calendar,
     code,
+    companion,
     concierge,
     files,
     game,
@@ -1053,6 +1054,8 @@ SURFACES: list[SurfaceSpec] = [
     SurfaceSpec(SurfaceKind.KNOWLEDGE, _route_for(SurfaceKind.KNOWLEDGE), knowledge.build_preamble),
     SurfaceSpec(SurfaceKind.CALENDAR, _route_for(SurfaceKind.CALENDAR), calendar.build_preamble),
     SurfaceSpec(SurfaceKind.CHAT, _route_for(SurfaceKind.CHAT), chat_handler.build_preamble),
+    # Companion mode: a toggle on /chat, not a route. Ripple-on default profile.
+    SurfaceSpec(SurfaceKind.COMPANION, _route_for(SurfaceKind.COMPANION), companion.build_preamble),
     SurfaceSpec(SurfaceKind.QUICKASK, _route_for(SurfaceKind.QUICKASK), quickask.build_preamble),
     SurfaceSpec(SurfaceKind.SETTINGS, _route_for(SurfaceKind.SETTINGS), settings.build_preamble),
     SurfaceSpec(SurfaceKind.SIDEPANEL, _route_for(SurfaceKind.SIDEPANEL), sidepanel.build_preamble),

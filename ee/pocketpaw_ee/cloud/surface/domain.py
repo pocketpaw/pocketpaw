@@ -55,6 +55,7 @@ class SurfaceKind(StrEnum):
     KNOWLEDGE = "knowledge"
     CALENDAR = "calendar"
     CHAT = "chat"
+    COMPANION = "companion"  # /chat with the companion toggle on (a mode, not a route)
     QUICKASK = "quickask"
     SETTINGS = "settings"
     SIDEPANEL = "sidepanel"
