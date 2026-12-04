@@ -29,8 +29,8 @@
   {
     "label": "edit_site runs on another workspace's site instead of answering not found",
     "file": "ee/pocketpaw_ee/cloud/public_mcp/agent_run.py",
-    "find": "        if site is None:\n            raise LookupError(site_id)\n        pocket_id = site.pocket_id",
-    "replace": "        pocket_id = site.pocket_id if site is not None else site_id",
+    "find": "            raise SiteNotFound(site_id)\n        pocket_id = site.pocket_id",
+    "replace": "            pass\n        pocket_id = site.pocket_id if site is not None else site_id",
     "tests": [
       "tests/cloud/public_mcp/test_write_tools.py"
     ]
@@ -103,6 +103,15 @@
     "file": "ee/pocketpaw_ee/cloud/public_mcp/agent_run.py",
     "find": "            return site.id\n    return None",
     "replace": "            return None\n    return None",
+    "tests": [
+      "tests/cloud/public_mcp/test_write_tools.py"
+    ]
+  },
+  {
+    "label": "a publish whose build is still queued is reported as live",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/tools/publish_site.py",
+    "find": "url = safe_url(getattr(doc, \"url\", None)) if getattr(doc, \"deployed\", False) else None",
+    "replace": "url = safe_url(getattr(doc, \"url\", None))",
     "tests": [
       "tests/cloud/public_mcp/test_write_tools.py"
     ]

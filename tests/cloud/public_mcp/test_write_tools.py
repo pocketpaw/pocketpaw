@@ -127,6 +127,12 @@ async def test_refused_run_is_a_plain_message_with_top_up_link(oauth, turns, exc
         assert leak not in dumped
 
 
+async def test_edit_internal_key_error_is_not_reported_as_not_found(oauth, turns):
+    turns.state["raise"] = KeyError("x")
+    res = await _call(oauth(scopes=WRITE), "edit_site", {"site_id": "s2", "instruction": "x"})
+    assert res["isError"] is True and res["content"][0]["text"] != "Site not found."
+
+
 async def test_unexpected_run_error_is_generic(oauth, turns):
     turns.state["raise"] = RuntimeError("mongo exploded at host db-1")
     res = await _call(oauth(scopes=WRITE), "create_site", {"description": "A bakery"})
@@ -157,13 +163,13 @@ async def test_edit_other_workspace_site_is_not_found(oauth, turns):
 @pytest.fixture
 def published(monkeypatch):
     calls: list[dict] = []
-    state = {"raise": None}
+    state = {"raise": None, "deployed": True}
 
     async def fake_publish(**kw):
         calls.append(kw)
         if state["raise"] is not None:
             raise state["raise"]
-        return SimpleNamespace(url="https://dentist.example", deployed=True)
+        return SimpleNamespace(url="https://dentist.example", deployed=state["deployed"])
 
     monkeypatch.setattr("pocketpaw_ee.sites.service.publish_pocket", fake_publish)
     return SimpleNamespace(calls=calls, state=state)
@@ -171,10 +177,22 @@ def published(monkeypatch):
 
 async def test_publish_calls_publish_pocket_without_recurring_charge(oauth, published):
     res = await _call(oauth(scopes=ALL), "publish_site", {"site_id": "s1"})
-    assert res["structuredContent"] == {"site_id": "s1", "live_url": "https://dentist.example"}
+    assert res["structuredContent"] == {
+        "site_id": "s1",
+        "live_url": "https://dentist.example",
+        "status": "published",
+    }
     assert "https://dentist.example" in res["content"][0]["text"]
     (kw,) = published.calls
     assert kw == {"workspace_id": "ws-a", "user_id": "u1", "pocket_id": "p-s1"}
+
+
+async def test_publish_still_building_does_not_claim_live(oauth, published):
+    published.state["deployed"] = False
+    res = await _call(oauth(scopes=ALL), "publish_site", {"site_id": "s1"})
+    assert res["structuredContent"] == {"site_id": "s1", "live_url": None, "status": "building"}
+    text = res["content"][0]["text"]
+    assert "live at" not in text and "get_site" in text
 
 
 async def test_publish_other_workspace_site_is_not_found(oauth, published):

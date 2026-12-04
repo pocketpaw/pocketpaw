@@ -26,6 +26,11 @@ from pocketpaw_ee.cloud.public_mcp.tools.sites_view import (
     workspace_sites,
 )
 
+
+class SiteNotFound(Exception):
+    """``site_id`` is not a site of the token's workspace."""
+
+
 # Stays under the 5 s the create tool promises, including the run start itself.
 MINT_WAIT_S = 3.5
 MINT_POLL_S = 0.5
@@ -42,7 +47,7 @@ async def start_site_run(
     ctx: PublicMcpContext, prompt: str, site_id: str | None = None
 ) -> str | None:
     """Start the site agent on ``prompt``. Returns the site id, or None when a new
-    site has not been minted within ``MINT_WAIT_S``. Raises ``LookupError`` when
+    site has not been minted within ``MINT_WAIT_S``. Raises ``SiteNotFound`` when
     ``site_id`` is not a site of the token's workspace."""
     from pocketpaw_ee.cloud.chat import agent_router
     from pocketpaw_ee.cloud.chat.agent_schemas import CloudAgentChatRequest
@@ -53,7 +58,7 @@ async def start_site_run(
     if site_id:
         site = await find_site(ctx.workspace_id, site_id)
         if site is None:
-            raise LookupError(site_id)
+            raise SiteNotFound(site_id)
         pocket_id = site.pocket_id
     session = await sessions_service.create(
         sessions_service.legacy_ctx(ctx.user_id, ctx.workspace_id),

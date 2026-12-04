@@ -20,7 +20,7 @@ async def run(pctx, site_id: str, instruction: str) -> CallToolResult:
         return error_result("Say what to change.")
     try:
         await agent_run.start_site_run(pctx, instruction.strip(), site_id=site_id)
-    except LookupError:
+    except agent_run.SiteNotFound:
         return error_result("Site not found.")
     except Exception as exc:
         message = agent_run.refusal_message(exc)

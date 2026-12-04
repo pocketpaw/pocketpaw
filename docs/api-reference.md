@@ -12467,7 +12467,7 @@ agent is still writing (`generation` `generating` or `waiting`) reads as
 |------|-------|-------------|-----------|--------------------|
 | `create_site` | `sites:write` | not read-only, not destructive, closed world | `description`, `name` (optional) | `{"site_id": ..., "status": "building"}` |
 | `edit_site` | `sites:write` | not read-only, not destructive, closed world | `site_id`, `instruction` | `{"site_id": ..., "status": "building"}` |
-| `publish_site` | `sites:publish` | destructive, open world | `site_id` | `{"site_id": ..., "live_url": ...}` |
+| `publish_site` | `sites:publish` | destructive, open world | `site_id` | `{"site_id": ..., "live_url": ..., "status": ...}` |
 
 `create_site` and `edit_site` start our site agent through
 `public_mcp.agent_run.start_site_run`, which opens a fresh chat session and starts
@@ -12475,14 +12475,16 @@ the turn on the sites surface through `agent_router.start_agent_turn`, the same
 function `POST /cloud/chat/{scope}/{scope_id}/agent` uses. The credit, plan, guest
 and daily-turn gates and the run's metering are therefore the chat path's. A new
 site is minted by the agent's own create tool during the run, so `create_site`
-waits up to 3.5 s for it: the result carries its `site_id` when it appeared in
-time, or `site_id: null` and a pointer to `list_sites` when it did not. Follow
+waits up to 3.5 s for it. A real agent rarely mints the site that fast, so expect
+`site_id: null` with a pointer to `list_sites`; the id is returned only when the
+site appeared in time. Follow
 progress with `get_site`. `edit_site` runs the agent on the site's pocket (the
 sites edit surface).
 
 `publish_site` calls `sites.service.publish_pocket` without
 `purchase_authorized`, so it never starts a recurring charge, and returns the
-live URL. The pre-publish checks still apply.
+live URL with `status: "published"`. When the publish's build is still queued it
+returns `live_url: null` and `status: "building"`; `get_site` shows the URL later. The pre-publish checks still apply.
 
 A refused run or publish (out of credits, plan without Paw Sites, the daily run
 limit, the pre-publish checks) answers one plain sentence with `isError: true`

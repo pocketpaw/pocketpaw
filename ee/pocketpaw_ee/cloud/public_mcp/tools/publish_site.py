@@ -1,6 +1,7 @@
 # publish_site: puts a site live through ``sites.service.publish_pocket`` and
-# returns its live URL. It never passes ``purchase_authorized``, so the publish
-# cannot start a recurring charge. Another workspace's site is "not found".
+# returns its live URL, or "building" while the publish's build is still queued.
+# It never passes ``purchase_authorized``, so the publish cannot start a recurring
+# charge. Another workspace's site is "not found".
 
 from mcp.server.fastmcp import Context
 from mcp.types import CallToolResult, ToolAnnotations
@@ -32,9 +33,17 @@ async def run(pctx, site_id: str) -> CallToolResult:
         if message is None:
             raise
         return error_result(message)
-    url = safe_url(getattr(doc, "url", None))
-    summary = f"{site_name(site)} is live at {url}." if url else f"{site_name(site)} is published."
-    return tool_result(summary, {"site_id": site_id, "live_url": url})
+    url = safe_url(getattr(doc, "url", None)) if getattr(doc, "deployed", False) else None
+    if url is None:  # the build behind the publish is still running
+        return tool_result(
+            f"Publishing {site_name(site)} has started. Call get_site with {site_id} "
+            "for the live URL once it is up.",
+            {"site_id": site_id, "live_url": None, "status": "building"},
+        )
+    return tool_result(
+        f"{site_name(site)} is live at {url}.",
+        {"site_id": site_id, "live_url": url, "status": "published"},
+    )
 
 
 def register(mcp, call) -> None:
