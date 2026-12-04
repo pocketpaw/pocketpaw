@@ -1,0 +1,110 @@
+[
+  {
+    "label": "write tools stop needing sites:write, so a read-only token can start builds",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/server.py",
+    "find": "    \"create_site\": \"sites:write\",\n    \"edit_site\": \"sites:write\",",
+    "replace": "    \"create_site\": \"sites:read\",\n    \"edit_site\": \"sites:read\",",
+    "tests": [
+      "tests/cloud/public_mcp/test_write_tools.py"
+    ]
+  },
+  {
+    "label": "publish stops needing sites:publish, so a write token can put sites live",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/server.py",
+    "find": "    \"publish_site\": \"sites:publish\",",
+    "replace": "    \"publish_site\": \"sites:write\",",
+    "tests": [
+      "tests/cloud/public_mcp/test_write_tools.py"
+    ]
+  },
+  {
+    "label": "the per-tool scope gate never refuses",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/server.py",
+    "find": "        if needed and needed not in scopes:\n            return needed",
+    "replace": "        if needed and needed not in scopes:\n            continue",
+    "tests": [
+      "tests/cloud/public_mcp/test_write_tools.py"
+    ]
+  },
+  {
+    "label": "edit_site runs on another workspace's site instead of answering not found",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/agent_run.py",
+    "find": "        if site is None:\n            raise LookupError(site_id)\n        pocket_id = site.pocket_id",
+    "replace": "        pocket_id = site.pocket_id if site is not None else site_id",
+    "tests": [
+      "tests/cloud/public_mcp/test_write_tools.py"
+    ]
+  },
+  {
+    "label": "publish_site publishes another workspace's site",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/tools/publish_site.py",
+    "find": "    if site is None:\n        return error_result(\"Site not found.\")\n    from",
+    "replace": "    if site is None:\n        site = type(\"S\", (), {\"pocket_id\": site_id, \"name\": site_id})()\n    from",
+    "tests": [
+      "tests/cloud/public_mcp/test_write_tools.py"
+    ]
+  },
+  {
+    "label": "publish_site authorizes a recurring charge",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/tools/publish_site.py",
+    "find": "pocket_id=site.pocket_id\n        )",
+    "replace": "pocket_id=site.pocket_id, purchase_authorized=True\n        )",
+    "tests": [
+      "tests/cloud/public_mcp/test_write_tools.py"
+    ]
+  },
+  {
+    "label": "an out-of-credits refusal leaks the raw error instead of a plain message",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/agent_run.py",
+    "find": "        return \"This workspace is out of credits for site builds.\" + tail",
+    "replace": "        return str(exc)",
+    "tests": [
+      "tests/cloud/public_mcp/test_write_tools.py"
+    ]
+  },
+  {
+    "label": "refusals lose the top-up link",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/agent_run.py",
+    "find": "    tail = f\" Top up or change plan in Paw OS: {link}\" if link else \"\"",
+    "replace": "    tail = \"\"",
+    "tests": [
+      "tests/cloud/public_mcp/test_write_tools.py"
+    ]
+  },
+  {
+    "label": "any unexpected error is shown as-is to the caller",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/agent_run.py",
+    "find": "    if not isinstance(exc, CloudError):\n        return None",
+    "replace": "    if not isinstance(exc, CloudError):\n        return str(exc)",
+    "tests": [
+      "tests/cloud/public_mcp/test_write_tools.py"
+    ]
+  },
+  {
+    "label": "publish is no longer marked destructive",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/tools/publish_site.py",
+    "find": "readOnlyHint=False, destructiveHint=True, openWorldHint=True",
+    "replace": "readOnlyHint=False, destructiveHint=False, openWorldHint=True",
+    "tests": [
+      "tests/cloud/public_mcp/test_write_tools.py"
+    ]
+  },
+  {
+    "label": "a draft the agent is still writing reads as ready",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/tools/sites_view.py",
+    "find": "    if getattr(site, \"generation\", None) in (\"generating\", \"waiting\") and not site.deployed:",
+    "replace": "    if False:",
+    "tests": [
+      "tests/cloud/public_mcp/test_write_tools.py"
+    ]
+  },
+  {
+    "label": "create_site drops the minted site id, so the caller has nothing to follow",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/agent_run.py",
+    "find": "            return site.id\n    return None",
+    "replace": "            return None\n    return None",
+    "tests": [
+      "tests/cloud/public_mcp/test_write_tools.py"
+    ]
+  }
+]

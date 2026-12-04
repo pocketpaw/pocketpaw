@@ -12397,7 +12397,7 @@ check-in; set `max_runtime_s` to have paw-lens time it out.
 ## Public MCP endpoint
 
 A remote MCP server that lets outside AI apps (Claude, ChatGPT, Composio,
-Perplexity) read a workspace's Paw Sites. It is served by the cloud app at the
+Perplexity) read, build, change and publish a workspace's Paw Sites. It is served by the cloud app at the
 host root, not under `/api/v1`.
 
 | Path | Method | Auth |
@@ -12427,7 +12427,9 @@ without the field, is refused.
 - No token, unknown or expired token, or a token for another resource: `401`
   with `WWW-Authenticate: Bearer resource_metadata="<base>/.well-known/oauth-protected-resource/mcp", scope="sites:read"`.
 - A valid token without the needed scope: `403`, body
-  `{"error": "insufficient_scope", "scope": "sites:read", ...}`.
+  `{"error": "insufficient_scope", "scope": "sites:read", ...}`. Every request
+  needs `sites:read`; a `tools/call` of `create_site` or `edit_site` also needs
+  `sites:write`, and `publish_site` needs `sites:publish` (the 403 names it).
 - The token's user is inactive or no longer a member of the workspace: `401`.
 - `GET /mcp`: `405` (`Allow: POST`). Responses are stateless JSON; there is no
   SSE stream.
@@ -12441,7 +12443,7 @@ The endpoint sends no CORS headers: it is for server-side MCP clients.
 otherwise the token user's current workspace. Either way the user must be active
 and still a member of it, checked on every request.
 
-**Tools.** All need `sites:read` and are annotated `readOnlyHint: true`,
+**Read tools.** All need `sites:read` and are annotated `readOnlyHint: true`,
 `destructiveHint: false`, `openWorldHint: false`. Each result is a short text
 summary followed by structured content. No tool returns a site's page content.
 
@@ -12455,7 +12457,38 @@ summary followed by structured content. No tool returns a site's page content.
 the site's page in Paw OS (`POCKETPAW_FRONTEND_BASE_URL/sites/<id>`). Names are
 one line, capped at 120 characters. A URL is returned only when it is `https`
 (or `http` on a loopback host); otherwise the field is `null`. A site in
-another workspace answers "Site not found." with `isError: true`.
+another workspace answers "Site not found." with `isError: true`. A draft the
+agent is still writing (`generation` `generating` or `waiting`) reads as
+`building`.
+
+**Write tools.**
+
+| Tool | Scope | Annotations | Arguments | Structured content |
+|------|-------|-------------|-----------|--------------------|
+| `create_site` | `sites:write` | not read-only, not destructive, closed world | `description`, `name` (optional) | `{"site_id": ..., "status": "building"}` |
+| `edit_site` | `sites:write` | not read-only, not destructive, closed world | `site_id`, `instruction` | `{"site_id": ..., "status": "building"}` |
+| `publish_site` | `sites:publish` | destructive, open world | `site_id` | `{"site_id": ..., "live_url": ...}` |
+
+`create_site` and `edit_site` start our site agent through
+`public_mcp.agent_run.start_site_run`, which opens a fresh chat session and starts
+the turn on the sites surface through `agent_router.start_agent_turn`, the same
+function `POST /cloud/chat/{scope}/{scope_id}/agent` uses. The credit, plan, guest
+and daily-turn gates and the run's metering are therefore the chat path's. A new
+site is minted by the agent's own create tool during the run, so `create_site`
+waits up to 3.5 s for it: the result carries its `site_id` when it appeared in
+time, or `site_id: null` and a pointer to `list_sites` when it did not. Follow
+progress with `get_site`. `edit_site` runs the agent on the site's pocket (the
+sites edit surface).
+
+`publish_site` calls `sites.service.publish_pocket` without
+`purchase_authorized`, so it never starts a recurring charge, and returns the
+live URL. The pre-publish checks still apply.
+
+A refused run or publish (out of credits, plan without Paw Sites, the daily run
+limit, the pre-publish checks) answers one plain sentence with `isError: true`
+and, for the first three, the Paw OS billing link
+(`POCKETPAW_FRONTEND_BASE_URL/settings/billing`). Error codes, raw messages and
+stack text are never returned. Image and video generation is not exposed.
 
 Every `tools/call`, including an unknown tool or bad arguments, is recorded
 through the workspace audit (`workspace.agent.tool_executed`, tool server
@@ -12464,5 +12497,7 @@ through the workspace audit (`workspace.agent.tool_executed`, tool server
 client id (one cleaned line) and `ok` or `error`. Each refusal (401, 403, 405,
 413, 429) logs a fixed reason. Arguments and tokens are never logged.
 
-Smoke test against a running backend:
+Smoke test against a running LOCAL backend (never production):
 `MCP_URL=http://localhost:8888/mcp MCP_TOKEN=ppat_... uv run python scripts/public_mcp_smoke.py`.
+Add `SMOKE_CREATE="a one-page site for a bakery"` to also create a site and poll
+it until it is no longer building, and `SMOKE_PUBLISH=1` to publish it after.
