@@ -17,6 +17,9 @@
 # Brand Blueprint version the ideas agent followed (None when it had none).
 # ``play_id`` is the ``play:<id>`` unit the idea was made for (None when the
 # Blueprint had no acting play on its platform, and on older rows).
+# ``based_on_slug`` / ``based_on_url`` / ``based_on_label`` copy the format
+# reference the idea borrowed from when it was stored (so the link survives a
+# refresh of the references); all "" when it borrowed from none, and on older rows.
 #
 # Only ``ee.cloud.growth.social.service`` may import this doc class
 # (import-linter "Growth" contract).
@@ -63,6 +66,9 @@ class SocialIdea(TimestampedDocument):
     # The approved Blueprint version the agent followed; None when none was used.
     blueprint_version: int | None = None
     play_id: str | None = None
+    based_on_slug: str = ""
+    based_on_url: str = ""
+    based_on_label: str = ""
 
     class Settings:
         name = "growth_social_ideas"

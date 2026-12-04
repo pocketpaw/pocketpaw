@@ -46,6 +46,7 @@
 # (shared with the unit bodies).
 # A by-hand task: title 1..80 chars, optional http(s) ``link``, ``weekday`` 0..6 only
 # when weekly (an edit's merged pair is the service's check).
+# An idea's ``based_on`` is the format reference it borrowed from, or null.
 
 from __future__ import annotations
 
@@ -437,6 +438,8 @@ class SocialIdeaResponse(BaseModel):
     experiment_id: str = ""
     blueprint_version: int | None = None
     play_id: str | None = None
+    # The format reference the idea borrowed from; None when it borrowed from none.
+    based_on: IdeaBasedOn | None = None
     created_at: str | None
     updated_at: str | None
 
@@ -1411,3 +1414,13 @@ class FormatRefsResponse(BaseModel):
 
     items: list[FormatRefOut]
     refreshed_at: str | None
+
+
+class IdeaBasedOn(BaseModel):
+    """The format reference an idea borrowed from: a short label and its UGC Formats link."""
+
+    label: str
+    url: str
+
+
+SocialIdeaResponse.model_rebuild()
