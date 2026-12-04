@@ -232,6 +232,17 @@ async def run_turn(
     return metrics
 
 
+# Strong refs: the event loop only weak-refs tasks, so an unreferenced one can vanish mid-run.
+_background: set[asyncio.Task] = set()
+
+
+def _spawn(coro: Awaitable[Any]) -> None:
+    task = asyncio.ensure_future(coro)
+    _background.add(task)
+    task.add_done_callback(_background.discard)
+    task.add_done_callback(_log_task_error)
+
+
 def _log_task_error(task: asyncio.Task) -> None:
     if not task.cancelled() and task.exception() is not None:
         logger.error("companion: background task failed", exc_info=task.exception())
@@ -331,8 +342,7 @@ class _VoiceBrain:
             return
         ctx = turn["ctx"]
         if card:
-            task = asyncio.create_task(self._start_card_run(turn, card))
-            task.add_done_callback(_log_task_error)
+            _spawn(self._start_card_run(turn, card))
         if not reply:
             return
         from pocketpaw_ee.cloud.chat import message_service
@@ -349,10 +359,7 @@ class _VoiceBrain:
         if ctx.target_agent_id:
             from pocketpaw.agents.pool import get_agent_pool
 
-            task = asyncio.create_task(
-                get_agent_pool().observe(ctx.target_agent_id, turn["text"], reply)
-            )
-            task.add_done_callback(_log_task_error)
+            _spawn(get_agent_pool().observe(ctx.target_agent_id, turn["text"], reply))
 
     async def _start_card_run(self, turn: dict[str, Any], card: str) -> None:
         """The real agent run for a card hand-off; its reply lands in the thread on its own."""
