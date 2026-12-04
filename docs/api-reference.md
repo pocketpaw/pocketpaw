@@ -8906,7 +8906,7 @@ one of two ways. The discovery document advertises both
 - `POST /api/v1/oauth/register` (RFC 7591) takes a JSON body with
   `client_name` (up to 100 chars), `redirect_uris` (1 to 10, each up to 512
   chars, `https`, or `http` only on `localhost` / `127.0.0.1` / `[::1]`, no
-  fragment or userinfo), and optionally `grant_types` (`authorization_code`,
+  `#` anywhere and no userinfo; a loopback URI matches on any port), and optionally `grant_types` (`authorization_code`,
   `refresh_token`), `response_types` (`code`), `token_endpoint_auth_method`
   (`none`) and `scope` (`sites:*` only). It returns 201 with `client_id`,
   `client_id_issued_at`, the stored metadata and
@@ -8914,8 +8914,14 @@ one of two ways. The discovery document advertises both
   400 `invalid_redirect_uri` or `invalid_client_metadata`, and 429 once an
   address has registered `POCKETPAW_OAUTH_DCR_PER_HOUR` clients (default 20)
   in the last hour. The address is the rightmost `X-Forwarded-For` entry (one
-  trusted proxy assumed), else the socket peer. Registered clients persist in
-  `oauth_clients.json` beside the token file.
+  trusted proxy assumed), else the socket peer; IPv4 is limited per address,
+  IPv6 per /64. Registered clients persist in `oauth_clients.json` beside the
+  token file (rewritten atomically, off the event loop). At most 10,000 are
+  stored (503 `temporarily_unavailable` past that); a client that has not
+  completed a token exchange within 24 hours is pruned on load and when a
+  registration finds the store near the cap. Each registration writes an
+  `oauth_client_registered` audit event with the client_id, the IP bucket and
+  the length of `client_name`, never the metadata itself.
 - Client ID Metadata Documents: a `client_id` that is an `https` URL with a
   path (no query, fragment or userinfo) is fetched as the client's metadata. The
   fetch goes through `pocketpaw.security` (internal hosts refused, DNS pinned to
@@ -8927,7 +8933,8 @@ one of two ways. The discovery document advertises both
 Both kinds are untrusted, whoever consents (the owner included): `resource` is
 required and must be `<issuer>/mcp`, only `sites:*` scopes are allowed, a
 missing `scope` means `sites:read sites:write sites:publish`, and the consent
-page marks the app as unverified. The token endpoint does not look the client
+page marks the app as unverified and names the redirect host (registered
+clients) or the document's domain (metadata-document clients). The token endpoint does not look the client
 up again: codes and refresh tokens are bound to the client they were issued to,
 and an unknown client gets the same generic `invalid_grant`.
 
