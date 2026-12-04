@@ -29,10 +29,18 @@ REFRESH_TOKEN_TTL = timedelta(days=30)
 CODE_TTL = timedelta(minutes=10)
 
 
+_LOOPBACK = {"localhost", "127.0.0.1", "::1"}
+MAX_RESOURCE_LEN = 512
+
+
 def _valid_resource(resource: str) -> bool:
-    """RFC 8707: an absolute URI with no fragment."""
+    """RFC 8707 resource: absolute https URI (http only on loopback), no fragment."""
+    if len(resource) > MAX_RESOURCE_LEN:
+        return False
     parsed = urlparse(resource)
-    return bool(parsed.scheme and parsed.netloc) and not parsed.fragment
+    if not parsed.netloc or parsed.fragment:
+        return False
+    return parsed.scheme == "https" or (parsed.scheme == "http" and parsed.hostname in _LOOPBACK)
 
 
 class AuthorizationServer:
@@ -171,18 +179,24 @@ class AuthorizationServer:
         }, None
 
     def refresh(
-        self, refresh_token: str, resource: str | None = None
+        self, refresh_token: str, resource: str | None = None, client_id: str | None = None
     ) -> tuple[dict | None, str | None]:
         """Refresh an access token using a refresh token.
 
         The new token keeps the original ``resource``; asking for another one
-        is refused and leaves the old token pair intact.
+        is refused and leaves the old token pair intact. A refresh token expires
+        REFRESH_TOKEN_TTL after it was issued (each refresh issues a new one).
+        A ``client_id``, when given, must be the client the token was issued to.
 
         Returns (token_dict, error).
         """
         old_token = self.storage.get_token_by_refresh(refresh_token)
         if old_token is None or old_token.revoked:
             return None, "invalid_refresh_token"
+        if datetime.now(UTC) - old_token.created_at > REFRESH_TOKEN_TTL:
+            return None, "invalid_refresh_token"
+        if client_id is not None and client_id != old_token.client_id:
+            return None, "client_mismatch"
 
         if resource is not None and resource != old_token.resource:
             return None, "invalid_target"

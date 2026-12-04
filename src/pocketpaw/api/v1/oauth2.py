@@ -22,6 +22,8 @@
 # application/x-www-form-urlencoded (RFC 6749 clients such as MCP hosts). A
 # request that is form-encoded or carries ``resource`` gets RFC 6749 errors
 # (``{"error", "error_description"}``); plain JSON keeps ``{"detail": ...}``.
+# Repeated form parameters are ``invalid_request``; every grant failure shares
+# one generic ``invalid_grant`` description. RFC refreshes must name the client.
 
 from __future__ import annotations
 
@@ -308,6 +310,7 @@ async def authorize_consent(request: Request):
 
 _FORM = "application/x-www-form-urlencoded"
 # Internal error strings -> RFC 6749 section 5.2 codes.
+_GRANT_DESCRIPTION = "The grant is invalid, expired, revoked, or was issued to another client."
 _GRANT_ERRORS = {
     "invalid_code",
     "code_already_used",
@@ -322,7 +325,8 @@ _GRANT_ERRORS = {
 def _oauth_error(error: str, description: str = "") -> JSONResponse:
     """RFC 6749 error response. ``invalid_client`` is 401, the rest 400."""
     if error in _GRANT_ERRORS:
-        error, description = "invalid_grant", description or error
+        # One generic text: distinct reasons would be a code/token validity oracle.
+        error, description = "invalid_grant", _GRANT_DESCRIPTION
     content = {"error": error}
     if description:
         content["error_description"] = description
@@ -333,11 +337,18 @@ def _oauth_error(error: str, description: str = "") -> JSONResponse:
     )
 
 
+class _DuplicateParam(Exception):
+    """A form-encoded request repeated a parameter (RFC 6749 3.1: invalid_request)."""
+
+
 async def _read_body(request: Request) -> tuple[dict, bool]:
     """Return (fields, is_form). JSON parse failures raise FastAPI's usual 422."""
     if request.headers.get("content-type", "").split(";")[0].strip() == _FORM:
         form = await request.form()
-        return {k: str(v) for k, v in form.items()}, True
+        items = form.multi_items()
+        if len({k for k, _ in items}) != len(items):
+            raise _DuplicateParam
+        return {k: str(v) for k, v in items}, True
     try:
         data = await request.json()
     except ValueError:
@@ -376,7 +387,10 @@ async def token_exchange(request: Request):
     """Exchange authorization code or refresh token for access token."""
     from pocketpaw.api.oauth2.server import get_oauth_server
 
-    data, is_form = await _read_body(request)
+    try:
+        data, is_form = await _read_body(request)
+    except _DuplicateParam:
+        return _oauth_error("invalid_request", "duplicate parameter")
     if is_form or data.get("resource") is not None:
         return _oauth_token(data)
     body = _validate(TokenRequest, data)
@@ -399,7 +413,9 @@ async def token_exchange(request: Request):
     elif body.grant_type == "refresh_token":
         if not body.refresh_token:
             raise HTTPException(status_code=400, detail="refresh_token is required")
-        result, error = server.refresh(body.refresh_token, resource=body.resource)
+        result, error = server.refresh(
+            body.refresh_token, resource=body.resource, client_id=body.client_id
+        )
     else:
         raise HTTPException(status_code=400, detail="Unsupported grant_type")
 
@@ -428,10 +444,13 @@ def _oauth_token(data: dict) -> JSONResponse:
             resource=None if resource is None else str(resource),
         )
     elif grant_type == "refresh_token":
-        if not data.get("refresh_token"):
-            return _oauth_error("invalid_request", "missing refresh_token")
+        missing = [k for k in ("refresh_token", "client_id") if not data.get(k)]
+        if missing:
+            return _oauth_error("invalid_request", f"missing {', '.join(missing)}")
         result, error = server.refresh(
-            str(data["refresh_token"]), resource=None if resource is None else str(resource)
+            str(data["refresh_token"]),
+            resource=None if resource is None else str(resource),
+            client_id=str(data["client_id"]),
         )
     elif not grant_type:
         return _oauth_error("invalid_request", "missing grant_type")
@@ -458,7 +477,10 @@ async def revoke_token(request: Request):
     """Revoke an access or refresh token (RFC 7009 for form-encoded requests)."""
     from pocketpaw.api.oauth2.server import get_oauth_server
 
-    data, is_form = await _read_body(request)
+    try:
+        data, is_form = await _read_body(request)
+    except _DuplicateParam:
+        return _oauth_error("invalid_request", "duplicate parameter")
     if is_form:
         if not data.get("token"):
             return _oauth_error("invalid_request", "missing token")

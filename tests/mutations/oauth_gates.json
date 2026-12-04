@@ -1,0 +1,155 @@
+[
+  {
+    "label": "consent POST accepts a signed-out caller",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "    who = _principal(request)\n    if who is None:\n        return _page(*_SIGNED_OUT)\n    server = get_oauth_server()",
+    "replace": "    who = (\"owner\", None)\n    server = get_oauth_server()",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  },
+  {
+    "label": "consent POST skips the CSRF check",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "    if not _check_csrf(str(form.get(\"csrf_token\", \"\")), who[0], fields):",
+    "replace": "    if False:",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  },
+  {
+    "label": "CSRF token can be replayed",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "    if exp < now or nonce in _used_csrf:",
+    "replace": "    if exp < now:",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  },
+  {
+    "label": "consent redirects to an unvalidated redirect_uri",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "        return _page(*_BAD_CLIENT)",
+    "replace": "        pass",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  },
+  {
+    "label": "consent page reflects redirect_uri unescaped",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "        redirect_uri=esc(redirect_uri),",
+    "replace": "        redirect_uri=redirect_uri,",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  },
+  {
+    "label": "consent page reflects state unescaped",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "        state=esc(state),",
+    "replace": "        state=state,",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  },
+  {
+    "label": "consenting user not stamped on the token",
+    "file": "src/pocketpaw/api/oauth2/server.py",
+    "find": "            user_id=auth_code.user_id,",
+    "replace": "            user_id=None,",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  },
+  {
+    "label": "unbound lookup accepts resource-bound tokens",
+    "file": "src/pocketpaw/api/oauth2/server.py",
+    "find": "        if token is None or token.resource is not None:",
+    "replace": "        if token is None:",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  },
+  {
+    "label": "exchange ignores a mismatched resource",
+    "file": "src/pocketpaw/api/oauth2/server.py",
+    "find": "        if resource is not None and resource != auth_code.resource:",
+    "replace": "        if False:",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  },
+  {
+    "label": "resource accepts any scheme",
+    "file": "src/pocketpaw/api/oauth2/server.py",
+    "find": "    return parsed.scheme == \"https\" or (parsed.scheme == \"http\" and parsed.hostname in _LOOPBACK)",
+    "replace": "    return True",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  },
+  {
+    "label": "refresh token never expires",
+    "file": "src/pocketpaw/api/oauth2/server.py",
+    "find": "        if datetime.now(UTC) - old_token.created_at > REFRESH_TOKEN_TTL:",
+    "replace": "        if False:",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  },
+  {
+    "label": "refresh accepts another client's token",
+    "file": "src/pocketpaw/api/oauth2/server.py",
+    "find": "        if client_id is not None and client_id != old_token.client_id:",
+    "replace": "        if False:",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  },
+  {
+    "label": "HTTP middleware accepts resource-bound tokens",
+    "file": "src/pocketpaw/dashboard_auth.py",
+    "find": "oauth_token = server.verify_unbound_access_token(oauth_value)",
+    "replace": "oauth_token = server.verify_access_token(oauth_value)",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  },
+  {
+    "label": "WS scope handshake accepts resource-bound tokens",
+    "file": "src/pocketpaw/dashboard_auth.py",
+    "find": "                if get_oauth_server().verify_unbound_access_token(t) is not None:\n                    return True\n            except Exception:\n                pass",
+    "replace": "                if get_oauth_server().verify_access_token(t) is not None:\n                    return True\n            except Exception:\n                pass",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  },
+  {
+    "label": "cookie login accepts resource-bound tokens",
+    "file": "src/pocketpaw/dashboard_auth.py",
+    "find": "if get_oauth_server().verify_unbound_access_token(submitted) is not None:",
+    "replace": "if get_oauth_server().verify_access_token(submitted) is not None:",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  },
+  {
+    "label": "v1 cookie login accepts resource-bound tokens",
+    "file": "src/pocketpaw/api/v1/auth.py",
+    "find": "if get_oauth_server().verify_unbound_access_token(submitted) is not None:",
+    "replace": "if get_oauth_server().verify_access_token(submitted) is not None:",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  },
+  {
+    "label": "dashboard_ws accepts resource-bound tokens",
+    "file": "src/pocketpaw/dashboard_ws.py",
+    "find": "if get_oauth_server().verify_unbound_access_token(t) is not None:",
+    "replace": "if get_oauth_server().verify_access_token(t) is not None:",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  }
+]

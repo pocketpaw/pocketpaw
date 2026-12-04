@@ -8828,17 +8828,33 @@ third-party MCP clients. Code flow only, public clients only, PKCE `S256` only.
 | Route | Purpose |
 |-------|---------|
 | `GET /.well-known/oauth-authorization-server` | RFC 8414 metadata. Host root, not `/api/v1`. No auth. |
-| `GET /api/v1/oauth/authorize` | Consent page. |
-| `POST /api/v1/oauth/authorize/consent` | Consent form post. Redirects to `redirect_uri`. |
+| `GET /api/v1/oauth/authorize` | Consent page. Signed-in principal required. |
+| `POST /api/v1/oauth/authorize/consent` | Consent form post. Signed-in principal + CSRF token. Redirects to `redirect_uri`. |
 | `POST /api/v1/oauth/token` | `authorization_code` or `refresh_token` grant. JSON or form-encoded. |
 | `POST /api/v1/oauth/revoke` | Revoke an access (`ppat_`) or refresh (`pprt_`) token. JSON or form-encoded (RFC 7009). |
+
+**Who can consent.** Both consent routes need a signed-in principal: the
+instance owner (dashboard session cookie, master token, or a genuine localhost
+request on a self-hosted install) or a cloud user resolved by the EE auth bridge
+(`paw_auth`). API keys and OAuth tokens cannot consent. Signed out, both routes
+return a 401 HTML page, never a code. The page carries a `csrf_token` (HMAC over
+the principal and every form field, 10 minute TTL, single use); the post without
+a matching one gets a 403 page. An unknown `client_id` or unregistered
+`redirect_uri` gets a 400 page, never a redirect. Both pages send
+`Cache-Control: no-store`. The consenting cloud user's id becomes the code's and
+the tokens' `user_id`; the instance owner leaves it `None`.
 
 **Request and error formats.** Both endpoints take a JSON body (what the desktop
 app sends) or `application/x-www-form-urlencoded` (what RFC 6749 clients such as
 MCP hosts send). A token request that is form-encoded or carries `resource` gets
 RFC 6749 errors: 400 with `{"error": ..., "error_description": ...}` (codes
 `invalid_request`, `invalid_grant`, `unsupported_grant_type`, `invalid_target`,
-`invalid_scope`), and its responses carry `Cache-Control: no-store`. A plain JSON
+`invalid_scope`), and its responses carry `Cache-Control: no-store`. Every
+`invalid_grant` shares one generic `error_description`. A repeated form
+parameter is `invalid_request`. An RFC refresh must send `client_id`, and it must
+be the client the token was issued to (a desktop JSON refresh may omit it).
+Refresh tokens expire 30 days after they were issued; each refresh issues a new
+one. A plain JSON
 request without `resource` keeps the original shape: 400 `{"detail": "<reason>"}`,
 or 422 for a body that fails validation.
 
@@ -8858,7 +8874,8 @@ metadata names. Production must set it to the public API origin.
 and error redirects) carries `iss=<issuer>`, the same value the metadata lists.
 
 **`resource` (RFC 8707).** `GET /oauth/authorize` and `POST /oauth/token` take an
-optional `resource`: an absolute URI with no fragment, else the redirect carries
+optional `resource`: an `https` URI (`http` only for localhost, 127.0.0.1 or
+::1), no fragment, at most 512 characters, else the redirect carries
 `error=invalid_target`. The value travels through the consent form into the
 authorization code and onto the access and refresh tokens. At the token
 endpoint, a `resource` that differs from the authorized one is refused with 400

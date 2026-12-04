@@ -644,6 +644,7 @@ class TestDiscoveryAndResource:
             json={
                 "grant_type": "refresh_token",
                 "refresh_token": resp.json()["refresh_token"],
+                "client_id": "test-mcp",
                 "resource": "https://evil.example/mcp",
             },
         )
@@ -697,6 +698,7 @@ def _fresh_limiters():
     api_limiter._buckets.clear()
 
 
+GENERIC_GRANT = "The grant is invalid, expired, revoked, or was issued to another client."
 EMPTY_FORM = {"content": b"", "headers": {"content-type": "application/x-www-form-urlencoded"}}
 
 
@@ -742,7 +744,11 @@ class TestRfcTokenEndpoint:
 
         resp = client.post(
             "/api/v1/oauth/token",
-            data={"grant_type": "refresh_token", "refresh_token": body["refresh_token"]},
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": body["refresh_token"],
+                "client_id": "test-mcp",
+            },
         )
         assert resp.status_code == 200
         new = resp.json()
@@ -763,11 +769,11 @@ class TestRfcTokenEndpoint:
                     "code_verifier": "y",
                     "client_id": "test-mcp",
                 },
-                {"error": "invalid_grant", "error_description": "invalid_code"},
+                {"error": "invalid_grant", "error_description": GENERIC_GRANT},
             ),
             (
-                {"grant_type": "refresh_token", "refresh_token": "pprt_nope"},
-                {"error": "invalid_grant", "error_description": "invalid_refresh_token"},
+                {"grant_type": "refresh_token", "refresh_token": "pprt_nope", "client_id": "c"},
+                {"error": "invalid_grant", "error_description": GENERIC_GRANT},
             ),
             ({"grant_type": "password"}, {"error": "unsupported_grant_type"}),
             (
@@ -803,6 +809,7 @@ class TestRfcTokenEndpoint:
             data={
                 "grant_type": "refresh_token",
                 "refresh_token": body["refresh_token"],
+                "client_id": "test-mcp",
                 "resource": "https://evil.example/mcp",
             },
         )
@@ -1069,3 +1076,178 @@ class TestConsentCsrf:
         app.include_router(router, prefix="/api/v1")
         resp = self._post(TestClient(app), dict(self.FORM))
         assert resp.status_code == 401
+
+
+# ============ Review must-fixes and hardening ============
+
+
+def _ws_scope(token):
+    return {
+        "type": "websocket",
+        "path": "/ws",
+        "query_string": f"token={token}".encode(),
+        "headers": [],
+        "client": ("10.0.0.9", 5000),
+    }
+
+
+class TestWebSocketAudience:
+    def _tokens(self, server, mcp_client):
+        bound, _ = _issue(
+            server, "test-mcp", "https://client.example/cb", "sites:read", MCP_RESOURCE
+        )
+        plain, _ = _issue(server, "pocketpaw-desktop", "tauri://oauth-callback", "chat")
+        return bound["access_token"], plain["access_token"]
+
+    def test_ws_scope_handshake_refuses_bound_token(self, server, mcp_client, monkeypatch):
+        import pocketpaw.api.oauth2.server as mod
+        import pocketpaw.dashboard_auth as da
+
+        monkeypatch.setattr(mod, "_server", server)
+        monkeypatch.setattr(da, "_is_genuine_localhost", lambda r: False)
+        bound, plain = self._tokens(server, mcp_client)
+        assert da._ws_scope_auth_ok(_ws_scope(bound)) is False
+        assert da._ws_scope_auth_ok(_ws_scope(plain)) is True
+
+    async def test_dashboard_ws_refuses_bound_token(self, server, mcp_client, monkeypatch):
+        from unittest.mock import AsyncMock, MagicMock
+
+        import pocketpaw.api.oauth2.server as mod
+        from pocketpaw.dashboard_ws import websocket_handler
+        from pocketpaw.security.rate_limiter import ws_limiter
+
+        monkeypatch.setattr(mod, "_server", server)
+        ws_limiter._buckets.clear()
+        bound, _ = self._tokens(server, mcp_client)
+        ws = MagicMock()
+        ws.client.host = "10.0.0.9"
+        ws.headers = {}
+        ws.cookies = {}
+        ws.close = AsyncMock()
+        ws.accept = AsyncMock()
+        await websocket_handler(
+            ws,
+            bound,
+            None,
+            _is_genuine_localhost_fn=lambda w: False,
+            _get_access_token_fn=lambda: "master-xyz",
+        )
+        ws.close.assert_awaited_once()
+        assert ws.close.await_args.kwargs["code"] == 4003
+
+
+class TestConsentNoOpenRedirect:
+    @pytest.mark.parametrize("action", ["deny", "allow"])
+    def test_unregistered_redirect_uri_renders_page(self, client, action):
+        resp = client.post(
+            "/api/v1/oauth/authorize/consent",
+            data={
+                "action": action,
+                "client_id": "pocketpaw-desktop",
+                "redirect_uri": "https://evil.example/x",
+                "scope": "chat",
+                "code_challenge": "c" * 43,
+                "state": "s",
+            },
+            follow_redirects=False,
+        )
+        assert resp.status_code == 400
+        assert "location" not in resp.headers
+
+    def test_unknown_client_renders_page(self, client):
+        resp = client.post(
+            "/api/v1/oauth/authorize/consent",
+            data={"action": "deny", "client_id": "nope", "redirect_uri": "https://evil.example/x"},
+            follow_redirects=False,
+        )
+        assert resp.status_code == 400
+        assert "location" not in resp.headers
+
+    def test_redirect_uri_is_escaped_on_consent_page(self, client):
+        # Loopback redirects match on path only, so the query reaches the page.
+        uri = 'http://localhost:5555/?a="><script>alert(1)</script>'
+        resp = client.get(
+            "/api/v1/oauth/authorize",
+            params={"client_id": "pocketpaw-desktop", "redirect_uri": uri, "code_challenge": "c"},
+        )
+        assert resp.status_code == 200
+        assert "<script>" not in resp.text
+        assert "&quot;&gt;&lt;script&gt;" in resp.text
+
+    def test_consent_page_not_cached(self, client):
+        resp = client.get(
+            "/api/v1/oauth/authorize",
+            params={
+                "client_id": "pocketpaw-desktop",
+                "redirect_uri": "tauri://oauth-callback",
+                "code_challenge": "c",
+            },
+        )
+        assert resp.headers["cache-control"] == "no-store"
+
+
+class TestHardening:
+    @pytest.mark.parametrize(
+        "resource, ok",
+        [
+            ("https://api.example.test/mcp", True),
+            ("http://localhost:8888/mcp", True),
+            ("http://127.0.0.1/mcp", True),
+            ("http://[::1]:8888/mcp", True),
+            ("http://api.example.test/mcp", False),
+            ("javascript://x/", False),
+            ("https://a.test/" + "x" * 512, False),
+            ("https://a.test/mcp#f", False),
+        ],
+    )
+    def test_resource_rules(self, resource, ok):
+        from pocketpaw.api.oauth2.server import _valid_resource
+
+        assert _valid_resource(resource) is ok
+
+    def test_refresh_token_expires(self, server):
+        from datetime import timedelta
+
+        from pocketpaw.api.oauth2.server import REFRESH_TOKEN_TTL
+
+        result, _ = _issue(server, "pocketpaw-desktop", "tauri://oauth-callback", "chat")
+        tok = server.storage.get_token(result["access_token"])
+        tok.created_at -= REFRESH_TOKEN_TTL + timedelta(minutes=1)
+        assert server.refresh(result["refresh_token"]) == (None, "invalid_refresh_token")
+
+    def test_refresh_requires_same_client(self, server):
+        result, _ = _issue(server, "pocketpaw-desktop", "tauri://oauth-callback", "chat")
+        assert server.refresh(result["refresh_token"], client_id="other") == (
+            None,
+            "client_mismatch",
+        )
+        ok, err = server.refresh(result["refresh_token"], client_id="pocketpaw-desktop")
+        assert err is None and ok is not None
+
+    def test_rfc_refresh_with_wrong_client_is_generic_invalid_grant(self, client, server):
+        result, _ = _issue(server, "pocketpaw-desktop", "tauri://oauth-callback", "chat")
+        resp = client.post(
+            "/api/v1/oauth/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": result["refresh_token"],
+                "client_id": "other",
+            },
+        )
+        assert (resp.status_code, resp.json()) == (
+            400,
+            {"error": "invalid_grant", "error_description": GENERIC_GRANT},
+        )
+
+    @pytest.mark.parametrize("path", ["/api/v1/oauth/token", "/api/v1/oauth/revoke"])
+    def test_duplicate_form_params_refused(self, client, path):
+        resp = client.post(
+            path,
+            content=b"grant_type=refresh_token&token=a&token=b&refresh_token=x&refresh_token=y",
+            headers={"content-type": "application/x-www-form-urlencoded"},
+        )
+        assert resp.status_code == 400
+        assert resp.json() == {
+            "error": "invalid_request",
+            "error_description": "duplicate parameter",
+        }
