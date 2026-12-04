@@ -926,6 +926,16 @@
         ]
       },
       {
+        "title": "Paw OS",
+        "items": [
+          { "label": "Paw OS", "href": "/paw-os" },
+          { "label": "Paw Sites in your AI", "href": "/paw-sites-in-your-ai" },
+          { "label": "Support", "href": "/support" },
+          { "label": "Privacy", "href": "/privacy" },
+          { "label": "Terms", "href": "/terms" }
+        ]
+      },
+      {
         "title": "Community",
         "items": [
           { "label": "GitHub", "href": "https://github.com/pocketpaw/pocketpaw", "external": true },
