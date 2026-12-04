@@ -31,6 +31,7 @@ from pocketpaw_ee.cloud.models.chat_run import ChatRunDoc
 from pocketpaw_ee.cloud.models.code_connection import CodeConnection
 from pocketpaw_ee.cloud.models.code_project import CodeProject
 from pocketpaw_ee.cloud.models.comment import Comment, CommentAuthor, CommentTarget
+from pocketpaw_ee.cloud.models.companion_pet import CompanionPet
 from pocketpaw_ee.cloud.models.composio_connection import ComposioConnection
 from pocketpaw_ee.cloud.models.connector import WorkspaceConnector
 from pocketpaw_ee.cloud.models.credit import CreditBalance, CreditLedgerEntry
@@ -264,6 +265,7 @@ __all__ = [
     "CodeConnection",
     "CodeProject",
     "Comment",
+    "CompanionPet",
     "CommentAuthor",
     "CommentTarget",
     "ComposioConnection",
@@ -643,6 +645,9 @@ def get_all_documents():
         # Only ``ee.cloud.codeconnect.service`` imports this doc directly
         # (import-linter "CodeConnection" contract).
         CodeConnection,
+        # Companion pet claim (CM-3) — one (workspace, user) -> pet agent row,
+        # unique-indexed. Only ``ee.cloud.companion.service`` imports it.
+        CompanionPet,
     ]
 
 

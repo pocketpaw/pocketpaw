@@ -12543,7 +12543,10 @@ session.
 | `GET` | `/api/v1/companion/voices` | none | `{voices: [...], default}`: Deepgram Aura-2 model ids |
 
 An unknown `voice` is refused with 422 `companion.unknown_voice`. The voice is
-stored as `agent.config.voice.voice_id`.
+stored as `agent.config.voice.voice_id`. `POST` carries the same `agent.create`
+action gate as `POST /agents`. The pet is tracked by a `companion_pets` row,
+unique per (workspace, user), so concurrent first calls create one pet; if the
+preferred slug is already taken the pet gets a suffixed slug rather than a 409.
 
 A chat turn on a session-scoped chat with surface `companion` and no explicit
 `agent_id` runs as the caller's pet (`companion.service.companion_agent_id`);

@@ -2,6 +2,7 @@
 #
 #   GET  /api/v1/companion/agent   -> {agent_id, created: false, voice}; 404 before onboarding
 #   POST /api/v1/companion/agent   body: OnboardingAnswers -> {agent_id, created, voice}
+#                                  (same ``agent.create`` action gate as POST /agents)
 #   GET  /api/v1/companion/voices  -> {voices: [...], default}
 #
 # Thin: identity from the cloud deps (``current_workspace_id`` depends on
@@ -14,7 +15,11 @@ from typing import Any
 
 from fastapi import APIRouter, Depends
 
-from pocketpaw_ee.cloud._core.deps import current_user_id, current_workspace_id
+from pocketpaw_ee.cloud._core.deps import (
+    current_user_id,
+    current_workspace_id,
+    require_action_any_workspace,
+)
 from pocketpaw_ee.cloud._core.errors import NotFound
 from pocketpaw_ee.cloud.companion import service
 from pocketpaw_ee.cloud.companion.dto import CompanionAgentResponse, OnboardingAnswers
@@ -38,7 +43,7 @@ async def get_companion_agent(
     return _wire(agent, False)
 
 
-@router.post("/agent")
+@router.post("/agent", dependencies=[Depends(require_action_any_workspace("agent.create"))])
 async def create_companion_agent(
     body: OnboardingAnswers,
     workspace_id: str = Depends(current_workspace_id),
