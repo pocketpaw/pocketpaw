@@ -8,7 +8,7 @@ ogType: article
 
 # Paw OS Privacy Policy
 
-_Last updated: 29 October 2026_
+_Last updated: 4 December 2026_
 
 This policy explains what personal data Paw OS collects, why, who processes it for us, how long we keep it, and the choices you have. Paw OS is made by PocketPaw and run by Qbtrix Innovations ("we", "us"), which is the controller of your personal data. Paw OS is in early access, so this policy will change as the product does. We will tell you about significant changes.
 
@@ -25,6 +25,8 @@ Qbtrix Innovations, 410, Saheed Nagar, Bhubaneswar 751007, Odisha, India. Contac
 **What you create in Paw OS.** Your chats and prompts, the AI responses you get back, files you upload, pockets, notes, sites, agents and their instructions, memory your agents keep, comments, and the settings of your workspaces. If you invite people to a workspace, we store their email address and the invitation.
 
 **Data from services you connect.** When you connect a third-party service (for example email, calendar, storage or code hosting), we access the data that service exposes within the permissions you grant, and store the access tokens needed to keep the connection working. Tokens and keys are encrypted at rest.
+
+**Paw Sites in other AI apps.** You can use Paw Sites from a third-party AI app, such as Claude or ChatGPT, through our MCP server. You sign in through Paw OS, choose a workspace and approve the request. The app then gets an OAuth token limited to the sites:read, sites:write and sites:publish permissions for that one workspace. With it the app can list and read your sites there, build and edit them, and publish them. It cannot reach your chats, files, notes, other Paw OS data or other workspaces. We store the token, the app's registration, and a record of each call the app makes (which tool, workspace and app, and whether it worked, but not what was asked). What the app sends us, such as a site description, is processed like any other site build (see section 4). What the app itself does with your conversation and the results we send back is governed by that app's own privacy policy, not this one. To remove access, remove Paw Sites from the app's connectors and email team@qbtrix.com so we can revoke the app's tokens.
 
 **Your own AI provider key, if you add one.** If you bring your own API key for a model provider, we store it encrypted and use it only to send your requests to that provider.
 
