@@ -9,7 +9,9 @@ room; this module talks to it only through Redis:
   ``stop``, ``listen_start``, ``listen_end``);
 - BLPOPs a spoken question from ``livekit:ask:q:{ask_id}`` after ``listen_end``,
   and ``livekit:ask:done:{ask_id}`` before going idle, so ``idle`` and the lock
-  release wait (bounded) until the answer has actually played;
+  release wait (bounded) until the answer has actually played. Long waits go
+  through ``blpop_polled`` (BLPOPs of at most 10 s), because the blocking Redis
+  client's 30 s socket timeout severs a single longer BLPOP;
 - holds ``livekit:ask:lock:{group_id}`` (SET NX EX, value = ask_id; the asker in
   ``livekit:ask:asker:{ask_id}``) so one call answers one question at a time.
   Only the holder releases it, except ``stop`` and the push-to-talk watchdog.
@@ -85,6 +87,7 @@ _SHARED_MEMORY_USER_IDS = (None, "", "default")
 _PLAYBACK_BASE_SECONDS = 4.0
 _PLAYBACK_PER_SENTENCE_SECONDS = 3.0
 _PLAYBACK_MAX_SECONDS = 45.0
+_BLPOP_STEP_SECONDS = 10  # per BLPOP; well under the blocking client's 30 s socket timeout
 
 DIDNT_CATCH_THAT = "Sorry, I didn't catch that."
 _APOLOGY = "Sorry, I couldn't answer that right now."
@@ -302,6 +305,22 @@ async def abort_claimed_ask(group_id: str, ask_id: str, user_id: str, asked_by_n
     await emit_assistant_state(state="idle", **_who(group_id, ask_id, user_id, asked_by_name))
 
 
+async def blpop_polled(key: str, timeout: float) -> str | None:
+    """BLPOP ``key`` for up to ``timeout`` s, in steps the blocking client survives.
+
+    One BLPOP longer than the client's 30 s socket timeout dies with redis
+    ``TimeoutError``; short steps keep any total wait safe. ``None`` on timeout.
+    """
+    deadline = time.monotonic() + timeout
+    while (left := deadline - time.monotonic()) > 0:
+        popped = await _blocking_redis().blpop(
+            [key], timeout=max(1, min(_BLPOP_STEP_SECONDS, round(left)))
+        )
+        if popped:
+            return str(popped[1])
+    return None
+
+
 async def wait_for_playback(ask_id: str, sentences: int) -> bool:
     """Block until the bot reports the answer played out (or was cut), within a bound."""
     timeout = min(
@@ -309,15 +328,13 @@ async def wait_for_playback(ask_id: str, sentences: int) -> bool:
         _PLAYBACK_MAX_SECONDS,
     )
     try:
-        result = await _blocking_redis().blpop(
-            [REDIS_ASK_DONE_KEY.format(ask_id=ask_id)], timeout=timeout
-        )
+        result = await blpop_polled(REDIS_ASK_DONE_KEY.format(ask_id=ask_id), timeout)
     except Exception:
         logger.warning("Ask Paw: waiting for playback of %s failed", ask_id, exc_info=True)
         return False
-    if not result:
+    if result is None:
         logger.info("Ask Paw: no playback-done signal for %s within %.0fs", ask_id, timeout)
-    return bool(result)
+    return result is not None
 
 
 async def _say_and_wait(group_id: str, ask_id: str, text: str) -> None:
