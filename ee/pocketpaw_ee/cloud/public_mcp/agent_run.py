@@ -2,13 +2,18 @@
 #
 # ``start_site_run`` starts a chat turn on the sites surface through
 # ``agent_router.start_agent_turn``, the same chokepoint Paw OS chat uses, so the
-# credit, plan, guest and daily-turn gates and the metering all apply unchanged. Each
-# call opens a fresh chat session for the turn; that session's id is the ``build_id``.
+# credit, plan, guest and daily-turn gates and the metering all apply unchanged. The
+# gates are checked once more before anything is written, then each call opens a
+# fresh chat session for the turn (deleted again if the turn is refused); that
+# session's id is the ``build_id``. Runs carry ``origin="public_mcp"``, so the
+# executor runs them headless: no publish tool, no questions, no style proposal.
 # With a ``site_id`` the turn runs on the sites edit surface for that site's pocket.
 # Without one it runs on the create surface, where the agent's own create tool mints
 # the draft Site mid-run, stamped with the session (``Site.generation_session_id``,
 # see ``sites.generation``). ``site_for_build`` follows that stamp back: it checks
-# the session belongs to the token's workspace, then finds the site carrying it.
+# the session belongs to the token's workspace, then finds the site carrying it;
+# with no site yet, ``build_state`` says whether the run is still going, waiting on
+# a person, or ended without a site (``sites.generation.session_state``).
 #
 # ``refusal_message`` turns a refused run or publish into a plain sentence plus a
 # billing link. Raw error text never leaves here.
@@ -25,6 +30,8 @@ from pocketpaw_ee.cloud.public_mcp.tools.sites_view import (
     find_site,
     workspace_sites,
 )
+
+ORIGIN = "public_mcp"
 
 
 class SiteNotFound(Exception):
@@ -60,6 +67,22 @@ async def site_for_build(ctx: PublicMcpContext, build_id: str) -> Any | None:
     return await _site_for_session(ctx.workspace_id, session.id)
 
 
+async def build_state(ctx: PublicMcpContext, build_id: str) -> str:
+    """``building``, ``waiting`` or ``failed`` for a build with no site yet
+    (``site_for_build`` already checked the workspace)."""
+    from pocketpaw_ee.sites import generation
+
+    try:
+        state = await generation.session_state(ctx.workspace_id, build_id)
+    except Exception:
+        return "building"
+    if state == generation.WAITING:
+        return "waiting"
+    if state == generation.READY:
+        return "failed"
+    return "building"
+
+
 async def start_site_run(ctx: PublicMcpContext, prompt: str, site_id: str | None = None) -> SiteRun:
     """Start the site agent on ``prompt`` and return at once. For a new site
     ``site_id`` is None unless the agent already minted it. Raises ``SiteNotFound``
@@ -75,8 +98,10 @@ async def start_site_run(ctx: PublicMcpContext, prompt: str, site_id: str | None
         if site is None:
             raise SiteNotFound(site_id)
         pocket_id = site.pocket_id
+    await agent_router.check_turn_gates(ctx.workspace_id, ctx.user_id)
+    rctx = sessions_service.legacy_ctx(ctx.user_id, ctx.workspace_id)
     session = await sessions_service.create(
-        sessions_service.legacy_ctx(ctx.user_id, ctx.workspace_id),
+        rctx,
         ctx.workspace_id,
         CreateSessionRequest(title="Paw Sites", pocket_id=pocket_id, surface="chat"),
     )
@@ -85,7 +110,16 @@ async def start_site_run(ctx: PublicMcpContext, prompt: str, site_id: str | None
         surface="sites",
         surface_meta={"pocket_id": pocket_id} if pocket_id else {},
     )
-    await agent_router.start_agent_turn("session", session.id, body, ctx.user_id, ctx.workspace_id)
+    try:
+        await agent_router.start_agent_turn(
+            "session", session.id, body, ctx.user_id, ctx.workspace_id, origin=ORIGIN
+        )
+    except Exception:
+        try:
+            await sessions_service.delete(rctx, session.id)
+        except Exception:  # noqa: BLE001 — the refusal is what the caller needs
+            pass
+        raise
     if not site_id:
         minted = await _site_for_session(ctx.workspace_id, session.id)
         site_id = minted.id if minted is not None else None
@@ -102,6 +136,8 @@ def refusal_message(exc: BaseException) -> str | None:
     code: Any = exc.code or ""
     if isinstance(exc, DailyTurnLimitError) or code.endswith("daily_limit"):
         return "This workspace reached its daily limit for site builds. Try again tomorrow." + tail
+    if code == "credits.run_in_progress":
+        return "A build is already running in this workspace. Try again when it finishes."
     if code.startswith(("credits.", "billing.", "byok", "guest_")):
         return "This workspace is out of credits for site builds." + tail
     if code.startswith("plan."):

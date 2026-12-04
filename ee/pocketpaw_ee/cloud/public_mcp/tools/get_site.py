@@ -1,14 +1,20 @@
 # get_site: one site's status, links and last build error, by ``site_id`` or by
 # the ``build_id`` create_site returned. A build whose site the agent has not made
-# yet reads as building with no links. A site or build outside the caller's
-# workspace answers "not found", never "forbidden".
+# yet reads as building (or waiting / failed once its run ended) with no links; a
+# waiting site or build says to finish it in Paw OS, with the link. A site or build
+# outside the caller's workspace answers "not found", never "forbidden".
 
 from mcp.server.fastmcp import Context
 from mcp.types import CallToolResult
 
 from pocketpaw_ee.cloud.public_mcp import agent_run
 from pocketpaw_ee.cloud.public_mcp.results import READ_ONLY, error_result, tool_result
-from pocketpaw_ee.cloud.public_mcp.tools.sites_view import build_error, find_site, site_summary
+from pocketpaw_ee.cloud.public_mcp.tools.sites_view import (
+    build_error,
+    find_site,
+    site_summary,
+    waiting_note,
+)
 
 TITLE = "Get site"
 DESCRIPTION = (
@@ -27,12 +33,18 @@ async def run(pctx, site_id: str | None, build_id: str | None) -> CallToolResult
         except agent_run.SiteNotFound:
             return error_result("Site not found.")
         if site is None:
+            status = await agent_run.build_state(pctx, build_id)
+            summary = {
+                "building": "The site is still starting; call get_site again in a minute.",
+                "waiting": waiting_note(None),
+                "failed": "The build ended without making a site. Try create_site again.",
+            }[status]
             return tool_result(
-                "The site is still starting; call get_site again in a minute.",
+                summary,
                 {
                     "build_id": build_id,
                     "site_id": None,
-                    "status": "building",
+                    "status": status,
                     "preview_url": None,
                     "live_url": None,
                 },
@@ -45,6 +57,8 @@ async def run(pctx, site_id: str | None, build_id: str | None) -> CallToolResult
     if build_id and not site_id:
         data["build_id"] = build_id
     summary = f"{data['name']} is {data['status']}."
+    if data["status"] == "waiting":
+        summary += " " + waiting_note(data["id"])
     if data["live_url"]:
         summary += f" Live at {data['live_url']}."
     if data["build_error"]:

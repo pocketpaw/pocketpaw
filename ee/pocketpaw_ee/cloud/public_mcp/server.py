@@ -9,12 +9,13 @@
 # carries its own limits, applied in this order after the bearer check:
 #   * ``GET /mcp`` -> 405. Responses are stateless JSON, so there is no SSE stream
 #     to open (the SDK would otherwise hold a stream that can never carry data).
-#   * a per-token rate limit, ``POCKETPAW_PUBLIC_MCP_RATE_PER_MIN`` (default 60) -> 429;
+#   * a per-caller rate limit (user, workspace, client), ``POCKETPAW_PUBLIC_MCP_RATE_PER_MIN``
+#     (default 60) -> 429;
 #   * a request body cap, ``POCKETPAW_PUBLIC_MCP_MAX_BODY_BYTES`` (default 1 MB) -> 413,
 #     enforced while reading, before the SDK sees the body;
 #   * per-tool scopes: a ``tools/call`` of a write tool (``TOOL_SCOPES``) without
 #     ``sites:write`` / ``sites:publish`` -> 403 naming the scope;
-#   * a per-token hourly budget for calls that start an agent run
+#   * a per-caller hourly budget for calls that start an agent run
 #     (``METERED_WRITES``), ``POCKETPAW_PUBLIC_MCP_WRITES_PER_HOUR`` (default 5) -> 429.
 # No CORS: callers are server-side MCP clients, so ``OPTIONS /mcp`` gets no
 # ``Access-Control-*`` headers (a browser-based client cannot connect; deliberate).
@@ -136,6 +137,9 @@ async def _call(
     pctx = _context_of(ctx)
     if pctx is None:
         return error_result("Not signed in.")
+    needed = TOOL_SCOPES.get(name)
+    if needed and needed not in pctx.scopes:  # the body pre-check is not the only gate
+        return error_result(f"This connection is missing the {needed} permission.")
     try:
         return await fn(pctx)
     except Exception:
@@ -245,7 +249,11 @@ def build_app() -> ASGIApp:
             refuse(405, "get_not_supported", result.client_id)
             await _plain(405, "This endpoint takes POST only.", Allow="POST")(scope, receive, send)
             return
-        token_key = hashlib.sha256((authorization or "").encode()).hexdigest()
+        # Keyed on who is calling, not the header text: a re-spaced header or a
+        # refreshed token for the same user, workspace and client shares one budget.
+        token_key = hashlib.sha256(
+            f"{result.user_id}|{result.workspace_id}|{result.client_id}".encode()
+        ).hexdigest()
         if not _rate_ok(token_key):
             refuse(429, "rate_limited", result.client_id)
             await _plain(

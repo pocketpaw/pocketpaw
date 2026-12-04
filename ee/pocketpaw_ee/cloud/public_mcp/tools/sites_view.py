@@ -1,5 +1,6 @@
-# How a site looks to public MCP callers: status in four words (a draft the agent
-# is still writing reads as building), links, and a plain-words build error. Reads
+# How a site looks to public MCP callers: status in five words (a draft the agent
+# is still writing reads as building, one whose run ended on a question it could not
+# ask anyone reads as waiting), links, and a plain-words build error. Reads
 # go through the sites service's tenant-scoped ``list_for_workspace`` only; nothing
 # here returns site content or keys. Names are cleaned to one capped line, and a
 # link is returned only when it is https (http for a loopback host, for local dev).
@@ -43,14 +44,17 @@ def site_page_url(site_id: str) -> str | None:
 
 
 def site_status(site: Any) -> str:
-    """building | ready | failed | published. An unknown build status reads as
-    building, the same direction ``build_wire_state`` takes."""
+    """building | waiting | ready | failed | published. An unknown build status
+    reads as building, the same direction ``build_wire_state`` takes."""
     build = getattr(site, "build_status", "none") or "none"
     provision = getattr(site, "provision_status", "none") or "none"
     if build == "failed" or provision == "failed":
         return "failed"
-    if getattr(site, "generation", None) in ("generating", "waiting") and not site.deployed:
-        return "building"  # the agent is still writing it (``sites.generation``)
+    generation = getattr(site, "generation", None)
+    if generation == "waiting" and not site.deployed:
+        return "waiting"  # the run ended on a question (``sites.generation``)
+    if generation == "generating" and not site.deployed:
+        return "building"  # the agent is still writing it
     if (build != "none" and build not in TERMINAL_STATUSES) or provision == "provisioning":
         return "building"
     if site.deployed and site.url:
@@ -96,3 +100,13 @@ async def find_site(workspace_id: str, site_id: str) -> Any | None:
 
 def billing_page_url() -> str | None:
     return safe_url(f"{app_base_url()}/settings/billing")
+
+
+def waiting_note(site_id: str | None) -> str:
+    """The plain words for a build that stopped to ask something."""
+    url = site_page_url(site_id) if site_id else sites_page_url()
+    note = "The build stopped to ask a question. Finish it in Paw OS"
+    return f"{note}: {url}" if url else f"{note}."
+
+
+MAX_TEXT = 10_000

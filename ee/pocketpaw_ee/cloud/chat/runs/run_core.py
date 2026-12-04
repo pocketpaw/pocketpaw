@@ -171,6 +171,7 @@ from pocketpaw_ee.cloud.surface import (
     SurfaceMeta,
     SurfaceProfile,
     compose_entity_profile,
+    headless_profile,
     resolve_profile,
     resolve_surface_context,
 )
@@ -3794,10 +3795,12 @@ async def execute_run(spec: RunSpec, *, retry: bool = False) -> None:
     # skill (build_behavior_instructions), and the surface preamble
     # (build_dynamic_context) all see None and fall back to the legacy shape.
     # The resolver never raises; a missing/legacy hint -> GENERIC + empty deny.
+    headless = spec.origin == "public_mcp"
     ctx.surface_context = await resolve_surface_context(
         ctx.workspace_id,
         ctx.user_id,
         {"surface": spec.surface, "meta": spec.surface_meta},
+        headless=headless,
     )
 
     # Resolve the ENTITY-AWARE SurfaceProfile ONCE, now that surface_context +
@@ -3809,6 +3812,9 @@ async def execute_run(spec: RunSpec, *, retry: bool = False) -> None:
     # instead of re-resolving. Never raises — a missing/foreign pocket degrades
     # to the surface base (today's behavior).
     ctx.resolved_profile = _deny_soul_tools_on_sites(ctx, await _resolve_entity_profile(ctx))
+    if headless:
+        # A public Paw Sites run: no publish, no ask, no style proposal.
+        ctx.resolved_profile = headless_profile(ctx.resolved_profile)
 
     # ART-3: reject a run whose workspace agent-jail is over quota BEFORE the
     # prewarm + mark-running + agent spin-up, so a tenant that filled its scratch

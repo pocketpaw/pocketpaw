@@ -8,6 +8,7 @@ from mcp.types import CallToolResult, ToolAnnotations
 
 from pocketpaw_ee.cloud.public_mcp import agent_run
 from pocketpaw_ee.cloud.public_mcp.results import clean, error_result, tool_result
+from pocketpaw_ee.cloud.public_mcp.tools.sites_view import MAX_TEXT
 
 TITLE = "Create site"
 DESCRIPTION = (
@@ -27,6 +28,8 @@ def prompt_for(description: str, name: str | None) -> str:
 async def run(pctx, description: str, name: str | None) -> CallToolResult:
     if not description.strip():
         return error_result("Describe the site to build.")
+    if len(description) > MAX_TEXT:
+        return error_result(f"Keep the description under {MAX_TEXT:,} characters.")
     try:
         started = await agent_run.start_site_run(pctx, prompt_for(description, name))
     except Exception as exc:

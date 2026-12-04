@@ -159,6 +159,10 @@ class RunSpec(BaseModel):
     # legacy path (GENERIC context, empty deny).
     surface: str | None = None
     surface_meta: dict[str, Any] = Field(default_factory=dict)
+    # Who started the run. Server-set by ``agent_router.start_agent_turn``'s caller,
+    # never read from a request body. ``public_mcp`` runs are headless: the executor
+    # resolves their surface with ``headless=True`` and ``headless_profile``.
+    origin: str = "chat"
     # Per-send model override (CS-13), mirrored from ``CloudAgentChatRequest.model``.
     # The executor rebuilds its own ctx from this spec, so the client's model choice
     # must ride the spec to survive the submit. ``None`` = backend picks the model

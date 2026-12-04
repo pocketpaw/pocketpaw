@@ -210,6 +210,13 @@ async def _run_start_gates(
             raise outcome
 
 
+async def check_turn_gates(workspace_id: str, user_id: str) -> None:
+    """The run-start gates alone, for a caller that wants a refusal before it
+    writes anything of its own (the public Paw Sites tools open a session first).
+    ``start_agent_turn`` runs them again; they only read."""
+    await _run_start_gates(workspace_id, user_id, workspace_id)
+
+
 def _surface_is_exclusive(surface_context: SurfaceContext | None) -> bool:
     """Whether the surface's base profile is deny-by-default (``exclusive_tools``).
 
@@ -325,11 +332,14 @@ async def start_agent_turn(
     body: CloudAgentChatRequest,
     user_id: str,
     workspace_id: str,
+    *,
+    origin: str = "chat",
 ) -> StartedTurn:
     """The pre-stream half of a chat turn: scope check, run-start gates, supersede,
     history, user message, run doc and executor submit. Raises ``CloudError`` for a
     refused turn before anything is written. The HTTP route and the public Paw Sites
-    tools both start runs through here, so the gates live in one place."""
+    tools both start runs through here, so the gates live in one place. ``origin``
+    is set by the caller in code, never from the request body."""
     transport = get_stream_transport()
 
     try:
@@ -483,6 +493,7 @@ async def start_agent_turn(
         # knows the ACTIVE FLOW ID and ``build_studio_flow`` persists into the
         # flow project the user is on (``None`` on every non-studio surface).
         flow_context=body.flow_context,
+        origin=origin,
     )
     # create_run is idempotent on (workspace, client_message_id) — when a doc
     # already exists, re-use its run_id so the executor + SSE stream both

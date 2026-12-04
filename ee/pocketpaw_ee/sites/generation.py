@@ -26,6 +26,9 @@
 # The settle also writes deployed rows, so a site published mid-build does not
 # keep a stale value that every later run re-fetches.
 #
+# ``session_state`` answers the same question for a session that has no site yet
+# (the public Paw Sites ``build_id``).
+#
 # Invariants: this flag is independent of ``status`` / ``deployed`` / ``build_*``;
 # nothing in publish, serving, previews, billing or the build lane reads it, and a
 # deployed site always reports None on the wire (``wire_fields``). Everything here
@@ -109,6 +112,25 @@ def _next_value(run: SessionRunState | None, asks: dict[str, bool]) -> Generatio
     if answered:
         return None  # the answer lands before its run is created
     return WAITING
+
+
+async def session_state(workspace_id: str, session_id: str) -> Generation | None:
+    """Where a session's build stands when it has no site yet: ``generating``,
+    ``waiting`` (its newest run ended on an unanswered ask), ``ready`` (it ended
+    otherwise), or None when the session has no run or the answer is "keep
+    waiting" (``_next_value``'s None). Same rule as the flag on a site."""
+    latest = (await _latest_session_runs(workspace_id, [session_id])).get(session_id)
+    if latest is None:
+        return None
+    from pocketpaw_ee.cloud.chat.runs.service import ACTIVE_RUN_STATUSES
+
+    message_id = latest.assistant_message_id
+    asks = (
+        await _ask_states([message_id])
+        if message_id and latest.status not in ACTIVE_RUN_STATUSES
+        else {}
+    )
+    return _next_value(latest, asks)
 
 
 async def resolve(

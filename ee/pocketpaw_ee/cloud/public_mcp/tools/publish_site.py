@@ -1,5 +1,6 @@
 # publish_site: puts a site live through ``sites.service.publish_pocket`` and
-# returns its live URL, or "building" while the publish's build is still queued.
+# returns its live URL, or "building" (with the previous live URL on a re-publish)
+# while the publish's build is still in flight, per ``sites_view.site_status``.
 # It never passes ``purchase_authorized``, so the publish cannot start a recurring
 # charge. Another workspace's site is "not found".
 
@@ -8,7 +9,12 @@ from mcp.types import CallToolResult, ToolAnnotations
 
 from pocketpaw_ee.cloud.public_mcp import agent_run
 from pocketpaw_ee.cloud.public_mcp.results import error_result, tool_result
-from pocketpaw_ee.cloud.public_mcp.tools.sites_view import find_site, safe_url, site_name
+from pocketpaw_ee.cloud.public_mcp.tools.sites_view import (
+    find_site,
+    safe_url,
+    site_name,
+    site_status,
+)
 
 TITLE = "Publish site"
 DESCRIPTION = (
@@ -34,11 +40,16 @@ async def run(pctx, site_id: str) -> CallToolResult:
             raise
         return error_result(message)
     url = safe_url(getattr(doc, "url", None)) if getattr(doc, "deployed", False) else None
-    if url is None:  # the build behind the publish is still running
+    if url is None or site_status(doc) != "published":
+        # The build behind the publish is still running. On a re-publish the old
+        # version keeps serving at ``url`` until it finishes.
+        summary = f"Publishing {site_name(site)} has started."
+        if url:
+            summary += f" The previous version stays live at {url} until it finishes."
+        summary += f" Call get_site with {site_id} to follow it."
         return tool_result(
-            f"Publishing {site_name(site)} has started. Call get_site with {site_id} "
-            "for the live URL once it is up.",
-            {"site_id": site_id, "live_url": None, "status": "building"},
+            summary,
+            {"site_id": site_id, "live_url": None, "previous_live_url": url, "status": "building"},
         )
     return tool_result(
         f"{site_name(site)} is live at {url}.",

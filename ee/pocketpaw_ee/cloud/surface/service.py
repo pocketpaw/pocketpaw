@@ -92,6 +92,30 @@ def _spec_by_kind() -> dict[SurfaceKind, Any]:
     return _SPEC_BY_KIND
 
 
+# What a run started from the public Paw Sites tools must never reach: the agent's
+# own publish tool (publishing from outside goes through ``publish_site`` and its
+# ``sites:publish`` scope only), and the tools that end a turn waiting for a person
+# nobody is watching for.
+HEADLESS_DENY_TOOL_IDS = frozenset(
+    {
+        "mcp__pocketpaw_sites_manager__publish",
+        "mcp__pocketpaw_ask__ask_user",
+        "mcp__pocketpaw_refero__propose_styles",
+    }
+)
+
+
+def headless_profile(profile: SurfaceProfile) -> SurfaceProfile:
+    """``profile`` with ``HEADLESS_DENY_TOOL_IDS`` denied and out of any allow-list.
+    The deny side wins over an agent's own exclusive tool list too."""
+    allow = profile.allow_mcp_tool_ids
+    return dataclasses.replace(
+        profile,
+        deny_mcp_tool_ids=profile.deny_mcp_tool_ids | HEADLESS_DENY_TOOL_IDS,
+        allow_mcp_tool_ids=None if allow is None else allow - HEADLESS_DENY_TOOL_IDS,
+    )
+
+
 def resolve_profile(surface_kind: SurfaceKind, meta: SurfaceMeta) -> SurfaceProfile:
     """Resolve a ``SurfaceKind`` (+ ``meta``) to its behavioral ``SurfaceProfile``.
 
@@ -352,7 +376,11 @@ def _meta_from_request(req: SurfaceMetaRequest) -> SurfaceMeta:
 
 
 async def resolve_surface_context(
-    workspace_id: str, user_id: str, body: dict[str, Any] | SurfaceRequest | None
+    workspace_id: str,
+    user_id: str,
+    body: dict[str, Any] | SurfaceRequest | None,
+    *,
+    headless: bool = False,
 ) -> SurfaceContext:
     """Resolve a client's surface hint into a rendered ``SurfaceContext``.
 
@@ -395,6 +423,8 @@ async def resolve_surface_context(
 
     kind = _resolve_kind(validated.surface)
     meta = _meta_from_request(validated.meta)
+    if headless:
+        meta = dataclasses.replace(meta, headless=True)
 
     # Step 2: lazy-load the handler registry. Import errors here propagate
     # because they indicate a broken deploy — surface a clear failure
