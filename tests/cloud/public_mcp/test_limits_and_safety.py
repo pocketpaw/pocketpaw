@@ -56,7 +56,8 @@ async def test_create_trips_at_twenty_per_day(oauth, turns, monkeypatch):
         results += await _creates(token, 1)
     assert results == [False] * 20 + [True]
     res = await _call(token, "create_site", {"description": "x"})
-    assert "today" in res["content"][0]["text"] and "midnight UTC" in res["content"][0]["text"]
+    assert "from this app today" in res["content"][0]["text"]
+    assert "midnight UTC" in res["content"][0]["text"]
     # the refused daily claim gave its hourly claim back
     hour_key = ("user", "u1|ws-a|claude", "public_mcp_creates_hour", current["h"])
     assert base.METER[hour_key] == 0

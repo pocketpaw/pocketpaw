@@ -8908,7 +8908,9 @@ then stored on the code and token. A user with no workspace is offered `new`:
 Allow creates one personal workspace through the normal workspace create (license
 check, Free plan, `POCKETPAW_MAX_OWNED_WORKSPACES`, the one-time early access
 grant); a later visit reuses the workspace the user owns and creates nothing.
-Refusals are 403 pages. The page carries a `csrf_token` (HMAC over
+Refusals are 403 pages. If the workspace lookup fails, both routes answer a 503
+"try again" page rather than offering a new workspace. A control character
+(`\x00`-`\x1f`, `\x7f`) in any bound field is a 400 at both routes. The page carries a `csrf_token` (HMAC over
 the principal and every form field, 10 minute TTL, single use); the post without
 a matching one gets a 403 page. An unknown `client_id` or unregistered
 `redirect_uri` gets a 400 page, never a redirect. Both pages send
@@ -12459,8 +12461,10 @@ without the field, is refused.
 - Tool limits, counted on the shared daily meter (`daily_usage`, so they hold
   across web processes) and answered as a tool error that says when to retry:
   `create_site` 5 per UTC hour and 20 per UTC day per caller (user, workspace,
-  client); `publish_site` 10 per UTC day per workspace. Other tools are not
-  counted here. The caps are fixed in `public_mcp/limits.py`.
+  client), plus 20 per UTC day per user and workspace across every client;
+  `edit_site` 20 per UTC hour per user and workspace; `publish_site` 10 per UTC
+  day per workspace, counted only once the site id is found. The caps are fixed
+  in `public_mcp/limits.py`.
 
 The endpoint sends no CORS headers: it is for server-side MCP clients.
 
@@ -12524,13 +12528,20 @@ and `propose_styles` (`surface.service.HEADLESS_DENY_TOOL_IDS`). So
 with `sites:publish` can put it live. `edit_site` runs the agent on the site's pocket (the
 sites edit surface).
 
-Before publishing, `publish_site` refuses (tool error, plain reasons) a page
-with a password input or a card field (`autocomplete="cc-*"`, or a name/id
-containing card, cvv or cvc), and a site whose name, slug, live host or page
-title names a well-known brand (PayPal, Apple, Google, Microsoft, Amazon,
-Netflix, Facebook, Instagram, "bank of", Chase, Wells Fargo, Coinbase, Binance,
-MetaMask; whole words). There is no override. This screen runs on the MCP
-publish only.
+`publish_site` runs a best-effort abuse screen. It catches the obvious phishing
+shapes, not every one. It runs inside `publish_pocket` on the pocket that call
+reads, before anything is built or deployed, and refuses with a tool error and
+plain reasons when:
+- a page has a password input, or a card field (`autocomplete` `cc-number` or
+  `cc-csc`, or a name/id containing cvv, cvc or card-number);
+- a well-known brand (PayPal, Apple, Google, Microsoft, Amazon, Netflix,
+  Facebook, Instagram, "bank of", Chase, Wells Fargo, Coinbase, Binance, MetaMask;
+  whole words) appears in the site name, slug, live host, page title or visible
+  text of a site that also has one of those fields or a form posting to another
+  origin. A brand name on its own does not refuse.
+It fails closed: if the pocket or its built files can't be read, the publish is
+refused with "couldn't check this site, try again". There is no override, and
+it runs on the MCP publish only, not on chat or REST publishes.
 `publish_site` calls `sites.service.publish_pocket` without
 `purchase_authorized`, so it never starts a recurring charge, and returns the
 live URL with `status: "published"`. While the publish's build is still in flight
