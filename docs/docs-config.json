@@ -896,12 +896,6 @@
     "images": "_images",
     "static": "_assets"
   },
-  "landing": {
-    "type": "custom",
-    "source": "_landing",
-    "navbar": false,
-    "footer": false
-  },
   "footer": {
     "layout": "full",
     "tagline": "Your AI agent, your rules. Self-hosted, multi-channel, infinitely extensible.",

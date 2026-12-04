@@ -13,7 +13,6 @@ Built with [Lito Docs](https://lito.rohitk06.in) — an open-source tool that co
 ```
 docs/
 ├── docs-config.json          # Site config (nav, branding, SEO, search)
-├── _landing/                  # Custom HTML/CSS landing page
 ├── public/                    # Static assets (logos, OG images)
 ├── introduction/              # Welcome & overview
 ├── getting-started/           # Install, quick-start, config, project structure
