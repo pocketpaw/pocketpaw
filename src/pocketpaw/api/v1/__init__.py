@@ -131,3 +131,11 @@ def mount_v1_routers(app: FastAPI) -> None:
                 )
                 raise
             logger.warning("Failed to mount v1 router %s", module_path, exc_info=True)
+
+    # OAuth discovery (RFC 8414) lives at the host root, not under /api/v1.
+    try:
+        from pocketpaw.api.v1.oauth2 import well_known_router
+
+        app.include_router(well_known_router)
+    except Exception:
+        logger.warning("Failed to mount OAuth discovery router", exc_info=True)

@@ -1,11 +1,28 @@
-# OAuth2 data models.
-# Created: 2026-02-20
+# OAuth2 data models: clients, authorization codes, issued tokens.
+#
+# ``resource`` (RFC 8707) is the audience a code/token is bound to; None means an
+# unbound token (the desktop client). Consumers such as the public MCP layer read
+# ``OAuthToken.resource``, ``scopes``, ``user_id`` and ``workspace_id`` to decide
+# whether to accept it. Consent stamps ``user_id`` and ``workspace_id`` from the
+# signed-in cloud user (None when the instance owner consents on a self-hosted
+# install). A consumer that needs a user must refuse None.
+#
+# ``grant_v`` marks records issued under the current consent rules. Storage
+# treats any code or token without ``GRANT_VERSION`` as nonexistent, so tokens
+# minted before a consent fix stop working and are dropped on the next save.
+# Bump GRANT_VERSION to invalidate every outstanding grant.
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from urllib.parse import urlparse
+
+# Scopes for third-party (MCP) clients working with Paw Sites.
+SITES_SCOPES: tuple[str, ...] = ("sites:read", "sites:write", "sites:publish")
+
+# Version 2: consent requires a signed-in principal (codes/tokens before it are void).
+GRANT_VERSION = 2
 
 
 @dataclass
@@ -49,6 +66,10 @@ class AuthorizationCode:
     scope: str
     code_challenge: str
     code_challenge_method: str  # "S256"
+    resource: str | None = None  # RFC 8707 audience
+    user_id: str | None = None  # who consented; None = the instance owner
+    workspace_id: str | None = None  # the consenting user's active workspace
+    grant_v: int | None = GRANT_VERSION
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     used: bool = False
 
@@ -65,3 +86,11 @@ class OAuthToken:
     expires_at: datetime | None = None
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     revoked: bool = False
+    resource: str | None = None  # RFC 8707 audience; None = unbound
+    user_id: str | None = None
+    workspace_id: str | None = None
+    grant_v: int | None = GRANT_VERSION
+
+    @property
+    def scopes(self) -> list[str]:
+        return self.scope.split()

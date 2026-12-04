@@ -8820,6 +8820,104 @@ these routes is **absolute** against that origin, because a relative redirect
 resolves against the API origin — the same host only when both are served from
 one domain. In production they usually are; in local dev they are not, and a
 successfully signed-in user lands on the API root and sees nothing.
+## OAuth 2.1 Authorization Server (PKCE, discovery, resource-bound tokens)
+
+PocketPaw runs its own authorization server for the desktop app and for
+third-party MCP clients. Code flow only, public clients only, PKCE `S256` only.
+
+| Route | Purpose |
+|-------|---------|
+| `GET /.well-known/oauth-authorization-server` | RFC 8414 metadata. Host root, not `/api/v1`. No auth. |
+| `GET /api/v1/oauth/authorize` | Consent page. Signed-in principal required. |
+| `POST /api/v1/oauth/authorize/consent` | Consent form post. Signed-in principal + CSRF token. Redirects to `redirect_uri`. |
+| `POST /api/v1/oauth/token` | `authorization_code` or `refresh_token` grant. JSON or form-encoded. |
+| `POST /api/v1/oauth/revoke` | Revoke an access (`ppat_`) or refresh (`pprt_`) token. JSON or form-encoded (RFC 7009). |
+
+**Who can consent.** Both consent routes need a signed-in principal: the
+instance owner (dashboard session cookie, master token, or a genuine localhost
+request on a self-hosted install) or a cloud user resolved by the EE auth bridge
+(`paw_auth`). API keys and OAuth tokens cannot consent. Only a full-access
+principal (the owner, or a platform superuser, which the EE bridge marks
+full-access) may grant an unbound token or any scope outside `sites:*`. Any other
+signed-in user may only grant `sites:*` scopes with `resource` equal to
+`<issuer>/mcp`; anything else gets a 403 page from both routes, never a code.
+Signed out, both routes
+return a 401 HTML page, never a code. The page carries a `csrf_token` (HMAC over
+the principal and every form field, 10 minute TTL, single use); the post without
+a matching one gets a 403 page. An unknown `client_id` or unregistered
+`redirect_uri` gets a 400 page, never a redirect. Both pages send
+`Cache-Control: no-store`. The consenting cloud user's id and active workspace
+become the code's and the tokens' `user_id` and `workspace_id`; the instance
+owner leaves `user_id` as `None`.
+
+**Request and error formats.** Both endpoints take a JSON body (what the desktop
+app sends) or `application/x-www-form-urlencoded` (what RFC 6749 clients such as
+MCP hosts send). A token request that is form-encoded or carries `resource` gets
+RFC 6749 errors: 400 with `{"error": ..., "error_description": ...}` (codes
+`invalid_request`, `invalid_grant`, `unsupported_grant_type`, `invalid_target`,
+`invalid_scope`), and its responses carry `Cache-Control: no-store`. Every
+`invalid_grant` shares one generic `error_description`. A repeated form
+parameter is `invalid_request`. An RFC refresh must send `client_id`, and it must
+be the client the token was issued to (a desktop JSON refresh may omit it).
+Refresh tokens expire 30 days after they were issued; each refresh issues a new
+one. A plain JSON
+request without `resource` keeps the original shape: 400 `{"detail": "<reason>"}`,
+or 422 for a body that fails validation.
+
+**Discovery.** The metadata document carries `issuer`, `authorization_endpoint`,
+`token_endpoint`, `revocation_endpoint`, `response_types_supported: ["code"]`,
+`grant_types_supported: ["authorization_code", "refresh_token"]`,
+`code_challenge_methods_supported: ["S256"]`,
+`token_endpoint_auth_methods_supported: ["none"]`,
+`scopes_supported: ["sites:read", "sites:write", "sites:publish"]` and
+`authorization_response_iss_parameter_supported: true`. The issuer is
+`POCKETPAW_PUBLIC_BASE_URL` (trimmed, no trailing slash), falling back to the
+`POCKETPAW_PUBLIC_BASE_URL` default (`http://localhost:8888`), the same value as
+`public_base_url()`, so it matches the base the `/mcp` protected-resource
+metadata names. A blank value counts as unset; the request's `Host` header is
+never used. Production must set it to the public API origin.
+
+**Grant version.** Every code, access token and refresh token carries
+`grant_v` (currently 2). A record without the current value is treated as
+nonexistent: lookups miss it (401 at the API and both cookie logins), a refresh
+with it is `invalid_grant`, and it is dropped from `oauth_tokens.json` on the
+next save. Tokens issued before consent required a signed-in principal are void.
+
+**`iss` (RFC 9207).** Every redirect from the consent post (code, `access_denied`
+and error redirects) carries `iss=<issuer>`, the same value the metadata lists.
+
+**`resource` (RFC 8707).** `GET /oauth/authorize` and `POST /oauth/token` take an
+optional `resource`: an `https` URI (`http` only for localhost, 127.0.0.1 or
+::1), no fragment, at most 512 characters, else the redirect carries
+`error=invalid_target`. The value travels through the consent form into the
+authorization code and onto the access and refresh tokens. At the token
+endpoint, a `resource` that differs from the authorized one is refused with 400
+`invalid_target`; leaving it out keeps the authorized one. A refresh keeps the
+original `resource`, and a refresh that names a different one is refused with
+400 `invalid_target` without touching the existing token pair. Token responses
+do not echo `resource`.
+
+**Scopes.** `scope` is space-separated. Any scope the client is not registered
+for is refused with `invalid_scope`. `sites:read`, `sites:write` and
+`sites:publish` are the scopes for third-party Paw Sites clients; the
+`pocketpaw-desktop` client keeps its own list (`chat`, `sessions`,
+`settings:read`, `settings:write`, `channels`, `memory`, `admin`) and cannot ask
+for `sites:*`.
+
+**Reading a token.** `get_oauth_server().verify_access_token(token)` resolves a
+`ppat_` token to its `OAuthToken` record, or `None` when unknown, revoked or
+expired. The record exposes `resource` (`None` for unbound tokens, such as the
+desktop client's), `scopes` (a list), and `user_id` / `workspace_id` (both
+`None` until the consent step binds them; a refresh carries all four over).
+
+**Resource-bound tokens only work at their resource.** Core API auth (the HTTP
+middleware, the WebSocket handshake and both cookie-login routes) uses
+`verify_unbound_access_token`, which answers `None` for a token whose `resource`
+is set, so such a token gets the same 401 as an invalid one everywhere except
+`/mcp`, which checks the token itself. Desktop tokens (`resource` is `None`) work
+as before. The auth middleware puts the same
+record on `request.state.oauth_token`.
+
 ## Paw Bar — the site concierge and its owner inbox
 
 Every published Paw Site can carry a concierge: a per-site agent that answers

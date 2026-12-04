@@ -1,8 +1,13 @@
 # OAuth2 Authorization Server with PKCE support.
-# Created: 2026-02-20
 #
-# Implements the authorization code flow with PKCE (RFC 7636) for
-# secure desktop app authentication.
+# Authorization code flow with PKCE S256 (RFC 7636) for the desktop app and
+# third-party MCP clients. An optional ``resource`` (RFC 8707) binds the code,
+# the access token and every refreshed token to one audience; a request for a
+# different resource later is refused with ``invalid_target``.
+# ``verify_access_token`` is the lookup for ``ppat_`` tokens: the returned
+# ``OAuthToken`` exposes ``resource``, ``scopes``, ``user_id`` and ``workspace_id``.
+# Core API auth must use ``verify_unbound_access_token``: a resource-bound token
+# is valid only at its resource (``/mcp``, which checks it itself).
 
 from __future__ import annotations
 
@@ -11,6 +16,7 @@ import hashlib
 import logging
 import secrets
 from datetime import UTC, datetime, timedelta
+from urllib.parse import urlparse
 
 from pocketpaw.api.oauth2.models import AuthorizationCode, OAuthToken
 from pocketpaw.api.oauth2.storage import OAuthStorage
@@ -21,6 +27,20 @@ logger = logging.getLogger(__name__)
 ACCESS_TOKEN_TTL = timedelta(hours=1)
 REFRESH_TOKEN_TTL = timedelta(days=30)
 CODE_TTL = timedelta(minutes=10)
+
+
+_LOOPBACK = {"localhost", "127.0.0.1", "::1"}
+MAX_RESOURCE_LEN = 512
+
+
+def _valid_resource(resource: str) -> bool:
+    """RFC 8707 resource: absolute https URI (http only on loopback), no fragment."""
+    if len(resource) > MAX_RESOURCE_LEN:
+        return False
+    parsed = urlparse(resource)
+    if not parsed.netloc or parsed.fragment:
+        return False
+    return parsed.scheme == "https" or (parsed.scheme == "http" and parsed.hostname in _LOOPBACK)
 
 
 class AuthorizationServer:
@@ -36,6 +56,9 @@ class AuthorizationServer:
         scope: str,
         code_challenge: str,
         code_challenge_method: str = "S256",
+        resource: str | None = None,
+        user_id: str | None = None,
+        workspace_id: str | None = None,
     ) -> tuple[str | None, str | None]:
         """Create an authorization code for the PKCE flow.
 
@@ -60,6 +83,9 @@ class AuthorizationServer:
         if not requested.issubset(allowed):
             return None, "invalid_scope"
 
+        if resource is not None and not _valid_resource(resource):
+            return None, "invalid_target"
+
         code = secrets.token_urlsafe(32)
         auth_code = AuthorizationCode(
             code=code,
@@ -68,6 +94,9 @@ class AuthorizationServer:
             scope=scope,
             code_challenge=code_challenge,
             code_challenge_method=code_challenge_method,
+            resource=resource,
+            user_id=user_id,
+            workspace_id=workspace_id,
         )
         self.storage.store_code(auth_code)
         return code, None
@@ -78,6 +107,7 @@ class AuthorizationServer:
         client_id: str,
         code_verifier: str,
         redirect_uri: str = "",
+        resource: str | None = None,
     ) -> tuple[dict | None, str | None]:
         """Exchange an authorization code + verifier for tokens.
 
@@ -110,6 +140,9 @@ class AuthorizationServer:
         if challenge != auth_code.code_challenge:
             return None, "invalid_code_verifier"
 
+        if resource is not None and resource != auth_code.resource:
+            return None, "invalid_target"
+
         # Mark code as used
         self.storage.mark_code_used(code)
 
@@ -123,6 +156,9 @@ class AuthorizationServer:
             client_id=client_id,
             scope=auth_code.scope,
             expires_at=now + ACCESS_TOKEN_TTL,
+            resource=auth_code.resource,
+            user_id=auth_code.user_id,
+            workspace_id=auth_code.workspace_id,
         )
         self.storage.store_token(token)
 
@@ -145,14 +181,28 @@ class AuthorizationServer:
             "scope": auth_code.scope,
         }, None
 
-    def refresh(self, refresh_token: str) -> tuple[dict | None, str | None]:
+    def refresh(
+        self, refresh_token: str, resource: str | None = None, client_id: str | None = None
+    ) -> tuple[dict | None, str | None]:
         """Refresh an access token using a refresh token.
+
+        The new token keeps the original ``resource``; asking for another one
+        is refused and leaves the old token pair intact. A refresh token expires
+        REFRESH_TOKEN_TTL after it was issued (each refresh issues a new one).
+        A ``client_id``, when given, must be the client the token was issued to.
 
         Returns (token_dict, error).
         """
         old_token = self.storage.get_token_by_refresh(refresh_token)
         if old_token is None or old_token.revoked:
             return None, "invalid_refresh_token"
+        if datetime.now(UTC) - old_token.created_at > REFRESH_TOKEN_TTL:
+            return None, "invalid_refresh_token"
+        if client_id is not None and client_id != old_token.client_id:
+            return None, "client_mismatch"
+
+        if resource is not None and resource != old_token.resource:
+            return None, "invalid_target"
 
         # Revoke old token and remove old refresh token from index
         self.storage.revoke_token(old_token.access_token)
@@ -169,6 +219,9 @@ class AuthorizationServer:
             client_id=old_token.client_id,
             scope=old_token.scope,
             expires_at=now + ACCESS_TOKEN_TTL,
+            resource=old_token.resource,
+            user_id=old_token.user_id,
+            workspace_id=old_token.workspace_id,
         )
         self.storage.store_token(token)
 
@@ -219,6 +272,13 @@ class AuthorizationServer:
         if token is None or token.revoked:
             return None
         if token.expires_at and datetime.now(UTC) > token.expires_at:
+            return None
+        return token
+
+    def verify_unbound_access_token(self, access_token: str) -> OAuthToken | None:
+        """Like ``verify_access_token`` but refuses resource-bound tokens."""
+        token = self.verify_access_token(access_token)
+        if token is None or token.resource is not None:
             return None
         return token
 

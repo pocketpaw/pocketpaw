@@ -150,7 +150,7 @@ async def websocket_handler(
             try:
                 from pocketpaw.api.oauth2.server import get_oauth_server
 
-                if get_oauth_server().verify_access_token(t) is not None:
+                if get_oauth_server().verify_unbound_access_token(t) is not None:
                     return True
             except Exception as exc:  # noqa: BLE001
                 logger.debug("OAuth token verification failed: %s", exc)
