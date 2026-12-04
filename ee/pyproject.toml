@@ -108,6 +108,8 @@ dependencies = [
     "redis[hiredis]>=5.0.0",
     # --- DNS (verified-domain TXT lookup, Wave 3 Task 12) ---
     "dnspython>=2.6.0",
+    # --- Public MCP endpoint (cloud/public_mcp) ---
+    "mcp>=1.0.0",
     # --- /ship deploy engine (SHIP-1) — SSH exec for the Dokku driver ---
     # asyncssh is imported lazily inside AsyncSSHTransport._connect
     # (ee/pocketpaw_ee/ship_engine/dokku.py), so the ShipEngine contract and
