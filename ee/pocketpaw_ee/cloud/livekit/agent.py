@@ -133,6 +133,9 @@ class CallMeetingAgent:
     group when the call ends.
     """
 
+    # Deepgram interim transcripts; the companion bot turns them on for barge-in.
+    STT_INTERIM_RESULTS = False
+
     def __init__(
         self,
         group_id: str,
@@ -401,7 +404,7 @@ class CallMeetingAgent:
                     # 1. Create Deepgram STT stream
                     stt = DeepgramSTT(
                         language="multi",
-                        interim_results=False,
+                        interim_results=self.STT_INTERIM_RESULTS,
                         punctuate=True,
                         smart_format=True,
                         sample_rate=16000,
