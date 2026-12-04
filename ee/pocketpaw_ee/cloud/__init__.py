@@ -281,6 +281,13 @@ def mount_cloud(app: FastAPI) -> None:
 
     if GatewayCors not in outermost:
         outermost.insert(outermost.index(PreviewHostDispatch), GatewayCors)
+    # Public Paw Sites MCP endpoint (/mcp + its RFC 9728 metadata). Outside the core
+    # AuthMiddleware so a caller without a token gets the OAuth challenge, not a bare
+    # 401; inside PreviewHostDispatch, which must stay outermost.
+    from pocketpaw_ee.cloud.public_mcp.server import PublicMcpDispatch
+
+    if PublicMcpDispatch not in outermost:
+        outermost.insert(outermost.index(PreviewHostDispatch), PublicMcpDispatch)
     app.state.outermost_middleware = outermost
 
     # Global error handler — extracted to ee.cloud._core.http
