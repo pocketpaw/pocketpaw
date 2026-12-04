@@ -11,8 +11,7 @@ from pocketpaw_ee.cloud.public_mcp.results import clean, error_result, tool_resu
 TITLE = "Create site"
 DESCRIPTION = (
     "Starts building a new Paw Sites website from a description, with an optional "
-    "name. The build runs in the background and usually takes a few minutes; "
-    "get_site shows its progress."
+    "name. The build runs in the background; get_site shows its progress."
 )
 ANNOTATIONS = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
 

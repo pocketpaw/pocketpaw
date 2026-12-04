@@ -4,7 +4,9 @@ Streams a typed SSE sequence in the response body while persisting the user
 message, submitting a ``Run`` to the configured executor, and tailing the run's
 Redis Stream, so durability sits underneath the wire shape the frontend speaks.
 
-This is the single chokepoint that starts a chat run. ``scope_workspace_id``
+This is the single chokepoint that starts a chat run: ``start_agent_turn`` holds
+everything up to the executor submit and is also what the public Paw Sites tools
+call; the route adds the SSE tail. ``scope_workspace_id``
 comes from ``resolve_scope_context``, which is handed the authenticated
 ``workspace_id`` as ``expected_workspace_id`` (a scope doc whose workspace
 disagrees is rejected). Then ``_run_start_gates`` runs the read-only run-start
