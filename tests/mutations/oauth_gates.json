@@ -56,7 +56,7 @@
   {
     "label": "issuer falls back to the Host header when the env var is blank",
     "file": "src/pocketpaw/api/v1/oauth2.py",
-    "find": "    return base or \"http://localhost:8888\"",
+    "find": "    return base or DEFAULT_PUBLIC_BASE_URL",
     "replace": "    return base or str(request.base_url).rstrip(\"/\")",
     "tests": [
       "tests/test_api_oauth2.py"

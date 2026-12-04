@@ -1,9 +1,9 @@
 # OAuth2 router: authorize, consent, token, revoke (under /api/v1), plus the
 # RFC 8414 discovery document at the host root (``well_known_router``).
 #
-# The issuer is POCKETPAW_PUBLIC_BASE_URL with the same default and trimming as
-# ee's ``pocketpaw_ee.cloud._core.public_url.public_base_url()`` (OSS core may not
-# import ee), so it equals the base the /mcp protected-resource metadata names.
+# The issuer is ``pocketpaw.public_url.public_base_url()`` (blank counts as unset),
+# the same accessor ee re-exports, so it equals the base the /mcp
+# protected-resource metadata names.
 # The same ``_issuer()`` feeds the metadata ``issuer`` and the RFC 9207 ``iss`` on every
 # authorize redirect, so the two always match. ``resource`` (RFC 8707) rides the
 # consent form into the auth code; its hidden input only renders when set, so the
@@ -35,7 +35,6 @@ import hashlib
 import hmac
 import html
 import logging
-import os
 import secrets
 import time
 from typing import NamedTuple
@@ -48,6 +47,7 @@ from pydantic import ValidationError
 
 from pocketpaw.api.oauth2.models import SITES_SCOPES
 from pocketpaw.api.v1.schemas.oauth2 import RevokeRequest, TokenRequest
+from pocketpaw.public_url import DEFAULT_PUBLIC_BASE_URL, public_base_url
 
 logger = logging.getLogger(__name__)
 
@@ -58,10 +58,10 @@ well_known_router = APIRouter(tags=["OAuth2"])
 
 def _issuer(request: Request) -> str:
     """The authorization server's issuer: the public origin, no trailing slash."""
-    # Mirrors public_base_url(); keep the default in step with it. A blank value
-    # counts as unset: never fall back to the Host header, which the caller picks.
-    base = (os.environ.get("POCKETPAW_PUBLIC_BASE_URL") or "").strip().rstrip("/")
-    return base or "http://localhost:8888"
+    # A blank value counts as unset: never fall back to the Host header, which the
+    # caller picks.
+    base = public_base_url()
+    return base or DEFAULT_PUBLIC_BASE_URL
 
 
 @well_known_router.get("/.well-known/oauth-authorization-server")
