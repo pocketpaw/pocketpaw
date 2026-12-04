@@ -68,10 +68,10 @@ async def test_ocean_and_voice_come_from_answers(soul_home) -> None:
 
 
 async def test_default_voice_is_the_bot_default(soul_home) -> None:
-    from pocketpaw_ee.cloud.livekit.agent import _TTS_MODEL
+    from pocketpaw_ee.cloud.livekit.agent import DEFAULT_TTS_MODEL
 
     agent, _ = await service.ensure_companion_agent("w1", U1, _answers())
-    assert service.voice_of(agent) == _TTS_MODEL == service.COMPANION_VOICES[0]
+    assert service.voice_of(agent) == DEFAULT_TTS_MODEL == service.COMPANION_VOICES[0]
 
 
 async def test_unknown_voice_is_refused(soul_home) -> None:
@@ -184,3 +184,16 @@ async def test_http_get_404_then_post_creates(soul_home) -> None:
         assert body["created"] is True and body["voice"] == service.DEFAULT_VOICE
         again = (await c.get("/api/v1/companion/agent")).json()
         assert again == {**body, "created": False}
+        # The voice list also says whether the voice room is on, so the client
+        # shows the mic only when POST /companion/voice/rooms would not 404.
+        import os
+
+        prev = os.environ.pop("COMPANION_VOICE", None)
+        try:
+            assert (await c.get("/api/v1/companion/voices")).json()["voice_call"] is False
+            os.environ["COMPANION_VOICE"] = "1"
+            assert (await c.get("/api/v1/companion/voices")).json()["voice_call"] is True
+        finally:
+            os.environ.pop("COMPANION_VOICE", None)
+            if prev is not None:
+                os.environ["COMPANION_VOICE"] = prev

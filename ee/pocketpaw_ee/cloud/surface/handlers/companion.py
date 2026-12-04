@@ -7,9 +7,8 @@
 # already has in this thread), the 988 crisis rule, and no
 # guilt or "sad when ignored" lines.
 #
-# ``COMPANION_SAFETY_RULES`` is the canonical copy of those rules. The voice
-# companion (livekit/companion.py ``VOICE_RULES``) still carries its own
-# wording of the same three lines; it should import this constant instead.
+# The rules themselves are ``COMPANION_SAFETY_RULES`` from companion/safety.py,
+# the one copy the voice companion's ``VOICE_RULES`` reads too; re-exported here.
 #
 # The row keeps the ripple-on default profile, so the standard ui-spec card
 # instruction reaches the agent exactly as it does on /chat. This handler reads
@@ -17,15 +16,9 @@
 
 from __future__ import annotations
 
+from pocketpaw_ee.cloud.companion.safety import COMPANION_SAFETY_RULES
 from pocketpaw_ee.cloud.surface.domain import SurfaceMeta, SurfacePreamble
 from pocketpaw_ee.cloud.surface.handlers._helpers import meta_key
-
-COMPANION_SAFETY_RULES = """- You are an AI. Never claim or imply to be human.
-- In your first reply in companion mode, say plainly and briefly that you are an AI \
-companion, not a person, unless you already said so earlier in this conversation.
-- Never guilt the user or say you are sad, lonely or hurt when they leave or ignore you.
-- If the user mentions self-harm or suicide, answer gently, tell them they can call or text \
-988 (the Suicide and Crisis Lifeline in the US) and urge them to reach real help now."""
 
 
 async def build_preamble(workspace_id: str, user_id: str, meta: SurfaceMeta) -> SurfacePreamble:

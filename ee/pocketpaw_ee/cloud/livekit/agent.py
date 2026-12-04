@@ -84,7 +84,8 @@ _LISTEN_WINDOW_SECONDS = 20.0
 
 _SUBSCRIBE_BACKOFF_SECONDS = (1, 2, 5, 10)
 
-_TTS_MODEL = "aura-2-andromeda-en"
+# The Aura-2 voice the call bot speaks in; a subclass may set ``TTS_MODEL`` per instance.
+DEFAULT_TTS_MODEL = "aura-2-andromeda-en"
 _TTS_SAMPLE_RATE = 24000
 
 
@@ -135,6 +136,7 @@ class CallMeetingAgent:
 
     # Deepgram interim transcripts; the companion bot turns them on for barge-in.
     STT_INTERIM_RESULTS = False
+    TTS_MODEL = DEFAULT_TTS_MODEL
 
     def __init__(
         self,
@@ -742,7 +744,7 @@ class CallMeetingAgent:
                 from livekit.plugins.deepgram.tts import TTS as DeepgramTTS
 
                 self._tts = DeepgramTTS(
-                    model=_TTS_MODEL,
+                    model=self.TTS_MODEL,
                     sample_rate=_TTS_SAMPLE_RATE,
                     http_session=http_session,
                 )

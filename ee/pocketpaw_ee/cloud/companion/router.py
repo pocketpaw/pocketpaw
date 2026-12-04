@@ -3,7 +3,9 @@
 #   GET  /api/v1/companion/agent   -> {agent_id, created: false, voice}; 404 before onboarding
 #   POST /api/v1/companion/agent   body: OnboardingAnswers -> {agent_id, created, voice}
 #                                  (same ``agent.create`` action gate as POST /agents)
-#   GET  /api/v1/companion/voices  -> {voices: [...], default}
+#   GET  /api/v1/companion/voices  -> {voices: [...], default, voice_call}
+#                                  (``voice_call``: the COMPANION_VOICE flag, so the
+#                                  client shows the mic only when the room route is on)
 #
 # Thin: identity from the cloud deps (``current_workspace_id`` depends on
 # ``current_active_user``, so an anonymous caller never reaches a handler),
@@ -55,4 +57,10 @@ async def create_companion_agent(
 
 @router.get("/voices")
 async def list_voices(_user_id: str = Depends(current_user_id)) -> dict[str, Any]:
-    return {"voices": list(service.COMPANION_VOICES), "default": service.DEFAULT_VOICE}
+    from pocketpaw_ee.cloud.livekit.companion import enabled
+
+    return {
+        "voices": list(service.COMPANION_VOICES),
+        "default": service.DEFAULT_VOICE,
+        "voice_call": enabled(),
+    }

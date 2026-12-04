@@ -6,7 +6,8 @@ the call bot's Deepgram pieces are reused as they are: Nova-3 STT per mic
 (``_pipe_audio_to_stt``), the "paw-voice" track and Aura-2 TTS (``_start_voice``,
 ``_speaker_worker``, ``_speak``), and the Redis ``say`` / ``say_end`` / ``stop``
 command channel ``livekit:bot:cmd:{room}``. The call bot itself is untouched
-apart from ``STT_INTERIM_RESULTS``, which this bot turns on.
+apart from ``STT_INTERIM_RESULTS``, which this bot turns on, and ``TTS_MODEL``,
+which ``--voice`` sets to the pet's Aura-2 voice (the API resolves it).
 
 What differs: no meeting notes or summaries (both overridden as no-ops); each
 FINAL transcript is RPUSHed as ``{turn_id, text, t_final, t_eos, stt_stream_s}``
@@ -93,9 +94,13 @@ class CompanionVoiceAgent(CallMeetingAgent):
 
     STT_INTERIM_RESULTS = True  # barge-in reacts to interims; finals land ~2 s late
 
-    def __init__(self, room_name: str, bot_token: str, livekit_url: str = "") -> None:
+    def __init__(
+        self, room_name: str, bot_token: str, livekit_url: str = "", voice: str = ""
+    ) -> None:
         # The command channel is keyed by group_id; the room name is the key here.
         super().__init__(room_name, room_name, bot_token, livekit_url)
+        if voice:
+            self.TTS_MODEL = voice
         self._turns: dict[str, dict[str, Any]] = {}
         self._live_turn = ""  # the turn the API is answering (thinking or talking)
         self._interrupted: set[str] = set()  # one id per barge-in; bounded by the call
@@ -303,11 +308,12 @@ if __name__ == "__main__":
     parser.add_argument("--room", required=True)
     parser.add_argument("--token", required=True)
     parser.add_argument("--url", default="")
+    parser.add_argument("--voice", default="")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
     async def _main() -> None:
-        agent = CompanionVoiceAgent(args.room, args.token, args.url)
+        agent = CompanionVoiceAgent(args.room, args.token, args.url, args.voice)
         await agent.start()
         while agent._running:
             await asyncio.sleep(1)
