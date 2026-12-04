@@ -8890,7 +8890,25 @@ full-access) may grant an unbound token or any scope outside `sites:*`. Any othe
 signed-in user may only grant `sites:*` scopes with `resource` equal to
 `<issuer>/mcp`; anything else gets a 403 page from both routes, never a code.
 Signed out, both routes
-return a 401 HTML page, never a code. The page carries a `csrf_token` (HMAC over
+return a 401 HTML page, never a code, except that on the cloud a signed-out
+`GET /oauth/authorize` with `resource=<issuer>/mcp` (and a known client and
+redirect URI) answers `302` to Google sign-in
+(`/api/v1/auth/social/google/login?next=...`), with `next` set to the same
+authorize URL as a relative path. Only `/api/v1/oauth/authorize?...` is accepted
+as that return-to (no absolute, protocol-relative, backslash or CR/LF value), and
+the social callback re-checks it and sends the browser back to the API origin.
+
+**MCP consent on the cloud.** For `resource=<issuer>/mcp` the page lists the
+scopes in plain words ("See your sites", "Build and edit your sites", "Publish
+sites to the web") and the workspaces the user is an active member of (a
+`workspace_id` select when there is more than one). The offered set is posted
+back as `workspaces_offered` and is part of the CSRF binding; the chosen
+`workspace_id` must be one of them and is re-checked for membership on the post,
+then stored on the code and token. A user with no workspace is offered `new`:
+Allow creates one personal workspace through the normal workspace create (license
+check, Free plan, `POCKETPAW_MAX_OWNED_WORKSPACES`, the one-time early access
+grant); a later visit reuses the workspace the user owns and creates nothing.
+Refusals are 403 pages. The page carries a `csrf_token` (HMAC over
 the principal and every form field, 10 minute TTL, single use); the post without
 a matching one gets a 403 page. An unknown `client_id` or unregistered
 `redirect_uri` gets a 400 page, never a redirect. Both pages send
@@ -12438,9 +12456,11 @@ without the field, is refused.
   token's user, workspace and client, so a refreshed token or a re-spaced header
   shares the same budget.
 - A body over `POCKETPAW_PUBLIC_MCP_MAX_BODY_BYTES` (default `1000000`): `413`.
-- More than `POCKETPAW_PUBLIC_MCP_WRITES_PER_HOUR` calls of `create_site` and
-  `edit_site` combined in an hour from one caller (default `5`, per web process):
-  `429` with `Retry-After: 3600` and a plain message. Reads are not counted.
+- Tool limits, counted on the shared daily meter (`daily_usage`, so they hold
+  across web processes) and answered as a tool error that says when to retry:
+  `create_site` 5 per UTC hour and 20 per UTC day per caller (user, workspace,
+  client); `publish_site` 10 per UTC day per workspace. Other tools are not
+  counted here. The caps are fixed in `public_mcp/limits.py`.
 
 The endpoint sends no CORS headers: it is for server-side MCP clients.
 
@@ -12504,6 +12524,13 @@ and `propose_styles` (`surface.service.HEADLESS_DENY_TOOL_IDS`). So
 with `sites:publish` can put it live. `edit_site` runs the agent on the site's pocket (the
 sites edit surface).
 
+Before publishing, `publish_site` refuses (tool error, plain reasons) a page
+with a password input or a card field (`autocomplete="cc-*"`, or a name/id
+containing card, cvv or cvc), and a site whose name, slug, live host or page
+title names a well-known brand (PayPal, Apple, Google, Microsoft, Amazon,
+Netflix, Facebook, Instagram, "bank of", Chase, Wells Fargo, Coinbase, Binance,
+MetaMask; whole words). There is no override. This screen runs on the MCP
+publish only.
 `publish_site` calls `sites.service.publish_pocket` without
 `purchase_authorized`, so it never starts a recurring charge, and returns the
 live URL with `status: "published"`. While the publish's build is still in flight

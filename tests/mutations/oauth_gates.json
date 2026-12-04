@@ -430,5 +430,95 @@
     "tests": [
       "tests/test_oauth_dcr.py"
     ]
+  },
+  {
+    "label": "consent takes a workspace that was not offered",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "        if not chosen or chosen not in str(raw_offered).split():",
+    "replace": "        if not chosen:",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  },
+  {
+    "label": "offered workspaces left out of the CSRF binding",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "    if raw_offered is not None:\n        fields.append(str(raw_offered))",
+    "replace": "    if False:\n        fields.append(str(raw_offered))",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  },
+  {
+    "label": "membership not re-checked on POST",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "            if current is None or chosen not in {w for w, _ in current}:",
+    "replace": "            if current is None:",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  },
+  {
+    "label": "chosen workspace not bound into the code",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "        workspace_id=workspace_id,\n        client=client,",
+    "replace": "        workspace_id=who.workspace_id,\n        client=client,",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  },
+  {
+    "label": "return-to accepts any path",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "        and value.startswith(_AUTHORIZE_PATH + \"?\")",
+    "replace": "        and value.startswith(\"\")",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  },
+  {
+    "label": "return-to accepts CR/LF",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "        and not any(c in value for c in \"\\r\\n\")",
+    "replace": "        and True",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  },
+  {
+    "label": "personal workspace created without Allow check of offer",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "        if chosen == \"new\":",
+    "replace": "        if chosen == \"new\" or True:",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  },
+  {
+    "label": "signed-out MCP gets the dead-end page",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "        if sign_in is None or return_to is None:\n            return _page(*_SIGNED_OUT)",
+    "replace": "        if True:\n            return _page(*_SIGNED_OUT)",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  },
+  {
+    "label": "first visit skips the license gate",
+    "file": "ee/pocketpaw_ee/extensions.py",
+    "find": "        await require_license()\n",
+    "replace": "",
+    "tests": [
+      "tests/cloud/public_mcp/test_personal_workspace.py"
+    ]
+  },
+  {
+    "label": "second visit creates again",
+    "file": "ee/pocketpaw_ee/cloud/workspace/service.py",
+    "find": "    if owned is not None:\n        return str(owned.id)\n    ctx = RequestContext(",
+    "replace": "    ctx = RequestContext(",
+    "tests": [
+      "tests/cloud/public_mcp/test_personal_workspace.py"
+    ]
   }
 ]
