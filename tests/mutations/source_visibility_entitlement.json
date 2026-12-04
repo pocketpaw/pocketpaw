@@ -2,8 +2,8 @@
   {
     "label": "the workspace plan grants source again, so a free site in a paid workspace shows its code",
     "file": "ee/pocketpaw_ee/cloud/entitlements/service.py",
-    "find": "        included_sites=tier.included_sites,\n        features=tier.features,\n    )",
-    "replace": "        included_sites=tier.included_sites,\n        features=tier.features,\n        site_source_visible=tier.key != \"free\",\n    )",
+    "find": "        features=tier.features,\n        companion_voice_seconds_per_day=tier.companion_voice_seconds_per_day,\n    )",
+    "replace": "        features=tier.features,\n        companion_voice_seconds_per_day=tier.companion_voice_seconds_per_day,\n        site_source_visible=tier.key != \"free\",\n    )",
     "tests": [
       "tests/cloud/entitlements/test_source_visibility_entitlement.py::test_a_no_workspace_plan_answers_source",
       "tests/cloud/pockets/test_source_visibility_per_site.py::test_a_free_site_in_a_pro_max_workspace_is_hidden"
