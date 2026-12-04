@@ -12595,6 +12595,7 @@ session.
 | `GET` | `/api/v1/companion/voices` | none | `{voices: [...], default, voice_call}`: Deepgram Aura-2 model ids; `voice_call` is true when the `COMPANION_VOICE` flag is on |
 | `POST` | `/api/v1/companion/voice/rooms` | `{session_id?}` | `{room, token, url, expires_at, session_id}`; 404 `companion.disabled` while `COMPANION_VOICE` is off |
 | `POST` | `/api/v1/companion/voice/rooms/{room}/end` | none | `{room, ended: true}`; ends the caller's own room (404 `companion.room_not_found` otherwise), flag or not |
+| `GET` | `/api/v1/companion/voice/budget` | none | `{seconds_per_day, seconds_used, seconds_left, resets_at}`: the caller's own voice allowance today (UTC); `seconds_per_day` and `seconds_left` are null on an uncapped plan; works with the flag off |
 
 An unknown `voice` is refused with 422 `companion.unknown_voice`. The voice is
 stored as `agent.config.voice.voice_id`. `POST` carries the same `agent.create`
@@ -12615,5 +12616,14 @@ so it shows in the text thread and feeds the pet's soul; the reply is also
 broadcast as `message.new` with `group` = the session id. The user receives
 `companion.voice_state` (`listening` | `thinking` | `talking` | `idle`) with the
 room name. A user has one voice room at a time (a new one ends the last), and the
-bot leaves a room nobody joins within 30 s. Voice minutes are not metered yet:
-companion rooms write no Meeting rows.
+bot leaves a room nobody joins within 30 s.
+
+Voice time is metered per user, not per workspace, on the `daily_usage` meter
+`companion_voice_seconds` (UTC day), against the plan's
+`companion_voice_seconds_per_day` (`billing/plans.py`; Free reads
+`POCKETPAW_COMPANION_VOICE_FREE_SECONDS`, default 600). The workspace call budget
+does not apply to these rooms, and they write no Meeting rows. A room is refused
+with 402 `billing.call_limit` when nothing is left, and its `expires_at` is capped
+at what is left; when the budget is what ends it, the pet says a short goodbye
+first. Each room is charged once, from the moment a human joined until it ended,
+whichever way it ended.

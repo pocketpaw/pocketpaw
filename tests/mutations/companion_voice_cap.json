@@ -1,0 +1,37 @@
+[
+  {
+    "label": "charge on every end_room call, not only the one that popped the room",
+    "file": "ee/pocketpaw_ee/cloud/livekit/companion.py",
+    "find": "    if entry is not None:\n        # Only the caller that popped the room charges it, before the slow teardown.\n        await _charge_voice(room, created, time.time())\n",
+    "replace": "    await _charge_voice(room, created or time.time() - 30, time.time())\n    if entry is not None:\n",
+    "tests": ["tests/cloud/companion/test_companion_voice_budget.py"]
+  },
+  {
+    "label": "room creation ignores a spent budget",
+    "file": "ee/pocketpaw_ee/cloud/livekit/companion.py",
+    "find": "    if remaining <= 0:\n        raise CallLimitError(cap)\n",
+    "replace": "    remaining = max(remaining, 1)\n",
+    "tests": ["tests/cloud/companion/test_companion_voice_budget.py"]
+  },
+  {
+    "label": "the meter is keyed per workspace instead of per user",
+    "file": "ee/pocketpaw_ee/cloud/livekit/companion.py",
+    "find": "subject_type=\"user\", subject_id=user_id, meter=VOICE_METER",
+    "replace": "subject_type=\"user\", subject_id=workspace_id, meter=VOICE_METER",
+    "tests": ["tests/cloud/companion/test_companion_voice_budget.py"]
+  },
+  {
+    "label": "the watchdog skips the goodbye",
+    "file": "ee/pocketpaw_ee/cloud/livekit/companion.py",
+    "find": "        await _say_goodbye(room)\n",
+    "replace": "        pass\n",
+    "tests": ["tests/cloud/companion/test_companion_voice_budget.py"]
+  },
+  {
+    "label": "the session expiry ignores the remaining budget",
+    "file": "ee/pocketpaw_ee/cloud/livekit/companion.py",
+    "find": "    seconds = min(_max_seconds(), remaining)\n",
+    "replace": "    seconds = _max_seconds()\n",
+    "tests": ["tests/cloud/companion/test_companion_voice_budget.py"]
+  }
+]
