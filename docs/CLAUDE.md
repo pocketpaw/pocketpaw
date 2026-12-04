@@ -15,7 +15,6 @@ All content is MDX (Markdown + JSX components). Every file has YAML frontmatter 
 ```
 docs/
 ├── docs-config.json          # Site metadata, nav, branding, search, SEO
-├── _landing/                  # Custom HTML/CSS/JS landing page (not MDX)
 ├── public/                    # Static assets (logos, favicon SVGs)
 ├── introduction/              # 2 pages — welcome, why-pocketpaw
 ├── getting-started/           # 4 pages — install, quick-start, config, project structure
@@ -103,5 +102,5 @@ auth: bearer
 - **Tool count**: "50+" built-in tools across search, media, integrations, sessions, desktop, and coding categories.
 - **Backend count**: 6 backends (Claude Agent SDK, OpenAI Agents, Google ADK, Codex CLI, OpenCode, Copilot SDK).
 - **`_images/` and `_assets/`**: Currently empty placeholder directories for future media.
-- **Landing page**: `_landing/` is standalone HTML/CSS/JS, not MDX. Separate from the docs content pipeline.
+- **Landing page**: the pocketpaw.xyz home page lives in the paw-web repo (`src/lib/landing/pocketpaw-home.html`), not here. A Cloudflare route sends `/` to paw-web; every docs path still comes from this site.
 - The legacy `../documentation/features/` directory has older markdown docs — the `docs/` MDX files are the canonical source.
