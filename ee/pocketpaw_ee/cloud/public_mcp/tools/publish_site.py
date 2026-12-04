@@ -1,6 +1,9 @@
 # publish_site: puts a site live through ``sites.service.publish_pocket`` and
 # returns its live URL, or "building" (with the previous live URL on a re-publish)
 # while the publish's build is still in flight, per ``sites_view.site_status``.
+# The daily publish quota (``limits``) is spent only once the site is found. The
+# publish carries ``publish_safety.screen`` as its ``screen`` hook, so the abuse
+# screen runs on the pocket the publish reads and refuses with plain reasons.
 # It never passes ``purchase_authorized``, so the publish cannot start a recurring
 # charge. Another workspace's site is "not found".
 
@@ -28,12 +31,21 @@ async def run(pctx, site_id: str) -> CallToolResult:
     site = await find_site(pctx.workspace_id, site_id)
     if site is None:
         return error_result("Site not found.")
+    from pocketpaw_ee.cloud.public_mcp import limits, publish_safety
     from pocketpaw_ee.sites import service as sites_service
 
+    refusal = await limits.check(pctx, "publish_site")
+    if refusal:
+        return error_result(refusal)
     try:
         doc = await sites_service.publish_pocket(
-            workspace_id=pctx.workspace_id, user_id=pctx.user_id, pocket_id=site.pocket_id
+            workspace_id=pctx.workspace_id,
+            user_id=pctx.user_id,
+            pocket_id=site.pocket_id,
+            screen=publish_safety.screen(site),
         )
+    except publish_safety.PublishUnsafe as exc:
+        return error_result(f"This site can't be published from here. {exc}")
     except Exception as exc:
         message = agent_run.refusal_message(exc)
         if message is None:

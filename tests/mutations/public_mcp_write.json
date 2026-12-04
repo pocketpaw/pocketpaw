@@ -47,8 +47,8 @@
   {
     "label": "publish_site authorizes a recurring charge",
     "file": "ee/pocketpaw_ee/cloud/public_mcp/tools/publish_site.py",
-    "find": "pocket_id=site.pocket_id\n        )",
-    "replace": "pocket_id=site.pocket_id, purchase_authorized=True\n        )",
+    "find": "            screen=publish_safety.screen(site),\n        )",
+    "replace": "            screen=publish_safety.screen(site),\n            purchase_authorized=True,\n        )",
     "tests": [
       "tests/cloud/public_mcp/test_write_tools.py"
     ]
@@ -139,33 +139,6 @@
     "file": "ee/pocketpaw_ee/cloud/public_mcp/tools/create_site.py",
     "find": "{\"build_id\": started.build_id, \"site_id\": started.site_id, \"status\": \"building\"}",
     "replace": "{\"build_id\": None, \"site_id\": started.site_id, \"status\": \"building\"}",
-    "tests": [
-      "tests/cloud/public_mcp/test_write_tools.py"
-    ]
-  },
-  {
-    "label": "site builds are not budgeted per token",
-    "file": "ee/pocketpaw_ee/cloud/public_mcp/server.py",
-    "find": "        if any(n in METERED_WRITES for n in names) and not _writes_ok(token_key):",
-    "replace": "        if False:",
-    "tests": [
-      "tests/cloud/public_mcp/test_write_tools.py"
-    ]
-  },
-  {
-    "label": "edit_site escapes the write budget",
-    "file": "ee/pocketpaw_ee/cloud/public_mcp/server.py",
-    "find": "METERED_WRITES = frozenset({\"create_site\", \"edit_site\"})",
-    "replace": "METERED_WRITES = frozenset({\"create_site\"})",
-    "tests": [
-      "tests/cloud/public_mcp/test_write_tools.py"
-    ]
-  },
-  {
-    "label": "the write budget shares the read budget's store, so reads eat site builds",
-    "file": "ee/pocketpaw_ee/cloud/public_mcp/server.py",
-    "find": "    return _window_ok(_write_hits, token_key, limit, 3600)",
-    "replace": "    return _window_ok(_hits, token_key, limit, 3600)",
     "tests": [
       "tests/cloud/public_mcp/test_write_tools.py"
     ]
@@ -339,6 +312,204 @@
     "replace": "            pass",
     "tests": [
       "tests/cloud/public_mcp/test_write_tools.py"
+    ]
+  },
+  {
+    "label": "create hourly cap off by one",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/limits.py",
+    "find": "CREATES_PER_HOUR = 5",
+    "replace": "CREATES_PER_HOUR = 6",
+    "tests": [
+      "tests/cloud/public_mcp/test_limits_and_safety.py"
+    ]
+  },
+  {
+    "label": "create daily cap off by one",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/limits.py",
+    "find": "\nCREATES_PER_DAY = 20",
+    "replace": "\nCREATES_PER_DAY = 21",
+    "tests": [
+      "tests/cloud/public_mcp/test_limits_and_safety.py"
+    ]
+  },
+  {
+    "label": "publish daily cap off by one",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/limits.py",
+    "find": "PUBLISHES_PER_DAY = 10",
+    "replace": "PUBLISHES_PER_DAY = 11",
+    "tests": [
+      "tests/cloud/public_mcp/test_limits_and_safety.py"
+    ]
+  },
+  {
+    "label": "create budget shared by every caller",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/limits.py",
+    "find": "    caller = f\"{ctx.user_id}|{ctx.workspace_id}|{ctx.client_id}\"",
+    "replace": "    caller = \"all\"",
+    "tests": [
+      "tests/cloud/public_mcp/test_limits_and_safety.py"
+    ]
+  },
+  {
+    "label": "publish counted per client instead of per workspace",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/limits.py",
+    "find": "                    \"workspace\",\n                    ctx.workspace_id,",
+    "replace": "                    \"workspace\",\n                    f\"{ctx.workspace_id}|{ctx.client_id}\",",
+    "tests": [
+      "tests/cloud/public_mcp/test_limits_and_safety.py"
+    ]
+  },
+  {
+    "label": "a refused daily create keeps its hourly claim",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/limits.py",
+    "find": "            for st, sid, m, d in done:",
+    "replace": "            for st, sid, m, d in []:",
+    "tests": [
+      "tests/cloud/public_mcp/test_limits_and_safety.py"
+    ]
+  },
+  {
+    "label": "limits never consulted",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/server.py",
+    "find": "    refusal = await limits.check(pctx, name) if name in limits.PRECHECKED else None",
+    "replace": "    refusal = None",
+    "tests": [
+      "tests/cloud/public_mcp/test_limits_and_safety.py"
+    ]
+  },
+  {
+    "label": "publish skips the safety screen",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/tools/publish_site.py",
+    "find": "            screen=publish_safety.screen(site),\n",
+    "replace": "",
+    "tests": [
+      "tests/cloud/public_mcp/test_limits_and_safety.py"
+    ]
+  },
+  {
+    "label": "a missing pocket publishes unscreened",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/publish_safety.py",
+    "find": "    if not pocket:\n        return [UNCHECKED]",
+    "replace": "    if not pocket:\n        return []",
+    "tests": [
+      "tests/cloud/public_mcp/test_limits_and_safety.py"
+    ]
+  },
+  {
+    "label": "an unreadable build publishes unscreened",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/publish_safety.py",
+    "find": "        logger.warning(\"publish_safety: could not read the site's files\", exc_info=True)\n        return [UNCHECKED]",
+    "replace": "        logger.warning(\"publish_safety: could not read the site's files\", exc_info=True)\n        return []",
+    "tests": [
+      "tests/cloud/public_mcp/test_limits_and_safety.py"
+    ]
+  },
+  {
+    "label": "the publish does not run the screen on what it reads",
+    "file": "ee/pocketpaw_ee/sites/service.py",
+    "find": "    if screen is not None:\n        await screen(pocket)",
+    "replace": "    pass",
+    "tests": [
+      "tests/cloud/public_mcp/test_limits_and_safety.py"
+    ]
+  },
+  {
+    "label": "a brand alone refuses",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/publish_safety.py",
+    "find": "    if capture or foreign_form:",
+    "replace": "    if True:",
+    "tests": [
+      "tests/cloud/public_mcp/test_limits_and_safety.py"
+    ]
+  },
+  {
+    "label": "bare 'card' counts as a card field",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/publish_safety.py",
+    "find": "_CARD_NAME_RE = re.compile(r\"cvv|cvc|card[-_]?number\", re.IGNORECASE)",
+    "replace": "_CARD_NAME_RE = re.compile(r\"cvv|cvc|card\", re.IGNORECASE)",
+    "tests": [
+      "tests/cloud/public_mcp/test_limits_and_safety.py"
+    ]
+  },
+  {
+    "label": "foreign form posts not seen",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/publish_safety.py",
+    "find": "            if host and host != self.site_host:",
+    "replace": "            if False:",
+    "tests": [
+      "tests/cloud/public_mcp/test_limits_and_safety.py"
+    ]
+  },
+  {
+    "label": "password inputs pass",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/publish_safety.py",
+    "find": "if a.get(\"type\", \"\").lower() == \"password\":",
+    "replace": "if a.get(\"type\", \"\").lower() == \"passwd\":",
+    "tests": [
+      "tests/cloud/public_mcp/test_limits_and_safety.py"
+    ]
+  },
+  {
+    "label": "cc autocomplete passes",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/publish_safety.py",
+    "find": "_CARD_AUTOCOMPLETE = (\"cc-number\", \"cc-csc\")",
+    "replace": "_CARD_AUTOCOMPLETE = ()",
+    "tests": [
+      "tests/cloud/public_mcp/test_limits_and_safety.py"
+    ]
+  },
+  {
+    "label": "body text not screened for brands",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/publish_safety.py",
+    "find": "        names += [page.title, \" \".join(page.text)]",
+    "replace": "        names += [page.title]",
+    "tests": [
+      "tests/cloud/public_mcp/test_limits_and_safety.py"
+    ]
+  },
+  {
+    "label": "slug and host not screened",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/publish_safety.py",
+    "find": "        getattr(site, \"slug\", \"\") or \"\",\n        host,",
+    "replace": "",
+    "tests": [
+      "tests/cloud/public_mcp/test_limits_and_safety.py"
+    ]
+  },
+  {
+    "label": "brand match ignores word boundaries",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/publish_safety.py",
+    "find": "_BRAND_RE = re.compile(r\"\\b(\" + \"|\".join(re.escape(b) for b in BRANDS) + r\")\\b\")",
+    "replace": "_BRAND_RE = re.compile(r\"(\" + \"|\".join(re.escape(b) for b in BRANDS) + r\")\")",
+    "tests": [
+      "tests/cloud/public_mcp/test_limits_and_safety.py"
+    ]
+  },
+  {
+    "label": "a new client resets the per-user create budget",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/limits.py",
+    "find": "USER_CREATES_PER_DAY = 20",
+    "replace": "USER_CREATES_PER_DAY = 21",
+    "tests": [
+      "tests/cloud/public_mcp/test_limits_and_safety.py"
+    ]
+  },
+  {
+    "label": "edit hourly cap off by one",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/limits.py",
+    "find": "EDITS_PER_HOUR = 20",
+    "replace": "EDITS_PER_HOUR = 21",
+    "tests": [
+      "tests/cloud/public_mcp/test_limits_and_safety.py"
+    ]
+  },
+  {
+    "label": "publish quota spent before the site lookup",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/limits.py",
+    "find": "PRECHECKED = frozenset({\"create_site\", \"edit_site\"})",
+    "replace": "PRECHECKED = frozenset({\"create_site\", \"edit_site\", \"publish_site\"})",
+    "tests": [
+      "tests/cloud/public_mcp/test_limits_and_safety.py"
     ]
   }
 ]

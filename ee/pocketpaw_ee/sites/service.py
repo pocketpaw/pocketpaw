@@ -39,7 +39,7 @@ import re
 import secrets
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -8146,6 +8146,9 @@ async def publish_pocket(
     # A republish the platform makes (plan sale, payment restamp, AI-visibility fix, an
     # approved plan request): exempt from the gate only for content that last passed it.
     machine_republish: bool = False,
+    # Runs on the pocket read below, before anything is built or deployed, and
+    # refuses by raising (the public MCP abuse screen, ``public_mcp.publish_safety``).
+    screen: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     _generator: GeneratorClient | None = None,
     _cloudflare: Any | None = None,
     _bundle_reader: Callable[[str], bytes] = _default_bundle_reader,
@@ -8227,6 +8230,8 @@ async def publish_pocket(
     from pocketpaw_ee.cloud.pockets import service as pockets_service
 
     pocket = await pockets_service.get(pocket_id, user_id)
+    if screen is not None:
+        await screen(pocket)
     gate_built_output = False
     if not preview:
         from pocketpaw_ee.sites import publish_gate

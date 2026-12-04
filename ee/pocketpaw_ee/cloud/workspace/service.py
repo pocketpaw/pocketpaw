@@ -11,7 +11,8 @@ Sole owner of writes to the ``Workspace`` and ``Invite`` Beanie documents.
 Module-level ``async def`` API. Members are embedded ``WorkspaceMembership``
 rows on User, so workspace-scoped User queries live here too.
 
-Surface: workspace CRUD (``create`` also rejects reserved slugs via
+Surface: workspace CRUD (``ensure_personal_workspace`` is the public MCP consent's
+first-visit door and goes through ``create``; ``create`` also rejects reserved slugs via
 ``slug_reason``, which backs the live slug-available check), members, invites,
 retention, branding, the instinct approval level, plan/seat/override helpers,
 and the id lists the realtime audience resolver uses as function refs.
@@ -831,6 +832,43 @@ async def get_delete_preview(workspace_id: str) -> dict:
         "invite_count": invite_count,
         "total_bytes": total_bytes,
     }
+
+
+async def member_workspaces(user_id: str) -> list[tuple[str, str]]:
+    """``(id, name)`` of the live workspaces an ACTIVE user belongs to; [] otherwise.
+    A database error raises: the consent must not read it as "no workspaces"."""
+    if not PydanticObjectId.is_valid(user_id):
+        return []
+    user = await _UserDoc.get(PydanticObjectId(user_id))
+    if user is None or not user.is_active or not user.workspaces:
+        return []
+    ids = [
+        PydanticObjectId(m.workspace)
+        for m in user.workspaces
+        if PydanticObjectId.is_valid(m.workspace)
+    ]
+    docs = await _WorkspaceDoc.find({"_id": {"$in": ids}, "deleted_at": None}).to_list()
+    return [(str(d.id), d.name) for d in docs]
+
+
+async def ensure_personal_workspace(user_id: str) -> str:
+    """The id of a workspace ``user_id`` owns, creating a personal one through
+    ``create`` (owned-workspace cap, Free plan default, early access grant) when
+    there is none. A second call creates and grants nothing."""
+    # ponytail: two concurrent first visits can each create one; the owned cap
+    # still bounds it. A unique "personal" marker would close it if it matters.
+    owned = await _WorkspaceDoc.find_one({"owner": user_id, "deleted_at": None})
+    if owned is not None:
+        return str(owned.id)
+    ctx = RequestContext(
+        user_id=user_id,
+        workspace_id=None,
+        request_id="personal-workspace",
+        scope=ScopeKind.NONE,
+        started_at=datetime.now(UTC),
+    )
+    body = CreateWorkspaceRequest(name="Personal", slug=f"personal-{secrets.token_hex(4)}")
+    return (await create(ctx, body)).id
 
 
 async def list_for_user(ctx: RequestContext) -> list[Workspace]:
