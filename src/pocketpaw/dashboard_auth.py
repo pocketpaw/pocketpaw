@@ -488,7 +488,6 @@ async def _auth_dispatch(request: Request) -> Response | None:
         "/oauth/callback",
         "/api/mcp/oauth/callback",
         "/api/v1/mcp/oauth/callback",
-        "/api/v1/oauth/authorize",
         "/api/v1/oauth/token",
         "/.well-known/oauth-authorization-server",
         # NOTE: /api/v1/auth/login, /register, /bearer/login are NOT exempt.

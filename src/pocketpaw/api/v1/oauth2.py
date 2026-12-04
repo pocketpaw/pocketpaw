@@ -10,6 +10,14 @@
 # desktop consent page is unchanged. Every reflected value on the consent page is
 # HTML-escaped.
 #
+# Consent needs a signed-in principal: the instance owner (``full_access``: the
+# dashboard session, master token or genuine localhost) or a cloud user resolved
+# by the EE auth bridge. API keys and OAuth tokens cannot consent. The page
+# carries a CSRF token (HMAC over the principal and every form field, 10 min
+# TTL, single use) that the POST must return. Unknown client or unregistered
+# redirect_uri never redirects; it renders an error page. The consenting user's
+# id is stamped on the code and from there on the tokens.
+#
 # /oauth/token and /oauth/revoke take JSON (the desktop client) or
 # application/x-www-form-urlencoded (RFC 6749 clients such as MCP hosts). A
 # request that is form-encoded or carries ``resource`` gets RFC 6749 errors
@@ -17,9 +25,13 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import html
 import logging
 import os
+import secrets
+import time
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -79,6 +91,7 @@ h2 {{ margin-bottom: 8px; }}
 <p>This app wants to access your PocketPaw instance.</p>
 <div class="scopes"><strong>Requested permissions:</strong><br>{scope_badges}</div>
 <form method="POST" action="/api/v1/oauth/authorize/consent">
+<input type="hidden" name="csrf_token" value="{csrf_token}">
 <input type="hidden" name="client_id" value="{client_id}">
 <input type="hidden" name="redirect_uri" value="{redirect_uri}">
 <input type="hidden" name="scope" value="{scope}">
@@ -88,6 +101,72 @@ h2 {{ margin-bottom: 8px; }}
 <button type="submit" name="action" value="allow" class="btn allow">Allow</button>
 <button type="submit" name="action" value="deny" class="btn deny">Deny</button>
 </form></body></html>"""
+
+
+_NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
+_CSRF_TTL = 600
+# ponytail: per-process single-use set; multiple workers need a shared store.
+_used_csrf: dict[str, int] = {}
+
+
+def _principal(request: Request) -> tuple[str, str | None] | None:
+    """(csrf binding key, user_id) of who may consent, or None when signed out."""
+    state = request.state
+    user_id = getattr(state, "user_id", None)
+    if user_id and (
+        getattr(state, "ee_user_authenticated", False) or getattr(state, "full_access", False)
+    ):
+        return f"user:{user_id}", str(user_id)
+    if getattr(state, "full_access", False):
+        return "owner", None
+    return None
+
+
+def _csrf_sig(principal: str, fields: list[str], exp: int, nonce: str) -> str:
+    from pocketpaw.config import get_access_token
+
+    msg = "\x1f".join(["oauth-consent", principal, *fields, str(exp), nonce]).encode()
+    return hmac.new(get_access_token().encode(), msg, hashlib.sha256).hexdigest()
+
+
+def _make_csrf(principal: str, fields: list[str]) -> str:
+    exp, nonce = int(time.time()) + _CSRF_TTL, secrets.token_urlsafe(16)
+    return f"{exp}.{nonce}.{_csrf_sig(principal, fields, exp, nonce)}"
+
+
+def _check_csrf(token: str, principal: str, fields: list[str]) -> bool:
+    try:
+        exp_s, nonce, sig = token.split(".", 2)
+        exp = int(exp_s)
+    except ValueError:
+        return False
+    now = int(time.time())
+    if exp < now or nonce in _used_csrf:
+        return False
+    if not hmac.compare_digest(sig, _csrf_sig(principal, fields, exp, nonce)):
+        return False
+    for k in [k for k, v in _used_csrf.items() if v < now]:
+        del _used_csrf[k]
+    _used_csrf[nonce] = exp
+    return True
+
+
+def _page(status: int, title: str, message: str) -> HTMLResponse:
+    """A plain error page. Never a redirect: the redirect target is not trusted here."""
+    body = (
+        f"<!DOCTYPE html><html><head><title>{html.escape(title)}</title></head>"
+        f'<body style="font-family: system-ui; max-width: 480px; margin: 40px auto">'
+        f"<h2>{html.escape(title)}</h2><p>{html.escape(message)}</p></body></html>"
+    )
+    return HTMLResponse(body, status_code=status, headers=_NO_STORE)
+
+
+_SIGNED_OUT = (
+    401,
+    "Sign in first",
+    "Sign in to PocketPaw in this browser, then start the connection again from your app.",
+)
+_BAD_CLIENT = (400, "Invalid authorization request", "Unknown app or redirect address.")
 
 
 @router.get("/oauth/authorize")
@@ -110,10 +189,26 @@ async def authorize(
 
     from pocketpaw.api.oauth2.server import get_oauth_server
 
+    who = _principal(request)
+    if who is None:
+        return _page(*_SIGNED_OUT)
+
     server = get_oauth_server()
     client = server.storage.get_client(client_id)
     if client is None or not client.matches_redirect_uri(redirect_uri):
         raise HTTPException(status_code=400, detail="Invalid authorization request")
+    csrf = _make_csrf(
+        who[0],
+        [
+            client_id,
+            redirect_uri,
+            scope,
+            code_challenge,
+            code_challenge_method,
+            state,
+            resource or "",
+        ],
+    )
 
     esc = html.escape
     scope_badges = " ".join(f'<span class="scope">{esc(s)}</span>' for s in scope.split())
@@ -127,13 +222,14 @@ async def authorize(
         code_challenge=esc(code_challenge),
         code_challenge_method=esc(code_challenge_method),
         state=esc(state),
+        csrf_token=esc(csrf),
         resource_input=(
             ""
             if resource is None
             else f'\n<input type="hidden" name="resource" value="{esc(resource)}">'
         ),
     )
-    return HTMLResponse(page)
+    return HTMLResponse(page, headers=_NO_STORE)
 
 
 @router.post("/oauth/authorize/consent")
@@ -160,6 +256,25 @@ async def authorize_consent(request: Request):
     resource = None if raw_resource is None else str(raw_resource)
     iss = _issuer(request)
 
+    who = _principal(request)
+    if who is None:
+        return _page(*_SIGNED_OUT)
+    server = get_oauth_server()
+    client = server.storage.get_client(client_id)
+    if client is None or not client.matches_redirect_uri(redirect_uri):
+        return _page(*_BAD_CLIENT)
+    fields = [
+        client_id,
+        redirect_uri,
+        scope,
+        code_challenge,
+        code_challenge_method,
+        state,
+        resource or "",
+    ]
+    if not _check_csrf(str(form.get("csrf_token", "")), who[0], fields):
+        return _page(403, "Request expired", "Reload the authorization page and try again.")
+
     if action != "allow":
         params = {"error": "access_denied"}
         if state:
@@ -167,7 +282,6 @@ async def authorize_consent(request: Request):
         params["iss"] = iss
         return RedirectResponse(f"{redirect_uri}?{urlencode(params)}", status_code=302)
 
-    server = get_oauth_server()
     code, error = server.authorize(
         client_id=client_id,
         redirect_uri=redirect_uri,
@@ -175,6 +289,7 @@ async def authorize_consent(request: Request):
         code_challenge=code_challenge,
         code_challenge_method=code_challenge_method,
         resource=resource,
+        user_id=who[1],
     )
 
     if error:

@@ -39,12 +39,35 @@ def test_app(server, monkeypatch):
 
     monkeypatch.setattr(mod, "_server", server)
     app = FastAPI()
+
+    @app.middleware("http")
+    async def _signed_in_owner(request, call_next):
+        # Stands in for AuthMiddleware: the instance owner is signed in.
+        request.state.full_access = True
+        return await call_next(request)
+
     app.include_router(router, prefix="/api/v1")
     return app
 
 
+def _with_csrf(client, form):
+    """Fetch the consent page for *form* and add its CSRF token."""
+    import re
+
+    params = {k: v for k, v in form.items() if k not in ("action", "csrf_token")}
+    page = client.get("/api/v1/oauth/authorize", params=params)
+    assert page.status_code == 200, page.text
+    token = re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
+    return {**form, "csrf_token": token}
+
+
 @pytest.fixture
 def client(test_app):
+    from pocketpaw.security.rate_limiter import api_limiter, auth_limiter
+
+    # The consent GET + POST pair spends two auth_limiter tokens per flow.
+    auth_limiter._buckets.clear()
+    api_limiter._buckets.clear()
     return TestClient(test_app)
 
 
@@ -341,15 +364,18 @@ class TestOAuth2Endpoints:
         _, challenge = _make_pkce_pair()
         resp = client.post(
             "/api/v1/oauth/authorize/consent",
-            data={
-                "action": "deny",
-                "client_id": "pocketpaw-desktop",
-                "redirect_uri": "tauri://oauth-callback",
-                "scope": "chat",
-                "code_challenge": challenge,
-                "code_challenge_method": "S256",
-                "state": "mystate",
-            },
+            data=_with_csrf(
+                client,
+                {
+                    "action": "deny",
+                    "client_id": "pocketpaw-desktop",
+                    "redirect_uri": "tauri://oauth-callback",
+                    "scope": "chat",
+                    "code_challenge": challenge,
+                    "code_challenge_method": "S256",
+                    "state": "mystate",
+                },
+            ),
             follow_redirects=False,
         )
         assert resp.status_code == 302
@@ -360,15 +386,18 @@ class TestOAuth2Endpoints:
         _, challenge = _make_pkce_pair()
         resp = client.post(
             "/api/v1/oauth/authorize/consent",
-            data={
-                "action": "allow",
-                "client_id": "pocketpaw-desktop",
-                "redirect_uri": "tauri://oauth-callback",
-                "scope": "chat",
-                "code_challenge": challenge,
-                "code_challenge_method": "S256",
-                "state": "mystate",
-            },
+            data=_with_csrf(
+                client,
+                {
+                    "action": "allow",
+                    "client_id": "pocketpaw-desktop",
+                    "redirect_uri": "tauri://oauth-callback",
+                    "scope": "chat",
+                    "code_challenge": challenge,
+                    "code_challenge_method": "S256",
+                    "state": "mystate",
+                },
+            ),
             follow_redirects=False,
         )
         assert resp.status_code == 302
@@ -585,7 +614,11 @@ class TestDiscoveryAndResource:
             "state": "st",
             **overrides,
         }
-        resp = client.post("/api/v1/oauth/authorize/consent", data=form, follow_redirects=False)
+        resp = client.post(
+            "/api/v1/oauth/authorize/consent",
+            data=_with_csrf(client, form),
+            follow_redirects=False,
+        )
         assert resp.status_code == 302
         return verifier, parse_qs(urlparse(resp.headers["location"]).query)
 
@@ -681,7 +714,11 @@ class TestRfcTokenEndpoint:
         }
         if resource:
             form["resource"] = resource
-        resp = client.post("/api/v1/oauth/authorize/consent", data=form, follow_redirects=False)
+        resp = client.post(
+            "/api/v1/oauth/authorize/consent",
+            data=_with_csrf(client, form),
+            follow_redirects=False,
+        )
         return verifier, parse_qs(urlparse(resp.headers["location"]).query)["code"][0]
 
     def test_form_encoded_exchange_refresh_revoke(self, client, server, mcp_client):
@@ -871,3 +908,164 @@ class TestResourceBoundTokensOffMcp:
         ):
             assert c.post(path, json={"token": bound["access_token"]}).status_code == 401
             assert c.post(path, json={"token": plain["access_token"]}).status_code == 200
+
+
+# ============ Consent requires a signed-in principal and a CSRF token ============
+
+
+@pytest.fixture
+def full_app_client(server, monkeypatch):
+    """The real dashboard app with the localhost bypass off (a remote caller)."""
+    import pocketpaw.api.oauth2.server as mod
+    from pocketpaw.dashboard import app
+    from pocketpaw.security.rate_limiter import api_limiter, auth_limiter
+
+    monkeypatch.setattr(mod, "_server", server)
+    monkeypatch.setattr("pocketpaw.dashboard_auth._is_genuine_localhost", lambda r: False)
+    auth_limiter._buckets.clear()
+    api_limiter._buckets.clear()
+    return TestClient(app, raise_server_exceptions=False)
+
+
+class TestConsentBypass:
+    def test_unauthenticated_consent_post_yields_no_code(self, full_app_client):
+        _, challenge = _make_pkce_pair()
+        resp = full_app_client.post(
+            "/api/v1/oauth/authorize/consent",
+            data={
+                "action": "allow",
+                "client_id": "pocketpaw-desktop",
+                "redirect_uri": "http://localhost:9/",
+                "scope": "admin",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            },
+            follow_redirects=False,
+        )
+        assert "code=" not in resp.headers.get("location", "")
+        assert resp.status_code == 401
+
+    def test_signed_out_consent_page_is_401_without_csrf(self, full_app_client):
+        _, challenge = _make_pkce_pair()
+        resp = full_app_client.get(
+            "/api/v1/oauth/authorize",
+            params={
+                "client_id": "pocketpaw-desktop",
+                "redirect_uri": "tauri://oauth-callback",
+                "code_challenge": challenge,
+            },
+        )
+        assert resp.status_code == 401
+        assert "csrf_token" not in resp.text
+        assert resp.headers["cache-control"] == "no-store"
+
+    def test_signed_in_owner_desktop_flow_on_full_app(self, full_app_client, server, monkeypatch):
+        monkeypatch.setattr("pocketpaw.dashboard_auth.get_access_token", lambda: "master-xyz")
+        auth = {"Authorization": "Bearer master-xyz"}
+        verifier, challenge = _make_pkce_pair()
+        form = {
+            "action": "allow",
+            "client_id": "pocketpaw-desktop",
+            "redirect_uri": "tauri://oauth-callback",
+            "scope": "chat",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        }
+        params = {k: v for k, v in form.items() if k != "action"}
+        page = full_app_client.get("/api/v1/oauth/authorize", params=params, headers=auth)
+        assert page.status_code == 200
+        import re
+
+        csrf = re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
+        resp = full_app_client.post(
+            "/api/v1/oauth/authorize/consent",
+            data={**form, "csrf_token": csrf},
+            headers=auth,
+            follow_redirects=False,
+        )
+        assert resp.status_code == 302
+        code = parse_qs(urlparse(resp.headers["location"]).query)["code"][0]
+        tok = full_app_client.post(
+            "/api/v1/oauth/token",
+            json={
+                "grant_type": "authorization_code",
+                "code": code,
+                "code_verifier": verifier,
+                "client_id": "pocketpaw-desktop",
+            },
+        )
+        assert tok.status_code == 200
+        record = server.verify_access_token(tok.json()["access_token"])
+        assert record.user_id is None  # the instance owner, not a cloud user
+
+
+class TestConsentCsrf:
+    FORM = {
+        "action": "allow",
+        "client_id": "pocketpaw-desktop",
+        "redirect_uri": "tauri://oauth-callback",
+        "scope": "chat",
+        "code_challenge": "c" * 43,
+        "code_challenge_method": "S256",
+    }
+
+    def _post(self, client, data):
+        return client.post("/api/v1/oauth/authorize/consent", data=data, follow_redirects=False)
+
+    def test_missing_or_forged_csrf_refused(self, client):
+        for bad in ({}, {"csrf_token": "1.x.y"}, {"csrf_token": "9999999999.n.deadbeef"}):
+            resp = self._post(client, {**self.FORM, **bad})
+            assert resp.status_code == 403
+            assert "location" not in resp.headers
+
+    def test_csrf_is_single_use(self, client):
+        data = _with_csrf(client, self.FORM)
+        assert self._post(client, data).status_code == 302
+        assert self._post(client, data).status_code == 403
+
+    def test_csrf_bound_to_requested_scope(self, client):
+        data = _with_csrf(client, self.FORM)
+        assert self._post(client, {**data, "scope": "admin"}).status_code == 403
+
+    def test_expired_csrf_refused(self, client, monkeypatch):
+        import pocketpaw.api.v1.oauth2 as routes
+
+        data = _with_csrf(client, self.FORM)
+        real = routes.time.time
+        monkeypatch.setattr(routes.time, "time", lambda: real() + routes._CSRF_TTL + 5)
+        assert self._post(client, data).status_code == 403
+
+    def test_cloud_user_id_stamped_on_code_and_tokens(self, test_app, server):
+        app = FastAPI()
+
+        @app.middleware("http")
+        async def _cloud_user(request, call_next):
+            request.state.ee_user_authenticated = True
+            request.state.user_id = "user-42"
+            return await call_next(request)
+
+        app.include_router(router, prefix="/api/v1")
+        mod_server = server  # test_app installed it as the singleton
+        c = TestClient(app)
+        verifier, challenge = _make_pkce_pair()
+        form = {**self.FORM, "code_challenge": challenge}
+        resp = self._post(c, _with_csrf(c, form))
+        code = parse_qs(urlparse(resp.headers["location"]).query)["code"][0]
+        body, err = mod_server.exchange(code, "pocketpaw-desktop", verifier)
+        assert err is None
+        assert mod_server.verify_access_token(body["access_token"]).user_id == "user-42"
+        new, _ = mod_server.refresh(body["refresh_token"])
+        assert mod_server.verify_access_token(new["access_token"]).user_id == "user-42"
+
+    def test_token_holder_without_session_cannot_consent(self, server, mcp_client):
+        app = FastAPI()
+
+        @app.middleware("http")
+        async def _oauth_only(request, call_next):
+            request.state.oauth_token = object()  # authenticated by a ppat_, not a session
+            request.state.full_access = False
+            return await call_next(request)
+
+        app.include_router(router, prefix="/api/v1")
+        resp = self._post(TestClient(app), dict(self.FORM))
+        assert resp.status_code == 401

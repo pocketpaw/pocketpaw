@@ -3,8 +3,9 @@
 # ``resource`` (RFC 8707) is the audience a code/token is bound to; None means an
 # unbound token (the desktop client). Consumers such as the public MCP layer read
 # ``OAuthToken.resource``, ``scopes``, ``user_id`` and ``workspace_id`` to decide
-# whether to accept it. ``user_id``/``workspace_id`` stay None until the consent
-# step binds them; a consumer that needs a user must refuse a None.
+# whether to accept it. Consent stamps ``user_id`` with the signed-in cloud user
+# (None when the instance owner consents on a self-hosted install);
+# ``workspace_id`` is not bound yet. A consumer that needs a user must refuse None.
 
 from __future__ import annotations
 
@@ -58,6 +59,7 @@ class AuthorizationCode:
     code_challenge: str
     code_challenge_method: str  # "S256"
     resource: str | None = None  # RFC 8707 audience
+    user_id: str | None = None  # who consented; None = the instance owner
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     used: bool = False
 
