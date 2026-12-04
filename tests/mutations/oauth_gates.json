@@ -214,5 +214,221 @@
     "tests": [
       "tests/test_api_oauth2.py"
     ]
+  },
+  {
+    "label": "DCR redirect_uri scheme check removed",
+    "file": "src/pocketpaw/api/oauth2/clients.py",
+    "find": "    return _valid_resource(uri) and \"@\" not in urlsplit(uri).netloc",
+    "replace": "    return True",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "DCR per-IP registration limit removed",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "    if not _dcr_allow(bucket):",
+    "replace": "    if False:",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "CIMD private-IP refusal removed",
+    "file": "src/pocketpaw/api/oauth2/clients.py",
+    "find": "        validate_external_url_strict(url)\n",
+    "replace": "        pass\n",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "DCR/CIMD client may skip resource",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "\"\"\"DCR/CIMD clients: bound to <issuer>/mcp and sites:* scopes only, owner or not.\"\"\"\n    if not client.untrusted:\n        return True\n    scopes = scope.split()\n    return (\n        resource == f\"{_issuer(request)}/mcp\"\n        and bool(scopes)\n        and all(s in SITES_SCOPES for s in scopes)\n    )",
+    "replace": "\"\"\"DCR/CIMD clients: bound to <issuer>/mcp and sites:* scopes only, owner or not.\"\"\"\n    if not client.untrusted:\n        return True\n    scopes = scope.split()\n    return (\n        resource in (None, f\"{_issuer(request)}/mcp\")\n        and bool(scopes)\n        and all(s in SITES_SCOPES for s in scopes)\n    )",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "DCR/CIMD client may get a non-sites scope",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "\"\"\"DCR/CIMD clients: bound to <issuer>/mcp and sites:* scopes only, owner or not.\"\"\"\n    if not client.untrusted:\n        return True\n    scopes = scope.split()\n    return (\n        resource == f\"{_issuer(request)}/mcp\"\n        and bool(scopes)\n        and all(s in SITES_SCOPES for s in scopes)\n    )",
+    "replace": "\"\"\"DCR/CIMD clients: bound to <issuer>/mcp and sites:* scopes only, owner or not.\"\"\"\n    if not client.untrusted:\n        return True\n    scopes = scope.split()\n    return (\n        resource == f\"{_issuer(request)}/mcp\"\n        and bool(scopes)\n    )",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "server issues unbound code to untrusted client",
+    "file": "src/pocketpaw/api/oauth2/server.py",
+    "find": "        if client.untrusted and resource is None:",
+    "replace": "        if False:",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "untrusted client with no scope gets chat sessions",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "        scope = \" \".join(SITES_SCOPES) if client.untrusted else \"chat sessions\"",
+    "replace": "        scope = \"chat sessions\"",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "CIMD document client_id not checked",
+    "file": "src/pocketpaw/api/oauth2/clients.py",
+    "find": "doc.get(\"client_id\") != url",
+    "replace": "False",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "CIMD redirect (final URL) not checked",
+    "file": "src/pocketpaw/api/oauth2/clients.py",
+    "find": " or result.final_url != url",
+    "replace": "",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "CIMD oversized document accepted",
+    "file": "src/pocketpaw/api/oauth2/clients.py",
+    "find": " or result.truncated",
+    "replace": "",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "CIMD total timeout removed",
+    "file": "src/pocketpaw/api/oauth2/clients.py",
+    "find": "            CIMD_TIMEOUT,\n        )",
+    "replace": "            None,\n        )",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "CIMD url shape check removed",
+    "file": "src/pocketpaw/api/oauth2/clients.py",
+    "find": "    if not _valid_cimd_url(url):\n        return None\n",
+    "replace": "",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "IPv6 registrations bucketed per address, not per /64",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "        return str(ipaddress.ip_network(f\"{ip}/64\", strict=False))",
+    "replace": "        return str(ip)",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "unused DCR clients never pruned near the cap",
+    "file": "src/pocketpaw/api/oauth2/storage.py",
+    "find": "            dcr -= self._prune_dcr()",
+    "replace": "            pass",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "unused DCR clients never pruned on load",
+    "file": "src/pocketpaw/api/oauth2/storage.py",
+    "find": "            logger.warning(\"Failed to load OAuth clients from %s: %s\", path, exc)\n        self._prune_dcr()",
+    "replace": "            logger.warning(\"Failed to load OAuth clients from %s: %s\", path, exc)",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "token exchange does not mark the DCR client used",
+    "file": "src/pocketpaw/api/oauth2/server.py",
+    "find": "        self.storage.mark_client_used(client_id)\n",
+    "replace": "",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "prune drops clients that issued a token",
+    "file": "src/pocketpaw/api/oauth2/storage.py",
+    "find": "c.registration == \"dcr\" and not c.token_issued and c.created_at < cutoff",
+    "replace": "c.registration == \"dcr\" and c.created_at < cutoff",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "client file written in place, not atomically",
+    "file": "src/pocketpaw/api/oauth2/storage.py",
+    "find": "            tmp = path.with_name(f\".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp\")",
+    "replace": "            tmp = path",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "client file written on the event loop",
+    "file": "src/pocketpaw/api/oauth2/storage.py",
+    "find": "        await asyncio.to_thread(self._save_clients)",
+    "replace": "        self._save_clients()",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "consent page drops the redirect host",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "        where = f\"Allowing sends you back to {urlsplit(redirect_uri).hostname}.\"",
+    "replace": "        where = \"\"",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "consent page note not escaped",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "        f\"{html.escape(where)}</p>\"",
+    "replace": "        f\"{where}</p>\"",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "redirect_uri with an empty fragment accepted",
+    "file": "src/pocketpaw/api/oauth2/clients.py",
+    "find": " or \"#\" in uri:",
+    "replace": ":",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "[::1] loses any-port loopback matching",
+    "file": "src/pocketpaw/api/oauth2/models.py",
+    "find": "_LOOPBACK = (\"localhost\", \"127.0.0.1\", \"::1\")",
+    "replace": "_LOOPBACK = (\"localhost\", \"127.0.0.1\")",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "registration not audited",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "            action=\"oauth_client_registered\",",
+    "replace": "            action=\"oauth_client_registered_x\",",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
   }
 ]

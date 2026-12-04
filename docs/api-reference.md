@@ -8875,6 +8875,7 @@ third-party MCP clients. Code flow only, public clients only, PKCE `S256` only.
 | Route | Purpose |
 |-------|---------|
 | `GET /.well-known/oauth-authorization-server` | RFC 8414 metadata. Host root, not `/api/v1`. No auth. |
+| `POST /api/v1/oauth/register` | RFC 7591 dynamic client registration. No auth, per-IP limited. |
 | `GET /api/v1/oauth/authorize` | Consent page. Signed-in principal required. |
 | `POST /api/v1/oauth/authorize/consent` | Consent form post. Signed-in principal + CSRF token. Redirects to `redirect_uri`. |
 | `POST /api/v1/oauth/token` | `authorization_code` or `refresh_token` grant. JSON or form-encoded. |
@@ -8896,6 +8897,46 @@ a matching one gets a 403 page. An unknown `client_id` or unregistered
 `Cache-Control: no-store`. The consenting cloud user's id and active workspace
 become the code's and the tokens' `user_id` and `workspace_id`; the instance
 owner leaves `user_id` as `None`.
+
+**Third-party clients: registration and metadata documents.** An MCP host
+(Claude, ChatGPT, Composio, Perplexity) can get a `client_id` without help in
+one of two ways. The discovery document advertises both
+(`registration_endpoint`, `client_id_metadata_document_supported: true`).
+
+- `POST /api/v1/oauth/register` (RFC 7591) takes a JSON body with
+  `client_name` (up to 100 chars), `redirect_uris` (1 to 10, each up to 512
+  chars, `https`, or `http` only on `localhost` / `127.0.0.1` / `[::1]`, no
+  `#` anywhere and no userinfo; a loopback URI matches on any port), and optionally `grant_types` (`authorization_code`,
+  `refresh_token`), `response_types` (`code`), `token_endpoint_auth_method`
+  (`none`) and `scope` (`sites:*` only). It returns 201 with `client_id`,
+  `client_id_issued_at`, the stored metadata and
+  `token_endpoint_auth_method: "none"`; no client secret is issued. Errors are
+  400 `invalid_redirect_uri` or `invalid_client_metadata`, and 429 once an
+  address has registered `POCKETPAW_OAUTH_DCR_PER_HOUR` clients (default 20)
+  in the last hour. The address is the rightmost `X-Forwarded-For` entry (one
+  trusted proxy assumed), else the socket peer; IPv4 is limited per address,
+  IPv6 per /64. Registered clients persist in `oauth_clients.json` beside the
+  token file (rewritten atomically, off the event loop). At most 10,000 are
+  stored (503 `temporarily_unavailable` past that); a client that has not
+  completed a token exchange within 24 hours is pruned on load and when a
+  registration finds the store near the cap. Each registration writes an
+  `oauth_client_registered` audit event with the client_id, the IP bucket and
+  the length of `client_name`, never the metadata itself.
+- Client ID Metadata Documents: a `client_id` that is an `https` URL with a
+  path (no query, fragment or userinfo) is fetched as the client's metadata. The
+  fetch goes through `pocketpaw.security` (internal hosts refused, DNS pinned to
+  a public IP, `application/json` only, 64 KB cap, 5 second total budget) and is
+  refused on any redirect or non-200. The document's `client_id` must equal the
+  URL, its `redirect_uris` follow the rules above, and it may not carry a
+  `client_secret`. Good documents are cached for an hour per process.
+
+Both kinds are untrusted, whoever consents (the owner included): `resource` is
+required and must be `<issuer>/mcp`, only `sites:*` scopes are allowed, a
+missing `scope` means `sites:read sites:write sites:publish`, and the consent
+page marks the app as unverified and names the redirect host (registered
+clients) or the document's domain (metadata-document clients). The token endpoint does not look the client
+up again: codes and refresh tokens are bound to the client they were issued to,
+and an unknown client gets the same generic `invalid_grant`.
 
 **Request and error formats.** Both endpoints take a JSON body (what the desktop
 app sends) or `application/x-www-form-urlencoded` (what RFC 6749 clients such as

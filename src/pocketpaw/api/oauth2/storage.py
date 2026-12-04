@@ -1,14 +1,22 @@
 # OAuth2 token and code storage.
 #
 # File-backed token persistence — tokens survive server restarts.
+# Dynamically registered (RFC 7591) clients persist in a separate
+# ``oauth_clients.json`` beside the tokens file (atomic rewrite, off the event
+# loop), capped at MAX_DCR_CLIENTS. A DCR client with no token exchange after
+# DCR_UNUSED_TTL is pruned on load and on register near the cap.
 # Auth codes remain in-memory (short-lived, 10 min TTL).
 # Fail closed on legacy grants: a code or token without the current grant_v is
 # skipped on load (so the next save drops it) and invisible to every lookup.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import os
+import threading
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -43,6 +51,10 @@ DEFAULT_DESKTOP_CLIENT = OAuthClient(
 )
 
 
+MAX_DCR_CLIENTS = 10_000
+DCR_UNUSED_TTL = 24 * 3600  # seconds a DCR client may sit without a token exchange
+
+
 def _current(record: AuthorizationCode | OAuthToken | None) -> bool:
     """True only for a record issued under the current consent rules."""
     return record is not None and record.grant_v == GRANT_VERSION
@@ -69,7 +81,9 @@ class OAuthStorage:
         self._tokens: dict[str, OAuthToken] = {}  # keyed by access_token
         self._refresh_index: dict[str, str] = {}  # refresh_token → access_token
         self._persist_path = persist_path
+        self._clients_lock = threading.Lock()
         self._load_tokens()
+        self._load_clients()
 
     def _get_path(self) -> Path:
         if self._persist_path is not None:
@@ -139,8 +153,99 @@ class OAuthStorage:
         except OSError:
             pass
 
+    def _clients_path(self) -> Path:
+        return self._get_path().with_name("oauth_clients.json")
+
+    def _load_clients(self) -> None:
+        path = self._clients_path()
+        if not path.exists():
+            return
+        issued = {t.client_id for t in self._tokens.values()}
+        now = time.time()
+        try:
+            for entry in json.loads(path.read_text()):
+                client = OAuthClient(
+                    client_id=entry["client_id"],
+                    client_name=entry["client_name"],
+                    redirect_uris=list(entry["redirect_uris"]),
+                    allowed_scopes=list(entry["allowed_scopes"]),
+                    registration="dcr",
+                    created_at=float(entry.get("created_at") or now),
+                    token_issued=bool(entry.get("token_issued")),
+                )
+                client.token_issued = client.token_issued or client.client_id in issued
+                self._clients.setdefault(client.client_id, client)
+        except (json.JSONDecodeError, OSError, KeyError, TypeError, ValueError) as exc:
+            logger.warning("Failed to load OAuth clients from %s: %s", path, exc)
+        self._prune_dcr()
+
+    def _prune_dcr(self) -> int:
+        """Drop DCR clients that never got a token within DCR_UNUSED_TTL."""
+        cutoff = time.time() - DCR_UNUSED_TTL
+        stale = [
+            cid
+            for cid, c in self._clients.items()
+            if c.registration == "dcr" and not c.token_issued and c.created_at < cutoff
+        ]
+        for cid in stale:
+            del self._clients[cid]
+        return len(stale)
+
+    def _save_clients(self) -> None:
+        """Atomically rewrite the DCR client file (temp file + os.replace). Blocking."""
+        with self._clients_lock:
+            rows = [
+                {
+                    "client_id": c.client_id,
+                    "client_name": c.client_name,
+                    "redirect_uris": c.redirect_uris,
+                    "allowed_scopes": c.allowed_scopes,
+                    "created_at": c.created_at,
+                    "token_issued": c.token_issued,
+                }
+                for c in list(self._clients.values())
+                if c.registration == "dcr"
+            ]
+            path = self._clients_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            tmp.write_text(json.dumps(rows, indent=2))
+            try:
+                tmp.chmod(0o600)
+            except OSError:
+                pass
+            os.replace(tmp, path)
+
     def get_client(self, client_id: str) -> OAuthClient | None:
         return self._clients.get(client_id)
+
+    async def register_client(self, client: OAuthClient) -> bool:
+        """Store a dynamically registered client. False when the store is full.
+
+        Near the cap, unused clients past DCR_UNUSED_TTL are pruned first. The
+        file write runs in a worker thread.
+        """
+        if client.client_id in self._clients:
+            return False
+        dcr = sum(c.registration == "dcr" for c in self._clients.values())
+        if dcr >= MAX_DCR_CLIENTS * 0.9:
+            dcr -= self._prune_dcr()
+        if dcr >= MAX_DCR_CLIENTS:
+            return False
+        self._clients[client.client_id] = client
+        await asyncio.to_thread(self._save_clients)
+        return True
+
+    def mark_client_used(self, client_id: str) -> None:
+        """Record that a DCR client completed a token exchange (it is kept from now on)."""
+        client = self._clients.get(client_id)
+        if client is None or client.registration != "dcr" or client.token_issued:
+            return
+        client.token_issued = True
+        try:
+            asyncio.get_running_loop().run_in_executor(None, self._save_clients)
+        except RuntimeError:
+            self._save_clients()
 
     def store_code(self, code: AuthorizationCode) -> None:
         self._codes[code.code] = code

@@ -11,15 +11,22 @@
 # treats any code or token without ``GRANT_VERSION`` as nonexistent, so tokens
 # minted before a consent fix stop working and are dropped on the next save.
 # Bump GRANT_VERSION to invalidate every outstanding grant.
+#
+# ``OAuthClient.registration`` says where a client came from: ``static``
+# (built in, e.g. the desktop app), ``dcr`` (RFC 7591 self-registration) or
+# ``cimd`` (a client ID metadata document URL). Only static clients are trusted.
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from urllib.parse import urlparse
 
 # Scopes for third-party (MCP) clients working with Paw Sites.
 SITES_SCOPES: tuple[str, ...] = ("sites:read", "sites:write", "sites:publish")
+
+_LOOPBACK = ("localhost", "127.0.0.1", "::1")
 
 # Version 2: consent requires a signed-in principal (codes/tokens before it are void).
 GRANT_VERSION = 2
@@ -33,23 +40,31 @@ class OAuthClient:
     client_name: str
     redirect_uris: list[str] = field(default_factory=list)
     allowed_scopes: list[str] = field(default_factory=lambda: ["chat", "sessions"])
+    registration: str = "static"  # "static" | "dcr" | "cimd"
+    created_at: float = field(default_factory=time.time)  # epoch seconds
+    token_issued: bool = False  # DCR: completed a token exchange, never pruned
+
+    @property
+    def untrusted(self) -> bool:
+        """Self-registered (DCR) or metadata-document (CIMD) clients."""
+        return self.registration != "static"
 
     def matches_redirect_uri(self, uri: str) -> bool:
         """Check if a redirect URI is allowed for this client.
 
         Per RFC 8252 Section 7.3, native apps using loopback redirects
-        (http://localhost or http://127.0.0.1) may use any port. The port
+        (http://localhost, http://127.0.0.1 or http://[::1]) may use any port. The port
         is excluded from the comparison; paths are normalized (empty → /).
         """
         if uri in self.redirect_uris:
             return True
 
         parsed = urlparse(uri)
-        if parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1"):
+        if parsed.scheme == "http" and parsed.hostname in _LOOPBACK:
             path = parsed.path or "/"
             for registered in self.redirect_uris:
                 rp = urlparse(registered)
-                if rp.scheme == "http" and rp.hostname in ("localhost", "127.0.0.1"):
+                if rp.scheme == "http" and rp.hostname in _LOOPBACK:
                     if path == (rp.path or "/"):
                         return True
 
