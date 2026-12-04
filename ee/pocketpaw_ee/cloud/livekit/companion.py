@@ -31,9 +31,13 @@ A done payload of ``{interrupted, heard}`` also ends a turn as cut; a room endin
 mid-reply saves the bot's ``heard`` key. Long waits use ``assistant.blpop_polled``.
 
 It emits ``companion.voice_state`` (``listening`` / ``thinking`` / ``talking`` /
-``idle``) to the user. The plan's daily call-time cap applies (Free = no calls), a
-watchdog ends the room at ``expires_at`` (capped by ``COMPANION_VOICE_MAX_SECONDS``,
-default 900), and the loop ends the room once the bot process has exited.
+``idle``) to the user. Creating a room checks the plan's call budget (Free = no
+calls), but companion rooms write no Meeting rows, so voice minutes are NOT metered
+yet (CM-8 owns the minute cap). A room ends at ``expires_at`` (capped by
+``COMPANION_VOICE_MAX_SECONDS``, default 900), on ``POST .../rooms/{room}/end`` (owner
+only), when the user opens another one (one room per user, per process), and once
+the bot exits (nobody joined within its join timeout, or everyone left): the loop
+emits ``idle`` first, then ends the room.
 """
 
 from __future__ import annotations
@@ -578,6 +582,7 @@ async def _turn_loop(room: str, workspace_id: str, user_id: str, session_id: str
         await _emit_state(user_id, room, state)
 
     brain = _VoiceBrain(workspace_id, user_id, session_id)
+    bot_gone = False
     await emit_state("listening")
     try:
         while True:
@@ -586,8 +591,8 @@ async def _turn_loop(room: str, workspace_id: str, user_id: str, session_id: str
                 entry = _rooms.get(room)
                 if entry is not None and entry[0].returncode is not None:
                     logger.info("companion: bot for room %s exited, ending", room)
-                    _spawn(end_room(room))
-                    return
+                    bot_gone = True
+                    break
                 continue
             try:
                 # Finals that queued up while the last turn ran (STT often splits one
@@ -615,6 +620,9 @@ async def _turn_loop(room: str, workspace_id: str, user_id: str, session_id: str
                 await emit_state("listening")
     finally:
         await _emit_state(user_id, room, "idle")
+    if bot_gone:
+        # Only after ``idle`` went out: ``end_room`` cancels this very task.
+        _spawn(end_room(room))
 
 
 async def _spawn_bot(room: str, bot_token: str, voice: str) -> asyncio.subprocess.Process:
@@ -717,6 +725,10 @@ async def _new_session(workspace_id: str, user_id: str, pet_id: str | None) -> s
     return session.id  # the session scope resolves by Mongo _id
 
 
+def _owns(user_id: str, room: str) -> bool:
+    return room.startswith(f"companion-{user_id}-")
+
+
 async def create_companion_room(
     workspace_id: str, user_id: str, session_id: str | None = None
 ) -> dict[str, Any]:
@@ -727,6 +739,9 @@ async def create_companion_room(
     seconds = _max_seconds() if cap is None else min(_max_seconds(), remaining)
     expires_at = datetime.now(UTC) + timedelta(seconds=seconds)
     pet_id, voice = await _pet_and_voice(workspace_id, user_id)
+    # One live room per user: a new one replaces the last (this process's registry).
+    for old in [r for r in _rooms if _owns(user_id, r)]:
+        await end_room(old)
     if session_id:
         await _check_session(workspace_id, user_id, session_id)
     else:
@@ -783,3 +798,12 @@ async def post_companion_room(
 
     await require_license()
     return await create_companion_room(workspace_id, str(user.id), body.session_id)
+
+
+@router.post("/rooms/{room}/end")
+async def post_end_companion_room(room: str, user=Depends(current_user)) -> dict[str, Any]:
+    """End the caller's own voice room. Works with the flag off, so cleanup never sticks."""
+    if not _owns(str(user.id), room):
+        raise CloudError(404, "companion.room_not_found", "No such voice room")
+    await end_room(room)
+    return {"room": room, "ended": True}

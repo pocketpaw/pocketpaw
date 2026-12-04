@@ -12580,6 +12580,7 @@ session.
 | `POST` | `/api/v1/companion/agent` | `{name?, energy: calm\|playful, tone: gentle\|straight, curiosity: steady\|curious, voice?}` | `{agent_id, created, voice}`; a repeat call returns the existing pet with `created: false` |
 | `GET` | `/api/v1/companion/voices` | none | `{voices: [...], default, voice_call}`: Deepgram Aura-2 model ids; `voice_call` is true when the `COMPANION_VOICE` flag is on |
 | `POST` | `/api/v1/companion/voice/rooms` | `{session_id?}` | `{room, token, url, expires_at, session_id}`; 404 `companion.disabled` while `COMPANION_VOICE` is off |
+| `POST` | `/api/v1/companion/voice/rooms/{room}/end` | none | `{room, ended: true}`; ends the caller's own room (404 `companion.room_not_found` otherwise), flag or not |
 
 An unknown `voice` is refused with 422 `companion.unknown_voice`. The voice is
 stored as `agent.config.voice.voice_id`. `POST` carries the same `agent.create`
@@ -12599,4 +12600,6 @@ voice (`voice_of`). Each spoken user turn and reply is written to that session,
 so it shows in the text thread and feeds the pet's soul; the reply is also
 broadcast as `message.new` with `group` = the session id. The user receives
 `companion.voice_state` (`listening` | `thinking` | `talking` | `idle`) with the
-room name.
+room name. A user has one voice room at a time (a new one ends the last), and the
+bot leaves a room nobody joins within 30 s. Voice minutes are not metered yet:
+companion rooms write no Meeting rows.

@@ -1039,19 +1039,128 @@ async def test_spoken_turn_lands_in_the_companion_session():
     assert brain._turn["ctx"].target_agent_id == "agent1"
 
 
-async def test_turn_loop_ends_the_room_once_the_bot_exits():
+async def test_bot_exit_emits_idle_then_really_ends_the_room():
+    """The real ``end_room`` cancels the loop task; ``idle`` must already be out."""
+    room = "companion-u1-dead"
+    states: list[str] = []
+
+    async def record(event):
+        await asyncio.sleep(0.01)  # a real emit awaits I/O, where a cancel can land
+        states.append(event.data["state"])
+
     redis = SimpleNamespace(blpop=AsyncMock(return_value=None))
-    companion._rooms["companion-u1-dead"] = (SimpleNamespace(returncode=0), MagicMock())
+    proc = SimpleNamespace(returncode=0)
     with (
         patch("pocketpaw_ee.cloud._core.redis_client.get_blocking_redis", return_value=redis),
         patch("pocketpaw_ee.cloud._core.redis_client.get_redis", return_value=redis),
-        patch.object(companion, "end_room", new=AsyncMock()) as end,
+        patch.object(companion, "emit", new=record),
+        patch("livekit.api.LiveKitAPI", side_effect=RuntimeError("no livekit here")),
     ):
-        await asyncio.wait_for(companion._turn_loop("companion-u1-dead", "ws1", "u1", "s"), 2)
-        for _ in range(3):
+        task = asyncio.ensure_future(companion._turn_loop(room, "ws1", "u1", "s"))
+        companion._rooms[room] = (proc, task)
+        await asyncio.wait_for(task, 2)
+        for _ in range(10):
             await asyncio.sleep(0)
-    end.assert_awaited_once_with("companion-u1-dead")
-    companion._rooms.pop("companion-u1-dead", None)
+    assert states == ["listening", "idle"]
+    assert room not in companion._rooms  # the real end_room ran to the end
+
+
+def _end_client(user_id: str) -> TestClient:
+    app = FastAPI()
+    add_error_handler(app)
+    app.include_router(companion.router, prefix="/api/v1")
+    app.dependency_overrides[current_user] = lambda: SimpleNamespace(id=user_id)
+    app.dependency_overrides[current_workspace_id] = lambda: "ws1"
+    return TestClient(app)
+
+
+class TestEndRoute:
+    def test_owner_ends_their_room(self, monkeypatch):
+        monkeypatch.delenv("COMPANION_VOICE", raising=False)  # cleanup works with the flag off
+        with patch.object(companion, "end_room", new=AsyncMock()) as end:
+            resp = _end_client("u1").post("/api/v1/companion/voice/rooms/companion-u1-abc/end")
+        assert resp.status_code == 200, resp.text
+        assert resp.json() == {"room": "companion-u1-abc", "ended": True}
+        end.assert_awaited_once_with("companion-u1-abc")
+
+    @pytest.mark.parametrize("room", ["companion-u2-abc", "companion-u1x-abc", "call-u1-abc"])
+    def test_someone_elses_room_is_404(self, room):
+        with patch.object(companion, "end_room", new=AsyncMock()) as end:
+            resp = _end_client("u1").post(f"/api/v1/companion/voice/rooms/{room}/end")
+        assert resp.status_code == 404
+        end.assert_not_awaited()
+
+
+async def test_a_new_room_ends_the_users_previous_one(monkeypatch):
+    companion._rooms["companion-u1-old"] = (SimpleNamespace(returncode=None), MagicMock())
+    companion._rooms["companion-u2-other"] = (SimpleNamespace(returncode=None), MagicMock())
+    lk = MagicMock()
+    lk.__aenter__ = AsyncMock(return_value=lk)
+    lk.__aexit__ = AsyncMock(return_value=False)
+    lk.room.create_room = AsyncMock()
+    ended: list[str] = []
+
+    async def fake_end(room):
+        ended.append(room)
+        companion._rooms.pop(room, None)
+
+    try:
+        with (
+            patch.object(companion.livekit_service, "_ensure_configured"),
+            patch.object(
+                companion.livekit_service,
+                "_call_budget_remaining",
+                new=AsyncMock(return_value=(None, 0)),
+            ),
+            patch.object(
+                companion.livekit_service, "_generate_token", new=AsyncMock(return_value="jwt")
+            ),
+            patch.object(companion, "_pet_and_voice", new=AsyncMock(return_value=(None, "v"))),
+            patch.object(companion, "_new_session", new=AsyncMock(return_value="s")),
+            patch.object(companion, "end_room", new=fake_end),
+            patch("livekit.api.LiveKitAPI", return_value=lk),
+            patch.object(
+                companion,
+                "_spawn_bot",
+                new=AsyncMock(return_value=SimpleNamespace(returncode=None)),
+            ),
+            patch.object(companion, "_turn_loop", new=AsyncMock()),
+            patch.object(companion, "_end_at", new=AsyncMock()),
+        ):
+            out = await companion.create_companion_room("ws1", "u1")
+        assert ended == ["companion-u1-old"]
+        assert "companion-u2-other" in companion._rooms
+        assert out["room"] in companion._rooms
+    finally:
+        for r in [r for r in companion._rooms if r.startswith("companion-u")]:
+            companion._rooms.pop(r, None)
+
+
+async def test_bot_leaves_a_room_nobody_joined(monkeypatch):
+    from pocketpaw_ee.cloud.livekit import agent_companion
+
+    monkeypatch.setattr(agent_companion, "JOIN_TIMEOUT_SECONDS", 0)
+    bot = CompanionVoiceAgent("companion-u1-x", "tok")
+    bot._running = True
+    bot._rtc_room = SimpleNamespace(remote_participants={})
+    bot._disconnect_rtc = AsyncMock()
+    with patch.object(agent_companion.time, "time", side_effect=[100.0, 101.0, 101.0]):
+        await asyncio.wait_for(bot._monitor_room(), 2)
+    assert bot._running is False
+    bot._disconnect_rtc.assert_awaited_once()
+
+
+async def test_bot_waits_for_a_human_inside_the_join_timeout(monkeypatch):
+    bot = CompanionVoiceAgent("companion-u1-x", "tok")
+    bot._running = True
+    bot._rtc_room = SimpleNamespace(remote_participants={})
+    bot._disconnect_rtc = AsyncMock()
+    task = asyncio.ensure_future(bot._monitor_room())
+    await asyncio.sleep(0.05)
+    assert not task.done()  # 30 s default: still waiting
+    bot._running = False
+    await asyncio.wait_for(task, 3)
+    bot._disconnect_rtc.assert_not_awaited()
 
 
 def test_bot_speaks_in_the_voice_it_was_given():

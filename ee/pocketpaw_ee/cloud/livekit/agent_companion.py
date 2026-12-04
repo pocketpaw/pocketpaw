@@ -25,7 +25,8 @@ transcript that ``is_barge_in`` accepts stops the voice here at once
 audio had started, the half-spoken one included. It also pushes the done key with
 ``{interrupted, heard}`` instead of ``1``, so an API whose barge watch failed (or
 that never got the notice) still ends the turn as cut, within its playback wait.
-Later ``say`` / ``say_end`` for that turn are dropped. While speaking, the heard
+Later ``say`` / ``say_end`` for that turn are dropped. The bot exits once the room
+has emptied, or when nobody joined within ``JOIN_TIMEOUT_SECONDS``. While speaking, the heard
 text so far is kept in ``livekit:companion:heard:{turn_id}`` for a turn the room
 ends mid-reply. An interim made only of backchannel words or phrases ("uh huh",
 "I see", "got it") or under ``BARGE_IN_MIN_CHARS`` letters never barges in.
@@ -61,6 +62,8 @@ REDIS_HEARD_KEY = "livekit:companion:heard:{turn_id}"
 _REDIS_TTL = 3600
 # A 1:1 room with nobody left in it ends after this many seconds.
 _EMPTY_GRACE_SECONDS = 10
+# A room nobody joins (the client failed or went away) ends after this many seconds.
+JOIN_TIMEOUT_SECONDS = 30
 
 # Barge-in guard: an interim made only of these words and phrases (hyphens read as
 # spaces) never interrupts the pet.
@@ -121,9 +124,11 @@ class CompanionVoiceAgent(CallMeetingAgent):
         return None
 
     async def _monitor_room(self) -> None:
-        """End once the room has had a human and then none for ``_EMPTY_GRACE_SECONDS``."""
+        """End once the room has had a human and then none for ``_EMPTY_GRACE_SECONDS``,
+        or never had one within ``JOIN_TIMEOUT_SECONDS``."""
         had_human = False
         empty_since: float | None = None
+        started = time.time()
         while self._running:
             room = self._rtc_room
             humans = 0
@@ -138,6 +143,11 @@ class CompanionVoiceAgent(CallMeetingAgent):
                     self._running = False
                     await self._disconnect_rtc()
                     return
+            elif time.time() - started > JOIN_TIMEOUT_SECONDS:
+                logger.info("Companion: nobody joined room %s, ending", self.room_name)
+                self._running = False
+                await self._disconnect_rtc()
+                return
             await asyncio.sleep(1)
 
     # -- STT -> utterance hand-off -----------------------------------------
