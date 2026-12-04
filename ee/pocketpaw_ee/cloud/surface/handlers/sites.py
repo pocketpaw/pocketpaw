@@ -1328,10 +1328,7 @@ def _create_preamble(meta: SurfaceMeta) -> str:
         + "Once it passed, tell the user the draft is ready, point them at "
         "the Preview, and OFFER to take it live — e.g. 'Your site is ready as a "
         'draft. Preview it under /sites, and say publish (or "make it live") '
-        "when you're happy with it.' "
-        + _CLOSING_RULE
-        + publish_rule
-        + "\n"
+        "when you're happy with it.' " + _CLOSING_RULE + publish_rule + "\n"
         "ROBUSTNESS (this flow must never stall or disappoint in real use):\n"
         "- If an ASSET tool errors (stock, palette, icons, image or video), do NOT "
         "retry blindly or stall: proceed with the identity you committed to and "
