@@ -835,11 +835,11 @@ async def get_delete_preview(workspace_id: str) -> dict:
 
 
 async def member_workspaces(user_id: str) -> list[tuple[str, str]]:
-    """``(id, name)`` of the live workspaces an ACTIVE user belongs to; [] otherwise."""
-    try:
-        user = await _UserDoc.get(PydanticObjectId(user_id))
-    except Exception:
+    """``(id, name)`` of the live workspaces an ACTIVE user belongs to; [] otherwise.
+    A database error raises: the consent must not read it as "no workspaces"."""
+    if not PydanticObjectId.is_valid(user_id):
         return []
+    user = await _UserDoc.get(PydanticObjectId(user_id))
     if user is None or not user.is_active or not user.workspaces:
         return []
     ids = [

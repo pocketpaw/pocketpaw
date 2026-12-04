@@ -198,3 +198,28 @@ def test_slug_or_host_brand_with_a_foreign_form_is_refused():
     assert publish_safety.check(site, form) != []
     site = SimpleNamespace(name="Login", slug="coinbase-verify", url="", pocket_id="p")
     assert publish_safety.check(site, {"source": {"index.html": "<p>hi</p>"}}) == []
+
+
+async def test_publish_pocket_runs_the_screen_on_the_pocket_it_reads(monkeypatch):
+    """The real publish runs ``screen`` on its own pocket read, before any build."""
+    from pocketpaw_ee.sites import service as sites_service
+
+    async def plan_ok(workspace_id):
+        return None
+
+    seen = []
+
+    async def pocket(pocket_id, user_id):
+        return {"engine": "html", "source": {"index.html": "<p>v2</p>"}}
+
+    async def refuse(p):
+        seen.append(p)
+        raise publish_safety.PublishUnsafe("no")
+
+    monkeypatch.setattr(sites_service, "require_sites_plan", plan_ok)
+    monkeypatch.setattr("pocketpaw_ee.cloud.pockets.service.get", pocket)
+    with pytest.raises(publish_safety.PublishUnsafe):
+        await sites_service.publish_pocket(
+            workspace_id="ws-a", user_id="u1", pocket_id="p1", screen=refuse
+        )
+    assert seen == [{"engine": "html", "source": {"index.html": "<p>v2</p>"}}]

@@ -1597,6 +1597,37 @@ class TestMcpConsentWorkspace:
         )
         assert resp.status_code == 401
 
+    def test_control_character_in_a_bound_field_is_400(self, cloud_user_client, mcp_client, hooks):
+        # \x1f is the CSRF message separator: a state carrying it could shift fields.
+        form = {**self._form(), "state": "S\x1fsites:publish"}
+        resp = cloud_user_client.get("/api/v1/oauth/authorize", params=form)
+        assert resp.status_code == 400 and "csrf_token" not in resp.text
+        _, data = self._page_fields(cloud_user_client, self._form())
+        resp = self._post(cloud_user_client, {**data, "state": "S\x1fX"})
+        assert resp.status_code == 400 and "location" not in resp.headers
+        resp = self._post(cloud_user_client, {**data, "workspace_id": "ws-a\x00"})
+        assert resp.status_code == 400
+
+    def test_a_failed_workspace_lookup_refuses_instead_of_offering_new(
+        self, cloud_user_client, mcp_client, hooks, monkeypatch
+    ):
+        from pocketpaw.api.v1 import oauth2 as mod
+
+        _, data = self._page_fields(cloud_user_client, self._form())
+        real = mod._auth_hook
+
+        async def broken(user_id):
+            raise RuntimeError("db down")
+
+        monkeypatch.setattr(
+            mod, "_auth_hook", lambda n: broken if n == "member_workspaces" else real(n)
+        )
+        page = cloud_user_client.get("/api/v1/oauth/authorize", params=self._form())
+        assert page.status_code == 503 and "Try again" in page.text
+        assert "personal workspace" not in page.text and "csrf_token" not in page.text
+        resp = self._post(cloud_user_client, {**data, "workspace_id": "ws-b"})
+        assert resp.status_code == 503 and "location" not in resp.headers
+
     @pytest.mark.parametrize(
         "bad",
         [

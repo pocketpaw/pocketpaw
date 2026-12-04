@@ -434,7 +434,7 @@
   {
     "label": "consent takes a workspace that was not offered",
     "file": "src/pocketpaw/api/v1/oauth2.py",
-    "find": "        if not chosen or chosen not in str(raw_offered).split():",
+    "find": "        if not chosen or chosen not in str(raw_offered).split(\" \"):",
     "replace": "        if not chosen:",
     "tests": [
       "tests/test_api_oauth2.py"
@@ -517,6 +517,42 @@
     "file": "ee/pocketpaw_ee/cloud/workspace/service.py",
     "find": "    if owned is not None:\n        return str(owned.id)\n    ctx = RequestContext(",
     "replace": "    ctx = RequestContext(",
+    "tests": [
+      "tests/cloud/public_mcp/test_personal_workspace.py"
+    ]
+  },
+  {
+    "label": "consent POST accepts control characters",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "    if _has_control(*(v for _, v in form.multi_items())):",
+    "replace": "    if False:",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  },
+  {
+    "label": "authorize GET accepts control characters",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "    if _has_control(\n        client_id, redirect_uri, scope, code_challenge, code_challenge_method, state, resource\n    ):",
+    "replace": "    if False:",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  },
+  {
+    "label": "a failed workspace lookup reads as no workspaces",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "        raise _LookupFailed from exc",
+    "replace": "        return None",
+    "tests": [
+      "tests/test_api_oauth2.py"
+    ]
+  },
+  {
+    "label": "member_workspaces swallows a DB error",
+    "file": "ee/pocketpaw_ee/cloud/workspace/service.py",
+    "find": "    user = await _UserDoc.get(PydanticObjectId(user_id))\n    if user is None or not user.is_active or not user.workspaces:",
+    "replace": "    try:\n        user = await _UserDoc.get(PydanticObjectId(user_id))\n    except Exception:\n        return []\n    if user is None or not user.is_active or not user.workspaces:",
     "tests": [
       "tests/cloud/public_mcp/test_personal_workspace.py"
     ]

@@ -27,8 +27,9 @@
 #     POST, then bound into the code (``workspace_id``). A user with none is
 #     offered "new", which on Allow calls ``ensure_personal_workspace``;
 #   * plain-words scope lines (``SCOPE_WORDS``).
-# Without the hooks (OSS) or when the lookup fails, the consent keeps the
-# session's workspace as before. Desktop and other non-MCP flows are unchanged.
+# Without the hooks (OSS) the consent keeps the session's workspace as before; a
+# failed lookup is a 503 "try again" page. A control character in any bound field
+# is a 400 at both routes. Desktop and other non-MCP flows are unchanged.
 # An unknown client or redirect_uri renders an error page, never a redirect.
 # Every reflected value is HTML-escaped.
 #
@@ -44,6 +45,7 @@ import html
 import ipaddress
 import logging
 import os
+import re
 import secrets
 import time
 from typing import NamedTuple
@@ -149,17 +151,30 @@ def safe_return_to(value: str) -> str | None:
     return None
 
 
+class _LookupFailed(Exception):
+    """The workspace lookup errored: refuse, never guess the user has none."""
+
+
+_CTL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _has_control(*values: object) -> bool:
+    """True when any bound field carries a control character (the CSRF message
+    joins fields with \\x1f, so one in a field could shift the others)."""
+    return any(isinstance(v, str) and _CTL.search(v) for v in values)
+
+
 async def _offered_workspaces(user_id: str) -> list[tuple[str, str]] | None:
-    """The user's workspaces via the provider hook; None when there is no hook or
-    it failed (the consent then keeps the session's workspace)."""
+    """The user's workspaces via the provider hook; None when there is no hook (the
+    consent then keeps the session's workspace). Raises ``_LookupFailed`` on error."""
     hook = _auth_hook("member_workspaces")
     if hook is None:
         return None
     try:
         return [(str(i), str(n)) for i, n in await hook(user_id)]
-    except Exception:
+    except Exception as exc:
         logger.warning("oauth consent: workspace lookup failed", exc_info=True)
-        return None
+        raise _LookupFailed from exc
 
 
 def _picker(offered: list[tuple[str, str]], offered_key: str) -> str:
@@ -292,6 +307,8 @@ _SIGNED_OUT = (
     "Sign in first",
     "Sign in to PocketPaw in this browser, then start the connection again from your app.",
 )
+_BAD_REQUEST = (400, "Invalid authorization request", "The request has invalid characters.")
+_TRY_AGAIN = (503, "Try again", "PocketPaw couldn't load your workspaces. Try again in a minute.")
 _EXPIRED = (403, "Request expired", "Reload the authorization page and try again.")
 _NOT_A_MEMBER = (403, "Not allowed", "You are not a member of that workspace.")
 _NO_WORKSPACE = (
@@ -332,6 +349,10 @@ async def authorize(
 
     from pocketpaw.api.oauth2.server import get_oauth_server
 
+    if _has_control(
+        client_id, redirect_uri, scope, code_challenge, code_challenge_method, state, resource
+    ):
+        return _page(*_BAD_REQUEST)
     mcp = resource == f"{_issuer(request)}/mcp"
     who = _principal(request)
     if who is None:
@@ -363,7 +384,10 @@ async def authorize(
         resource or "",
     ]
     picker = ""
-    offered = await _offered_workspaces(who.user_id) if mcp and who.user_id else None
+    try:
+        offered = await _offered_workspaces(who.user_id) if mcp and who.user_id else None
+    except _LookupFailed:
+        return _page(*_TRY_AGAIN)
     if offered is not None:
         offered_key = " ".join(sorted(w for w, _ in offered)) or "new"
         fields.append(offered_key)
@@ -420,6 +444,8 @@ async def authorize_consent(request: Request):
     raw_resource = form.get("resource")
     resource = None if raw_resource is None else str(raw_resource)
     iss = _issuer(request)
+    if _has_control(*(v for _, v in form.multi_items())):
+        return _page(*_BAD_REQUEST)
 
     who = _principal(request)
     if who is None:
@@ -457,7 +483,7 @@ async def authorize_consent(request: Request):
     workspace_id = who.workspace_id
     if raw_offered is not None:
         chosen = str(form.get("workspace_id", ""))
-        if not chosen or chosen not in str(raw_offered).split():
+        if not chosen or chosen not in str(raw_offered).split(" "):
             return _page(*_EXPIRED)
         if not who.user_id or resource != f"{iss}/mcp":
             return _page(*_NOT_ALLOWED)
@@ -471,7 +497,10 @@ async def authorize_consent(request: Request):
             if not workspace_id:
                 return _page(*_NO_WORKSPACE)
         else:
-            current = await _offered_workspaces(who.user_id)
+            try:
+                current = await _offered_workspaces(who.user_id)
+            except _LookupFailed:
+                return _page(*_TRY_AGAIN)
             if current is None or chosen not in {w for w, _ in current}:
                 return _page(*_NOT_A_MEMBER)
             workspace_id = chosen

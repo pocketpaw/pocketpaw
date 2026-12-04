@@ -57,3 +57,13 @@ async def test_create_carries_the_grant_and_the_owned_cap():
 
     src = inspect.getsource(ws.create)
     assert "grant_early_access_best_effort" in src and "max_owned_workspaces()" in src
+
+
+async def test_member_workspaces_raises_on_a_db_error(monkeypatch):
+    async def boom(_id):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(ws._UserDoc, "get", boom)
+    with pytest.raises(RuntimeError):
+        await ws.member_workspaces("5f0c1a2b3c4d5e6f7a8b9c0d")
+    assert await ws.member_workspaces("not-an-object-id") == []
