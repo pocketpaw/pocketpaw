@@ -91,7 +91,7 @@ When you connect, your AI app sends you to Paw OS. You sign in (or create an acc
 - `sites:write`: build and edit your sites
 - `sites:publish`: publish sites to the web
 
-The app then gets a token that only works for Paw Sites in that one workspace. It can see, build, edit and publish your sites there. It cannot read your chats, files, notes or other Paw OS data, and it cannot see other workspaces. If you leave the workspace, the token stops working. Every call an app makes is recorded against your workspace.
+The app then gets a token that only works for Paw Sites in that one workspace. It can see, build, edit and publish your sites there. It cannot read your chats, files, notes or other Paw OS data, and it cannot see other workspaces. If you leave the workspace, the token stops working. Every tool call an app makes is recorded against your workspace.
 
 What the AI app itself does with your conversation and the results it gets back is covered by that app's own privacy policy, not ours.
 
@@ -110,7 +110,7 @@ On top of that, AI apps have these limits, counted in UTC:
 - Publishes: 10 a day per workspace from connected apps.
 - Descriptions and edit instructions: up to 10,000 characters.
 
-If a build is already running in your workspace, a new one waits its turn: the tool asks you to try again when it finishes. When you hit a limit, the tool tells you when to try again. Very frequent calls from one app are also slowed down for a minute.
+If a build is already running in your workspace, a new one is refused until that build finishes. When you hit a limit, the tool tells you when to try again. Very frequent calls from one app are also refused for up to a minute.
 
 ## Help
 
