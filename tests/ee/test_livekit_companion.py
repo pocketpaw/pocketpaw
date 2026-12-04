@@ -144,6 +144,188 @@ class TestRunTurn:
         wait_done.assert_not_awaited()
 
 
+async def _aiter(items):
+    for d in items:
+        await asyncio.sleep(0)
+        yield d
+
+
+async def _collect(agen):
+    return [x async for x in agen]
+
+
+class TestCardMarker:
+    async def test_marker_split_across_deltas_is_stripped_and_extracted(self):
+        found: list[str] = []
+        deltas = ["On it, I'll put", " that in the chat.\n[", "[CA", "RD: a weekly ", "meal plan]]"]
+        out = "".join(await _collect(companion.strip_card_marker(_aiter(deltas), found)))
+        assert "[" not in out and "CARD" not in out
+        assert out.strip() == "On it, I'll put that in the chat."
+        assert found == ["a weekly meal plan"]
+
+    async def test_no_marker_passes_text_and_lone_bracket_through(self):
+        found: list[str] = []
+        deltas = ["Use [brackets", "] freely", ". Done ["]
+        out = "".join(await _collect(companion.strip_card_marker(_aiter(deltas), found)))
+        assert out == "Use [brackets] freely. Done ["
+        assert found == []
+
+    async def test_run_turn_speaks_without_marker_and_hands_card_to_on_reply(self):
+        published: list[dict] = []
+        replies: list[tuple] = []
+
+        async def publish(cmd):
+            published.append(cmd)
+
+        async def on_reply(text, card):
+            replies.append((text, card))
+
+        def brain(_t):
+            return _aiter(["On it. I'll put that ", "in the chat.\n[[CARD:", " a habit tracker]]"])
+
+        await companion.run_turn(
+            {"turn_id": "t3", "text": "track my habits", "t_final": time.time()},
+            agent_deltas=brain,
+            publish=publish,
+            emit_state=AsyncMock(),
+            wait_done=AsyncMock(),
+            on_reply=on_reply,
+        )
+        says = [c["text"] for c in published if c["type"] == "say"]
+        assert says == ["On it.", "I'll put that in the chat."]
+        assert replies == [("On it. I'll put that in the chat.", "a habit tracker")]
+
+
+class TestVoicePrompt:
+    def test_prompt_has_persona_memories_and_rules(self):
+        system, user = companion.build_voice_prompt(
+            agent_name="Mochi",
+            persona="Warm, curious, loves gardening.",
+            memories=["User's dog is called Biscuit."],
+            history=[{"role": "user", "content": f"m{i}"} for i in range(12)],
+            text="How are you?",
+        )
+        assert "Mochi" in system
+        assert "Warm, curious, loves gardening." in system
+        assert "Biscuit" in system
+        assert "You are an AI" in system and "Never claim" in system
+        assert "988" in system
+        assert "[[CARD:" in system
+        assert "m11" in user and "m3" not in user  # last 8 only
+        assert user.endswith("How are you?")
+
+
+def _ctx():
+    return SimpleNamespace(
+        kind=SimpleNamespace(value="session"), scope_id="sess1", target_agent_id="agent1"
+    )
+
+
+class _SlowBridge:
+    async def recall(self, _q, limit=5):
+        await asyncio.sleep(5)
+        return ["never"]
+
+
+class TestVoiceBrain:
+    async def test_recall_timeout_still_replies_without_memories(self):
+        from pocketpaw_ee.cloud.chat import agent_service, message_service
+        from pocketpaw_ee.cloud.livekit import llm
+
+        inst = SimpleNamespace(
+            agent_name="Mochi",
+            config={"soul_persona": "Kind."},
+            soul_manager=SimpleNamespace(bridge=_SlowBridge()),
+        )
+        pool = SimpleNamespace(get=AsyncMock(return_value=inst))
+        seen: dict = {}
+
+        async def fake_stream(system, user, *, max_tokens):
+            seen.update(system=system, max_tokens=max_tokens)
+            yield "Hi there."
+
+        brain = companion._VoiceBrain("ws1", "u1", "sess1")
+        with (
+            patch.object(
+                agent_service, "resolve_scope_context", new=AsyncMock(return_value=_ctx())
+            ),
+            patch.object(agent_service, "load_history_for_scope", new=AsyncMock(return_value=[])),
+            patch.object(agent_service, "session_key_for", return_value="sk"),
+            patch.object(
+                message_service, "persist_user_message_for_scope", new=AsyncMock(return_value="m1")
+            ),
+            patch.object(llm, "stream_text", new=fake_stream),
+            patch("pocketpaw.agents.pool.get_agent_pool", return_value=pool),
+            patch.object(companion, "_SOUL_TIMEOUT_SECONDS", 0.05),
+        ):
+            started = time.monotonic()
+            out = await _collect(brain.deltas("hello"))
+        assert out == ["Hi there."]
+        assert time.monotonic() - started < 2
+        assert "Kind." in seen["system"] and "never" not in seen["system"]
+        assert seen["max_tokens"] == companion._VOICE_MAX_TOKENS
+
+    async def _finish(self, card):
+        from pocketpaw_ee.cloud.chat import message_service
+        from pocketpaw_ee.cloud.chat.runs import executor as executor_mod
+        from pocketpaw_ee.cloud.chat.runs import service as run_service
+
+        brain = companion._VoiceBrain("ws1", "u1", "sess1")
+        brain._turn = {
+            "ctx": _ctx(),
+            "session_key": "sk",
+            "history": [],
+            "user_message_id": "m1",
+            "text": "plan my week",
+        }
+        submit = AsyncMock()
+        pool = SimpleNamespace(observe=AsyncMock())
+        persist = AsyncMock()
+        with (
+            patch.object(message_service, "persist_assistant_message_for_scope", new=persist),
+            patch.object(run_service, "create_run", new=AsyncMock()) as create_run,
+            patch.object(executor_mod, "get_executor", return_value=SimpleNamespace(submit=submit)),
+            patch("pocketpaw.agents.pool.get_agent_pool", return_value=pool),
+        ):
+            await brain.finish("On it.", card)
+            for _ in range(5):
+                await asyncio.sleep(0)
+        persist.assert_awaited_once()
+        assert persist.await_args.kwargs["content"] == "On it."
+        pool.observe.assert_awaited_once_with("agent1", "plan my week", "On it.")
+        return create_run, submit
+
+    async def test_no_marker_starts_no_background_run(self):
+        create_run, submit = await self._finish(None)
+        create_run.assert_not_awaited()
+        submit.assert_not_awaited()
+
+    async def test_marker_starts_one_background_run_reusing_user_message(self):
+        create_run, submit = await self._finish("a weekly plan")
+        create_run.assert_awaited_once()
+        submit.assert_awaited_once()
+        spec = submit.await_args.args[0]
+        assert spec.user_message_id == "m1"
+        assert "plan my week" in spec.content and "a weekly plan" in spec.content
+
+
+class TestWaitDone:
+    async def test_polls_in_blpops_shorter_than_the_socket_timeout(self):
+        from pocketpaw_ee.cloud._core import redis_client
+
+        timeouts: list[int] = []
+
+        class _Redis:
+            async def blpop(self, _keys, timeout):
+                timeouts.append(timeout)
+                return None if len(timeouts) < 4 else ("k", "1")
+
+        with patch.object(redis_client, "get_blocking_redis", return_value=_Redis()):
+            await companion._wait_done("t1")
+        assert len(timeouts) == 4
+        assert all(t < redis_client._BLOCKING_SOCKET_TIMEOUT_SECONDS for t in timeouts)
+
+
 class TestBotMetrics:
     def test_turn_metrics_relative_to_final(self):
         m = turn_metrics(
