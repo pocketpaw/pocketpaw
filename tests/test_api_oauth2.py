@@ -1527,6 +1527,12 @@ class TestMcpConsentWorkspace:
         assert server.verify_access_token(body["access_token"]).workspace_id == "ws-b"
 
     def test_a_workspace_not_offered_is_refused(self, cloud_user_client, mcp_client, hooks):
+        hooks["workspaces"] = [("ws-a", "Acme")]
+        _, data = self._page_fields(cloud_user_client, self._form())
+        hooks["workspaces"] = [("ws-a", "Acme"), ("ws-b", "Bakery")]  # a member, not offered
+        resp = self._post(cloud_user_client, {**data, "workspace_id": "ws-b"})
+        assert resp.status_code == 403 and "location" not in resp.headers
+        assert "Request expired" in resp.text
         _, data = self._page_fields(cloud_user_client, self._form())
         resp = self._post(cloud_user_client, {**data, "workspace_id": "ws-evil"})
         assert resp.status_code == 403 and "location" not in resp.headers
