@@ -6085,7 +6085,7 @@ requires-dist = [
     { name = "livekit-agents", extras = ["codecs"], specifier = ">=1.5.9" },
     { name = "livekit-api", specifier = ">=0.6.0" },
     { name = "livekit-plugins-deepgram", specifier = ">=1.5.9" },
-    { name = "mcp", specifier = ">=1.0.0" },
+    { name = "mcp", specifier = ">=1.27,<2" },
     { name = "motor", specifier = ">=3.3.0" },
     { name = "openpyxl", marker = "extra == 'extraction'", specifier = ">=3.1.0" },
     { name = "pillow-heif", marker = "extra == 'extraction'", specifier = ">=0.18.0" },

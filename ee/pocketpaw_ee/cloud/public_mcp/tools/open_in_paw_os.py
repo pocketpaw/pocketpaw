@@ -6,7 +6,12 @@ from mcp.server.fastmcp import Context
 from mcp.types import CallToolResult
 
 from pocketpaw_ee.cloud.public_mcp.results import READ_ONLY, error_result, tool_result
-from pocketpaw_ee.cloud.public_mcp.tools.sites_view import find_site, site_page_url, sites_page_url
+from pocketpaw_ee.cloud.public_mcp.tools.sites_view import (
+    find_site,
+    site_name,
+    site_page_url,
+    sites_page_url,
+)
 
 TITLE = "Open in Paw OS"
 DESCRIPTION = (
@@ -18,12 +23,16 @@ DESCRIPTION = (
 async def run(pctx, site_id: str | None) -> CallToolResult:
     if not site_id:
         url = sites_page_url()
+        if url is None:
+            return error_result("The Paw OS link is not configured.")
         return tool_result(f"Your sites in Paw OS: {url}", {"url": url})
     site = await find_site(pctx.workspace_id, site_id)
     if site is None:
         return error_result("Site not found.")
     url = site_page_url(site.id)
-    return tool_result(f"{site.name} in Paw OS: {url}", {"url": url, "site_id": site.id})
+    if url is None:
+        return error_result("The Paw OS link is not configured.")
+    return tool_result(f"{site_name(site)} in Paw OS: {url}", {"url": url, "site_id": site.id})
 
 
 def register(mcp, call) -> None:

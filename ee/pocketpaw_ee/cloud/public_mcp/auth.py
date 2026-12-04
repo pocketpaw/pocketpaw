@@ -5,8 +5,12 @@
 # (``record.resource == mcp_resource_url()``), names a user, and carries the scope
 # the endpoint needs. Fields the OAuth server adds later (``resource``, ``scopes``,
 # ``user_id``, ``workspace_id``) are read defensively in ``_claims`` and nowhere
-# else. Refusals are 401 (with the RFC 9728 ``resource_metadata`` challenge) or 403
-# naming the missing scope. Token values never reach a log line or a response.
+# else. The workspace is the token's ``workspace_id`` or the user's current one,
+# and either way the user must be active and still a member (checked through the
+# auth service on every request). Refusals are 401 (with the RFC 9728
+# ``resource_metadata`` challenge) or 403 naming the missing scope, each logged to
+# the audit logger with a fixed reason. Token values never reach a log line or a
+# response.
 
 from __future__ import annotations
 
@@ -17,8 +21,10 @@ from typing import Any
 from starlette.responses import JSONResponse
 
 from pocketpaw_ee.cloud._core.public_url import public_base_url
+from pocketpaw_ee.cloud.public_mcp.results import clean
 
 logger = logging.getLogger(__name__)
+audit_logger = logging.getLogger("pocketpaw_ee.cloud.public_mcp.audit")
 
 SCOPE_READ = "sites:read"
 SCOPES_SUPPORTED = ["sites:read", "sites:write", "sites:publish"]
@@ -51,6 +57,11 @@ class PublicMcpContext:
     workspace_id: str
     client_id: str
     scopes: frozenset[str]
+
+
+def refuse(status: int, reason: str, client_id: str = "") -> None:
+    client = clean(client_id, 80) or "-"
+    audit_logger.info("public_mcp refused status=%s reason=%s client=%s", status, reason, client)
 
 
 def unauthorized(description: str = "A valid access token is required.") -> JSONResponse:
@@ -96,18 +107,15 @@ def _claims(record: Any) -> tuple[str | None, str | None, str | None, frozenset[
     return resource, user_id, workspace_id, frozenset(scopes)
 
 
-async def _user_workspace(user_id: str) -> str | None:
-    """The active user's current workspace, or None."""
-    from pocketpaw_ee.cloud.models.user import User
+async def _user_workspace(user_id: str, workspace_id: str | None) -> str | None:
+    """The workspace this active user may read, or None (see ``auth.service``)."""
+    from pocketpaw_ee.cloud.auth import service as auth_service
 
     try:
-        user = await User.get(user_id)
+        return await auth_service.member_workspace(user_id, workspace_id)
     except Exception:
-        logger.debug("public mcp: user lookup failed", exc_info=True)
+        logger.debug("public mcp: membership lookup failed", exc_info=True)
         return None
-    if user is None or not getattr(user, "is_active", False):
-        return None
-    return getattr(user, "active_workspace", None) or None
 
 
 async def authenticate(
@@ -115,9 +123,11 @@ async def authenticate(
 ) -> PublicMcpContext | JSONResponse:
     """Resolve an ``Authorization`` header to a context, or the refusal to send."""
     if not authorization or not authorization.startswith("Bearer "):
+        refuse(401, "no_token")
         return unauthorized()
     token = authorization.removeprefix("Bearer ").strip()
     if not token.startswith("ppat_"):
+        refuse(401, "not_an_access_token")
         return unauthorized()
 
     from pocketpaw.api.oauth2.server import get_oauth_server
@@ -128,22 +138,25 @@ async def authenticate(
         logger.warning("public mcp: token verification raised", exc_info=True)
         record = None
     if record is None:
+        refuse(401, "unknown_or_expired_token")
         return unauthorized()
 
+    client_id = str(getattr(record, "client_id", "") or "")
     resource, user_id, workspace_id, scopes = _claims(record)
     if resource != mcp_resource_url():
+        refuse(401, "wrong_resource", client_id)
         return unauthorized("This token was not issued for this resource.")
     if not user_id:
+        refuse(401, "no_user", client_id)
         return unauthorized()
     if needed_scope not in scopes:
+        refuse(403, "missing_scope", client_id)
         return forbidden(needed_scope)
 
-    workspace_id = workspace_id or await _user_workspace(str(user_id))
-    if not workspace_id:
-        return unauthorized("The token's user has no workspace.")
+    workspace = await _user_workspace(str(user_id), workspace_id)
+    if not workspace:
+        refuse(401, "not_an_active_member", client_id)
+        return unauthorized("The token's user no longer has access to this workspace.")
     return PublicMcpContext(
-        user_id=str(user_id),
-        workspace_id=str(workspace_id),
-        client_id=str(getattr(record, "client_id", "") or ""),
-        scopes=scopes,
+        user_id=str(user_id), workspace_id=str(workspace), client_id=client_id, scopes=scopes
     )

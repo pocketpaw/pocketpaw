@@ -109,7 +109,8 @@ dependencies = [
     # --- DNS (verified-domain TXT lookup, Wave 3 Task 12) ---
     "dnspython>=2.6.0",
     # --- Public MCP endpoint (cloud/public_mcp) ---
-    "mcp>=1.0.0",
+    # 1.27: tool title/annotations, structured_output, stateless session manager.
+    "mcp>=1.27,<2",
     # --- /ship deploy engine (SHIP-1) — SSH exec for the Dokku driver ---
     # asyncssh is imported lazily inside AsyncSSHTransport._connect
     # (ee/pocketpaw_ee/ship_engine/dokku.py), so the ShipEngine contract and
@@ -536,6 +537,13 @@ forbidden_modules = [
     "pocketpaw_ee.cloud.models.pocket_backend",
     "pocketpaw_ee.cloud.models.session",
 ]
+
+[[tool.importlinter.contracts]]
+name = "PublicMcp — no Beanie documents; reads go through services"
+type = "forbidden"
+allow_indirect_imports = "true"
+source_modules = ["pocketpaw_ee.cloud.public_mcp"]
+forbidden_modules = ["pocketpaw_ee.cloud.models"]
 
 [[tool.importlinter.contracts]]
 name = "TemporalSweeps — Beanie writes only from service.py"

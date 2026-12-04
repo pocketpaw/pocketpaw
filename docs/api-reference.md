@@ -12340,9 +12340,18 @@ without the field, is refused.
   with `WWW-Authenticate: Bearer resource_metadata="<base>/.well-known/oauth-protected-resource/mcp", scope="sites:read"`.
 - A valid token without the needed scope: `403`, body
   `{"error": "insufficient_scope", "scope": "sites:read", ...}`.
+- The token's user is inactive or no longer a member of the workspace: `401`.
+- `GET /mcp`: `405` (`Allow: POST`). Responses are stateless JSON; there is no
+  SSE stream.
+- More than `POCKETPAW_PUBLIC_MCP_RATE_PER_MIN` requests a minute on one token
+  (default `60`, per web process): `429` with `Retry-After: 60`.
+- A body over `POCKETPAW_PUBLIC_MCP_MAX_BODY_BYTES` (default `1000000`): `413`.
+
+The endpoint sends no CORS headers: it is for server-side MCP clients.
 
 **Workspace.** The token's `workspace_id` when the record carries one,
-otherwise the token user's current workspace (`User.active_workspace`).
+otherwise the token user's current workspace. Either way the user must be active
+and still a member of it, checked on every request.
 
 **Tools.** All need `sites:read` and are annotated `readOnlyHint: true`,
 `destructiveHint: false`, `openWorldHint: false`. Each result is a short text
@@ -12355,12 +12364,17 @@ summary followed by structured content. No tool returns a site's page content.
 | `open_in_paw_os` | `site_id` (optional) | `{"url": ...}`, the Paw OS sites page or that site's page |
 
 `status` is one of `building`, `ready`, `failed`, `published`. `preview_url` is
-the site's page in Paw OS (`POCKETPAW_FRONTEND_BASE_URL/sites/<id>`). A site in
+the site's page in Paw OS (`POCKETPAW_FRONTEND_BASE_URL/sites/<id>`). Names are
+one line, capped at 120 characters. A URL is returned only when it is `https`
+(or `http` on a loopback host); otherwise the field is `null`. A site in
 another workspace answers "Site not found." with `isError: true`.
 
-Every tool call writes one line to the `pocketpaw_ee.cloud.public_mcp.audit`
-logger: tool name, workspace id, client id, and `ok` or `error`. Arguments and
-tokens are never logged.
+Every `tools/call`, including an unknown tool or bad arguments, is recorded
+through the workspace audit (`workspace.agent.tool_executed`, tool server
+`public_mcp`, so the owner sees it on the activity page) and as one line on the
+`pocketpaw_ee.cloud.public_mcp.audit` logger: tool name, workspace id, user,
+client id (one cleaned line) and `ok` or `error`. Each refusal (401, 403, 405,
+413, 429) logs a fixed reason. Arguments and tokens are never logged.
 
 Smoke test against a running backend:
 `MCP_URL=http://localhost:8888/mcp MCP_TOKEN=ppat_... uv run python scripts/public_mcp_smoke.py`.

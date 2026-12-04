@@ -1,21 +1,45 @@
 # How a site looks to public MCP callers: status in four words, links, and a
 # plain-words build error. Reads go through the sites service's tenant-scoped
-# ``list_for_workspace`` only; nothing here returns site content or keys.
+# ``list_for_workspace`` only; nothing here returns site content or keys. Names
+# are cleaned to one capped line, and a link is returned only when it is https
+# (http for a loopback host, for local dev).
 
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlparse
 
 from pocketpaw_ee.cloud.notifications.email import app_base_url
+from pocketpaw_ee.cloud.public_mcp.results import clean
 from pocketpaw_ee.sites.build_state import TERMINAL_STATUSES
 
-
-def sites_page_url() -> str:
-    return f"{app_base_url()}/sites"
+_LOOPBACK = {"localhost", "127.0.0.1", "::1"}
 
 
-def site_page_url(site_id: str) -> str:
-    return f"{app_base_url()}/sites/{site_id}"
+def safe_url(url: str | None) -> str | None:
+    if not url:
+        return None
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return None
+    if parsed.scheme == "https" and parsed.hostname:
+        return url
+    if parsed.scheme == "http" and parsed.hostname in _LOOPBACK:
+        return url
+    return None
+
+
+def site_name(site: Any) -> str:
+    return clean(site.name, 120) or "Untitled site"
+
+
+def sites_page_url() -> str | None:
+    return safe_url(f"{app_base_url()}/sites")
+
+
+def site_page_url(site_id: str) -> str | None:
+    return safe_url(f"{app_base_url()}/sites/{site_id}")
 
 
 def site_status(site: Any) -> str:
@@ -46,10 +70,10 @@ def build_error(site: Any) -> str | None:
 def site_summary(site: Any) -> dict[str, Any]:
     return {
         "id": site.id,
-        "name": site.name,
+        "name": site_name(site),
         "status": site_status(site),
         "preview_url": site_page_url(site.id),
-        "live_url": site.url if site.deployed and site.url else None,
+        "live_url": safe_url(site.url) if site.deployed else None,
     }
 
 
