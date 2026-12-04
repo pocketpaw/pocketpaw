@@ -17,7 +17,11 @@
 # ``game_play`` / ``game_describe``) follow the same identity → audit → plan
 # gate order and call ``game.world_service``, the same functions the HTTP
 # routes call: a merge the engine's check refuses comes back ok:false with its
-# problems and saves nothing.
+# problems and saves nothing. ``game_world_read`` also returns the engine's
+# ``view`` of a saved world (the game section, parts with their source, things
+# with hex and source block) so the agent can see inside blocks; the view is
+# best-effort: an engine that can't give one yields ``view: null`` plus a
+# ``view_note`` and the read still succeeds.
 """Agent-side MCP surface for DETERMINISTIC game-world creation, plus the
 composed-world loop (read → merge → read the check → fix until ok).
 
@@ -307,16 +311,46 @@ def _pocket_id(args: dict) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
+async def _view_or_note(world: dict) -> dict[str, Any]:
+    """``{view}`` of a saved world, or ``{view: None, view_note}`` when the engine
+    can't give one (not installed, busy, or too old to know ``view``). Never raises:
+    the view is an extra on the read, not a condition of it."""
+    from pocketpaw_ee.game import world_service
+    from pocketpaw_ee.game.engine import EngineError
+
+    try:
+        view = await world_service.view_world(world)
+    except EngineError as exc:
+        reason = exc.code
+    except Exception:  # noqa: BLE001 — a broken view must not break the read
+        logger.warning("game world view failed", exc_info=True)
+        reason = "view failed"
+    else:
+        if isinstance(view, dict) and view.get("ok") is True:
+            return {"view": view}
+        error = view.get("error") if isinstance(view, dict) else None
+        reason = str(error)[:120] if error else "engine gave no view"
+    return {"view": None, "view_note": f"block contents unavailable: {reason}"}
+
+
+async def _read_with_view(workspace_id: str, user_id: str, pocket_id: str) -> dict:
+    from pocketpaw_ee.game import world_service
+
+    current = await world_service.read_world(workspace_id, user_id, pocket_id)
+    if current.get("world"):
+        current.update(await _view_or_note(current["world"]))
+    return current
+
+
 async def _game_world_read_handler(args: dict) -> dict:
-    """``{world, report}`` of a game pocket's composed world."""
+    """``{world, report, rev}`` of a game pocket's composed world, plus ``view``
+    (what its blocks resolve to) when a world is saved; see ``_view_or_note``."""
     gate = await _gated("game_world_read")
     if isinstance(gate, dict):
         return gate
     if not (pocket_id := _pocket_id(args)):
         return _error_response("game_world_read requires `pocket_id`.")
-    from pocketpaw_ee.game import world_service
-
-    return await _call_world(world_service.read_world, *gate, pocket_id)
+    return await _call_world(_read_with_view, *gate, pocket_id)
 
 
 async def _game_world_merge_handler(args: dict) -> dict:
@@ -449,8 +483,11 @@ def build_game_server() -> tuple[str, Any] | None:
         "game_world_read",
         (
             "Read a game pocket's COMPOSED WORLD and its last engine check: "
-            "{world, report}. Both are null before the first change. Read it "
-            "before every merge."
+            "{world, report, view}. world and report are null before the first "
+            "change. `view` shows what the blocks hold: the resolved game "
+            "section, every part in use with its source, every thing with its hex "
+            "and source block (null with a `view_note` when the engine can't "
+            "give one). Read it before every merge."
         ),
         {
             "type": "object",

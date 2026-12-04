@@ -122,7 +122,11 @@ beside the souls world and never replaces it. Four tools drive it:
   reactions, `when` conditions, ops, verbs, picks and value ranges. Call it
   once before composing. Use only these words; a part, trait or effect that
   isn't listed does not exist.
-- `game_world_read(pocket_id)` — the saved world and its last check report.
+- `game_world_read(pocket_id)` — the saved world, its last check report, and
+  `view`: what the blocks hold. `view.game` is the resolved game section,
+  `view.parts` every part in use with its `source` (`item` or `builtin`), and
+  `view.things` every thing with its hex `at` and the block it came `from`.
+  `view` is `null` (with a `view_note`) when the engine can't give one.
 - `game_world_merge(pocket_id, merge | replace)` — exactly one of `merge`
   (an RFC 7386 merge-patch: objects merge, `null` deletes a key, arrays
   replace whole) or `replace` (a whole world, for the first one). The engine
@@ -134,6 +138,26 @@ beside the souls world and never replaces it. Four tools drive it:
 is `{block, at: [q, r], rot}` (`rot` 0–5) or an inline piece such as `land`.
 `blocks` you don't define fall back to the engine's built-in library. Place
 blocks on free tiles and keep paths connected to the goal.
+
+**Changing what a block holds.** A block item is only `{block, at, rot}`;
+never put extra keys on it, the check refuses it. To change a game number, a
+rule or a part, copy it out of `view` and send it as its own item. In these
+examples `...` means "copied from `view`":
+
+- Tune a game number (start gold 20): replace the `game` item with the whole
+  section from `view.game`, changing only the field:
+  `{"items": {"game": {"block": null, "game": {..., "counters": {"gold": {..., "start": 20}}}}}}`.
+  A `{game}` item replaces the whole section, so copy all of `view.game`.
+  Arrays replace whole too.
+- Add a rule: the same pattern, with `rules` set to the existing rules plus
+  the new one: `{"items": {"game": {"block": null, "game": {..., "rules": [..., {<new rule>}]}}}}`.
+- Tune one part field (raider speed):
+  `{"items": {"raider": {"part": {..., "traits": {..., "move": {..., "speed": 2}}}}}}`.
+  A `{part}` item replaces the whole part: copy all of `view.parts.raider.part`
+  (tags, health, on, atoms) or the part loses them.
+
+Thing ids are global. Placing a second copy of a block moves the first one's
+things (warning "overrides thing"); to add more, place things under new ids.
 
 **The loop.** read → merge → read the check → fix until `ok`:
 

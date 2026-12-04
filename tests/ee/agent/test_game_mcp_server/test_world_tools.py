@@ -215,3 +215,88 @@ async def test_unexpected_error_is_a_tool_error(beanie_test_db, monkeypatch) -> 
     out = await game_mcp._game_describe_handler({})
     assert out["is_error"]
     assert "secret internals" not in out["content"][0]["text"]
+
+
+VIEW = {
+    "ok": True,
+    "game": {"win": True, "gold": 10},
+    "parts": {"raider": {"source": "builtin", "part": {"tags": ["enemy"]}}},
+    "things": {"bay>fort": {"kind": "fort", "at": [0, 0], "from": "bay>fort"}},
+    "warnings": [],
+}
+
+
+async def _saved_pocket(monkeypatch, view_answer) -> tuple[str, list]:
+    """A pocket with PLAYABLE saved, then the engine swapped for one that answers
+    ``view`` with ``view_answer`` (a dict, or an exception to raise)."""
+    from pocketpaw_ee.agent.mcp_servers import game as game_mcp
+    from pocketpaw_ee.game import engine
+
+    pocket_id = await _seed_butcher_pocket()
+    assert _body(
+        await game_mcp._game_world_merge_handler({"pocket_id": pocket_id, "replace": PLAYABLE})
+    )["ok"]
+    calls: list = []
+
+    async def _run(cmd, payload):
+        calls.append((cmd, payload))
+        if isinstance(view_answer, Exception):
+            raise view_answer
+        return view_answer
+
+    monkeypatch.setattr(engine, "run", _run)
+    return pocket_id, calls
+
+
+@pytest.mark.asyncio
+async def test_read_carries_the_block_view(beanie_test_db, fake_engine, monkeypatch) -> None:  # noqa: F811
+    from pocketpaw_ee.agent.mcp_servers import game as game_mcp
+
+    pocket_id, calls = await _saved_pocket(monkeypatch, VIEW)
+    read = _body(await game_mcp._game_world_read_handler({"pocket_id": pocket_id}))
+    assert read["world"] == PLAYABLE
+    assert read["report"]["bots"]["greedy"]["outcome"] == "win"
+    assert read["view"] == VIEW
+    assert "view_note" not in read
+    assert calls == [("view", {"world": PLAYABLE})]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "answer",
+    [
+        pytest.param("engine_missing", id="engine-error"),
+        pytest.param(
+            {"ok": False, "error": 'unknown command "view"; use check, merge, play'},
+            id="old-engine",
+        ),
+    ],
+)
+async def test_read_survives_a_failed_view(
+    beanie_test_db,
+    fake_engine,  # noqa: F811
+    monkeypatch,
+    answer,
+) -> None:
+    from pocketpaw_ee.agent.mcp_servers import game as game_mcp
+    from pocketpaw_ee.game.engine import EngineError
+
+    if answer == "engine_missing":
+        answer = EngineError("engine_missing", "engine not installed")
+    pocket_id, _ = await _saved_pocket(monkeypatch, answer)
+    read = _body(await game_mcp._game_world_read_handler({"pocket_id": pocket_id}))
+    assert read["world"] == PLAYABLE
+    assert read["report"]
+    assert read["view"] is None
+    assert read["view_note"].startswith("block contents unavailable: ")
+
+
+@pytest.mark.asyncio
+async def test_read_without_a_world_skips_the_view(beanie_test_db, fake_engine) -> None:  # noqa: F811
+    from pocketpaw_ee.agent.mcp_servers import game as game_mcp
+
+    pocket_id = await _seed_butcher_pocket()
+    read = _body(await game_mcp._game_world_read_handler({"pocket_id": pocket_id}))
+    assert read["world"] is None
+    assert "view" not in read
+    assert fake_engine == []
