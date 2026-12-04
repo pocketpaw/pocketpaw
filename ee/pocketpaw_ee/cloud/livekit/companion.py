@@ -1,51 +1,43 @@
-"""Companion voice (spike): a 1:1 LiveKit room where the user talks to their own agent.
+"""Companion voice: a 1:1 LiveKit room where the user talks to their own pet agent.
 
-``POST /api/v1/companion/voice/rooms`` -> ``{room, token, expires_at}``. Dark unless
-``COMPANION_VOICE`` is truthy (read per request; off answers 404). The route
-creates a ``companion-<user>-<rand>`` room, mints the user's token through
-``service._generate_token``, spawns ``agent_companion`` (the voice bot), and starts
-one turn loop in THIS process, because the agent run needs Mongo and the realtime
-bus, which the bot subprocess does not have.
+``POST /api/v1/companion/voice/rooms`` -> ``{room, token, url, expires_at, session_id}``.
+Dark unless ``COMPANION_VOICE`` is truthy (read per request; off answers 404;
+``GET /companion/voices`` reports it as ``voice_call``). The route resolves the
+user's pet (``companion.service.companion_agent``; no pet yet = the workspace
+default agent and voice), checks the chat session (the client's open one, through
+the same ``resolve_scope_context(surface="companion")`` the text chat uses, else a
+new session pinned to the pet), mints the user's token, spawns ``agent_companion``
+with ``--voice`` set to ``voice_of(pet)``, and starts one turn loop in THIS process
+(the agent run needs Mongo and the realtime bus, which the bot does not have).
 
-The turn loop BLPOPs the bot's final transcripts from
-``livekit:companion:utt:{room}`` (finals queued during a turn are merged into one)
-and hands each to ``run_turn`` with the room's
-``_VoiceBrain``, the fast voice brain: it persists the user message into the session
-thread, builds a short voice prompt (the pinned agent's soul persona, a soul recall
-time-boxed to 300 ms, the last 8 thread messages, the voice rules) and streams ONE
-reply through ``llm.stream_text``, Cloudflare Workers AI first (Llama 3.3 70B fast,
-about 0.6-1.1 s to first text), the other providers as fallbacks. No agent run sits
-on the spoken path. Deltas are
-stripped of a trailing ``[[CARD: ...]]`` hand-off marker, regrouped by
-``split_sentences`` and published as ``say`` commands (after one ``turn_start`` that
-tells the bot which turn is live), then ``say_end`` carrying ``agent_first_token_ms``
-(the fast brain's first token). As soon as the stream has carried a complete card
-marker, the real agent run (``run_service.create_run`` + ``get_executor().submit``,
-reusing the same user message id) starts in the background and its reply lands in
-the thread through the normal run path, unspoken. Once the bot reports playback
-done, the spoken reply is persisted as an assistant message and fed to
-``pool.observe``.
+The turn loop BLPOPs the bot's finals from ``livekit:companion:utt:{room}`` (finals
+queued during a turn merge into one) and hands each to ``run_turn`` with the room's
+``_VoiceBrain``: it persists the user message into the session thread, builds a
+short voice prompt (the pet's soul persona, a soul recall time-boxed to 300 ms, the
+last 8 thread messages, ``VOICE_RULES``, which embed ``COMPANION_SAFETY_RULES``)
+and streams ONE reply through ``llm.stream_text`` (Cloudflare first). Deltas lose
+a trailing ``[[CARD: ...]]`` marker, are regrouped by ``split_sentences`` and
+published as ``say`` commands after one ``turn_start``, then ``say_end``. A complete
+card marker starts the real agent run (surface ``companion``, same user message id)
+in the background; its reply lands in the thread unspoken. Once playback is done
+the spoken reply is persisted, broadcast as ``message.new`` on the session (the
+run path's own broadcast, so the open thread reloads) and fed to ``pool.observe``.
 
-Barge-in: while a turn runs, ``run_turn`` also waits on the bot's barge key
-(``livekit:companion:barge:{turn_id}``). When the user cuts in, the bot has already
-silenced itself; the API cancels the in-flight ``stream_text`` (closing the provider
-stream), skips the playback wait, persists only what the bot reported as heard with
-``run_status="interrupted"`` (nothing when it was cut while thinking) and goes back to
-``listening``. A card whose marker had fully streamed before the cut still runs; a
-partial marker does not. The interrupting speech arrives as the next final and is
-the next turn, merged with any other finals queued behind it.
-
-A done payload of ``{interrupted, heard}`` also ends a turn as cut (the bot's fallback
-for a lost notice); a room ending mid-reply saves the bot's ``heard`` key. Long waits
-use ``assistant.blpop_polled``: 10 s BLPOPs, under the client's 30 s socket timeout.
+Barge-in: ``run_turn`` also waits on ``livekit:companion:barge:{turn_id}``. On a cut
+the bot is already silent; the API cancels the stream, skips the playback wait,
+persists only what was heard as ``run_status="interrupted"`` (nothing when cut while
+thinking) and goes back to ``listening``. A fully streamed card marker still runs.
+A done payload of ``{interrupted, heard}`` also ends a turn as cut; a room ending
+mid-reply saves the bot's ``heard`` key. Long waits use ``assistant.blpop_polled``.
 
 It emits ``companion.voice_state`` (``listening`` / ``thinking`` / ``talking`` /
-``idle``) to the user. The plan's daily call-time cap applies (Free = no calls) and a
-watchdog, like ``service._force_end_at_budget``, ends the room at ``expires_at``
-(remaining budget, capped by ``COMPANION_VOICE_MAX_SECONDS``, default 900).
-
-The background card run's fast-rejects (billing, daily turns) are enforced by the
-executor, which ends that run with an error frame; the spoken reply is unaffected.
+``idle``) to the user. Creating a room checks the plan's call budget (Free = no
+calls), but companion rooms write no Meeting rows, so voice minutes are NOT metered
+yet (CM-8 owns the minute cap). A room ends at ``expires_at`` (capped by
+``COMPANION_VOICE_MAX_SECONDS``, default 900), on ``POST .../rooms/{room}/end`` (owner
+only), when the user opens another one (one room per user, per process), and once
+the bot exits (nobody joined within its join timeout, or everyone left): the loop
+emits ``idle`` first, then ends the room.
 """
 
 from __future__ import annotations
@@ -67,6 +59,7 @@ from pydantic import BaseModel
 from pocketpaw_ee.cloud._core.errors import CallLimitError, CloudError
 from pocketpaw_ee.cloud._core.realtime.emit import emit
 from pocketpaw_ee.cloud._core.realtime.events import CompanionVoiceState
+from pocketpaw_ee.cloud.companion.safety import COMPANION_SAFETY_RULES
 from pocketpaw_ee.cloud.livekit import service as livekit_service
 from pocketpaw_ee.cloud.livekit.agent import REDIS_ASK_DONE_KEY, REDIS_BOT_CMD_CHANNEL
 from pocketpaw_ee.cloud.livekit.agent_companion import (
@@ -86,6 +79,7 @@ BOT_MODULE = "pocketpaw_ee.cloud.livekit.agent_companion"
 _DONE_WAIT_SECONDS = 60
 _SOUL_TIMEOUT_SECONDS = 0.3
 _VOICE_MAX_TOKENS = 200
+COMPANION_SURFACE = "companion"  # SurfaceKind.COMPANION, without importing the registry
 
 # room -> (bot process, turn loop task); in-memory like the call bot's registry.
 _rooms: dict[str, tuple[Any, asyncio.Task]] = {}
@@ -111,6 +105,7 @@ class CompanionRoomResponse(BaseModel):
     token: str
     url: str
     expires_at: datetime
+    session_id: str  # the chat thread the spoken turns land in
 
 
 # ---------------------------------------------------------------------------
@@ -128,13 +123,10 @@ OnCard = Callable[[str], Awaitable[None]]
 
 _CARD_MARKER = "[[CARD:"
 
-VOICE_RULES = """You are talking out loud with the user in a live voice call.
+VOICE_RULES = f"""You are talking out loud with the user in a live voice call.
 - Reply in 1 to 3 short spoken sentences. Plain words only: no markdown, lists, headings, \
 code, links or emoji.
-- You are an AI. Never claim or imply to be human.
-- Never guilt the user or say you are sad, lonely or hurt when they leave or ignore you.
-- If the user mentions self-harm or suicide, answer gently, tell them they can call or text \
-988 (the Suicide and Crisis Lifeline in the US) and urge them to reach real help now.
+{COMPANION_SAFETY_RULES}
 - If the user asks for something visual, a list, a tracker, a plan, or anything that needs \
 tools or a card in the chat, say a short acknowledgement such as "On it, I'll put that in the \
 chat." and end with one final line exactly like: [[CARD: <what to build>]]"""
@@ -421,6 +413,7 @@ class _VoiceBrain:
             user_id=self.user_id,
             agent_id_hint=None,
             expected_workspace_id=self.workspace_id,
+            surface=COMPANION_SURFACE,  # the text chat's pet pin, same resolver
         )
         session_key = session_key_for(ctx)
         history = await load_history_for_scope(ctx)
@@ -473,7 +466,7 @@ class _VoiceBrain:
         ctx = turn["ctx"]
         from pocketpaw_ee.cloud.chat import message_service
 
-        await message_service.persist_assistant_message_for_scope(
+        msg = await message_service.persist_assistant_message_for_scope(
             kind=ctx.kind.value,
             scope_id=ctx.scope_id,
             user_id=self.user_id,
@@ -483,6 +476,7 @@ class _VoiceBrain:
             content=reply,
             run_status="interrupted" if interrupted else None,
         )
+        await _quietly(_broadcast_reply(ctx, msg, interrupted), "broadcast", str(msg.id))
         if ctx.target_agent_id:
             from pocketpaw.agents.pool import get_agent_pool
 
@@ -510,10 +504,25 @@ class _VoiceBrain:
             content=f"{turn['text']}\n\n(From the voice call, build this as a card: {card})",
             history=turn["history"],
             intent=None,
+            surface=COMPANION_SURFACE,
         )
         await run_service.create_run(spec)
         await get_executor().submit(spec)
         logger.info("companion: card run %s started for %r", run_id, card)
+
+
+async def _broadcast_reply(ctx: Any, msg: Any, interrupted: bool) -> None:
+    """``message.new`` for a spoken reply: the run path's broadcast, so the thread reloads."""
+    from pocketpaw_ee.cloud.chat.runs.run_core import _broadcast_message_new
+
+    await _broadcast_message_new(
+        ctx,
+        str(msg.id),
+        msg.content,
+        [],
+        msg.createdAt,
+        run_status="interrupted" if interrupted else None,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -573,11 +582,17 @@ async def _turn_loop(room: str, workspace_id: str, user_id: str, session_id: str
         await _emit_state(user_id, room, state)
 
     brain = _VoiceBrain(workspace_id, user_id, session_id)
+    bot_gone = False
     await emit_state("listening")
     try:
         while True:
             popped = await get_blocking_redis().blpop([key], timeout=5)
             if not popped:
+                entry = _rooms.get(room)
+                if entry is not None and entry[0].returncode is not None:
+                    logger.info("companion: bot for room %s exited, ending", room)
+                    bot_gone = True
+                    break
                 continue
             try:
                 # Finals that queued up while the last turn ran (STT often splits one
@@ -605,9 +620,12 @@ async def _turn_loop(room: str, workspace_id: str, user_id: str, session_id: str
                 await emit_state("listening")
     finally:
         await _emit_state(user_id, room, "idle")
+    if bot_gone:
+        # Only after ``idle`` went out: ``end_room`` cancels this very task.
+        _spawn(end_room(room))
 
 
-async def _spawn_bot(room: str, bot_token: str) -> asyncio.subprocess.Process:
+async def _spawn_bot(room: str, bot_token: str, voice: str) -> asyncio.subprocess.Process:
     proc = await asyncio.create_subprocess_exec(
         sys.executable,
         "-m",
@@ -618,6 +636,8 @@ async def _spawn_bot(room: str, bot_token: str) -> asyncio.subprocess.Process:
         bot_token,
         "--url",
         livekit_service.LIVEKIT_URL,
+        "--voice",
+        voice,
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.PIPE,
     )
@@ -659,13 +679,36 @@ async def _end_at(room: str, deadline: datetime) -> None:
         await end_room(room)
 
 
-async def _new_session(workspace_id: str, user_id: str) -> str:
+async def _pet_and_voice(workspace_id: str, user_id: str) -> tuple[str | None, str]:
+    """``(pet agent id, its Aura-2 voice)``; ``(None, default voice)`` before onboarding."""
+    from pocketpaw_ee.cloud.companion.service import companion_agent, voice_of
+    from pocketpaw_ee.cloud.livekit.agent import DEFAULT_TTS_MODEL
+
+    pet = await companion_agent(workspace_id, user_id)
+    return (pet.id, voice_of(pet)) if pet is not None else (None, DEFAULT_TTS_MODEL)
+
+
+async def _check_session(workspace_id: str, user_id: str, session_id: str) -> None:
+    """The text chat's own resolver: a foreign or deleted session fails before any spend."""
+    from pocketpaw_ee.cloud.chat.agent_service import resolve_scope_context
+
+    await resolve_scope_context(
+        scope="session",
+        scope_id=session_id,
+        user_id=user_id,
+        agent_id_hint=None,
+        expected_workspace_id=workspace_id,
+        surface=COMPANION_SURFACE,
+    )
+
+
+async def _new_session(workspace_id: str, user_id: str, pet_id: str | None) -> str:
     from pocketpaw_ee.cloud._core.context import RequestContext, ScopeKind
     from pocketpaw_ee.cloud.chat.agent_service import _get_default_workspace_agent_id
     from pocketpaw_ee.cloud.sessions import service as sessions_service
     from pocketpaw_ee.cloud.sessions.dto import CreateSessionRequest
 
-    agent_id = await _get_default_workspace_agent_id(workspace_id)
+    agent_id = pet_id or await _get_default_workspace_agent_id(workspace_id)
     if not agent_id:
         raise CloudError(400, "companion.no_agent", "This workspace has no default agent")
     session = await sessions_service.create(
@@ -682,6 +725,10 @@ async def _new_session(workspace_id: str, user_id: str) -> str:
     return session.id  # the session scope resolves by Mongo _id
 
 
+def _owns(user_id: str, room: str) -> bool:
+    return room.startswith(f"companion-{user_id}-")
+
+
 async def create_companion_room(
     workspace_id: str, user_id: str, session_id: str | None = None
 ) -> dict[str, Any]:
@@ -691,7 +738,14 @@ async def create_companion_room(
         raise CallLimitError(cap)
     seconds = _max_seconds() if cap is None else min(_max_seconds(), remaining)
     expires_at = datetime.now(UTC) + timedelta(seconds=seconds)
-    session_id = session_id or await _new_session(workspace_id, user_id)
+    pet_id, voice = await _pet_and_voice(workspace_id, user_id)
+    # One live room per user: a new one replaces the last (this process's registry).
+    for old in [r for r in _rooms if _owns(user_id, r)]:
+        await end_room(old)
+    if session_id:
+        await _check_session(workspace_id, user_id, session_id)
+    else:
+        session_id = await _new_session(workspace_id, user_id, pet_id)
 
     room = f"companion-{user_id}-{uuid.uuid4().hex[:8]}"
     from livekit.api import LiveKitAPI
@@ -719,7 +773,7 @@ async def create_companion_room(
         publish_sources=["microphone"],
         can_publish_data=False,
     )
-    proc = await _spawn_bot(room, bot_token)
+    proc = await _spawn_bot(room, bot_token, voice)
     loop_task = asyncio.create_task(_turn_loop(room, workspace_id, user_id, session_id))
     _rooms[room] = (proc, loop_task)
     asyncio.create_task(_end_at(room, expires_at))
@@ -744,3 +798,12 @@ async def post_companion_room(
 
     await require_license()
     return await create_companion_room(workspace_id, str(user.id), body.session_id)
+
+
+@router.post("/rooms/{room}/end")
+async def post_end_companion_room(room: str, user=Depends(current_user)) -> dict[str, Any]:
+    """End the caller's own voice room. Works with the flag off, so cleanup never sticks."""
+    if not _owns(str(user.id), room):
+        raise CloudError(404, "companion.room_not_found", "No such voice room")
+    await end_room(room)
+    return {"room": room, "ended": True}

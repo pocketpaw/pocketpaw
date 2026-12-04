@@ -12578,7 +12578,9 @@ session.
 |---|---|---|---|
 | `GET` | `/api/v1/companion/agent` | none | `{agent_id, created: false, voice}`; 404 `companion_agent.not_found` before onboarding |
 | `POST` | `/api/v1/companion/agent` | `{name?, energy: calm\|playful, tone: gentle\|straight, curiosity: steady\|curious, voice?}` | `{agent_id, created, voice}`; a repeat call returns the existing pet with `created: false` |
-| `GET` | `/api/v1/companion/voices` | none | `{voices: [...], default}`: Deepgram Aura-2 model ids |
+| `GET` | `/api/v1/companion/voices` | none | `{voices: [...], default, voice_call}`: Deepgram Aura-2 model ids; `voice_call` is true when the `COMPANION_VOICE` flag is on |
+| `POST` | `/api/v1/companion/voice/rooms` | `{session_id?}` | `{room, token, url, expires_at, session_id}`; 404 `companion.disabled` while `COMPANION_VOICE` is off |
+| `POST` | `/api/v1/companion/voice/rooms/{room}/end` | none | `{room, ended: true}`; ends the caller's own room (404 `companion.room_not_found` otherwise), flag or not |
 
 An unknown `voice` is refused with 422 `companion.unknown_voice`. The voice is
 stored as `agent.config.voice.voice_id`. `POST` carries the same `agent.create`
@@ -12589,3 +12591,15 @@ preferred slug is already taken the pet gets a suffixed slug rather than a 409.
 A chat turn on a session-scoped chat with surface `companion` and no explicit
 `agent_id` runs as the caller's pet (`companion.service.companion_agent_id`);
 with no pet yet it falls back to the session's own agent.
+
+The voice room runs the same way. `session_id` is the open chat session (it goes
+through the same companion-surface resolver, so a foreign or deleted one is
+refused before a room is made); without it a new session is created on the pet,
+or on the workspace default agent before onboarding. The bot speaks in the pet's
+voice (`voice_of`). Each spoken user turn and reply is written to that session,
+so it shows in the text thread and feeds the pet's soul; the reply is also
+broadcast as `message.new` with `group` = the session id. The user receives
+`companion.voice_state` (`listening` | `thinking` | `talking` | `idle`) with the
+room name. A user has one voice room at a time (a new one ends the last), and the
+bot leaves a room nobody joins within 30 s. Voice minutes are not metered yet:
+companion rooms write no Meeting rows.

@@ -32,11 +32,11 @@ from pocketpaw_ee.cloud.agents import service as agents_service
 from pocketpaw_ee.cloud.agents.domain import Agent
 from pocketpaw_ee.cloud.agents.dto import CreateAgentRequest
 from pocketpaw_ee.cloud.companion.dto import OnboardingAnswers
-from pocketpaw_ee.cloud.livekit.agent import _TTS_MODEL as DEFAULT_VOICE
+from pocketpaw_ee.cloud.livekit.agent import DEFAULT_TTS_MODEL as DEFAULT_VOICE
 from pocketpaw_ee.cloud.models.companion_pet import CompanionPet
 
 # Aura-2 English voices offered at onboarding. The bot's own default
-# (``livekit.agent._TTS_MODEL``) is first and is what an unset pick falls back to.
+# (``livekit.agent.DEFAULT_TTS_MODEL``) is first and is what an unset pick falls back to.
 COMPANION_VOICES: tuple[str, ...] = tuple(
     dict.fromkeys(
         (

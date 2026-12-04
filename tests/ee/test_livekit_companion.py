@@ -63,6 +63,9 @@ class TestRoomEndpoint:
                 companion.livekit_service, "_generate_token", new=AsyncMock(return_value="jwt")
             ),
             patch.object(companion, "_new_session", new=AsyncMock(return_value="sess1")),
+            patch.object(
+                companion, "_pet_and_voice", new=AsyncMock(return_value=("pet1", "aura-2-luna-en"))
+            ),
             patch("livekit.api.LiveKitAPI", return_value=lk),
             patch.object(companion, "_spawn_bot", new=AsyncMock(return_value=proc)) as spawn,
             patch.object(companion, "_turn_loop", new=AsyncMock()),
@@ -74,6 +77,7 @@ class TestRoomEndpoint:
         assert body["room"].startswith("companion-u1-")
         assert body["token"] == "jwt"
         assert body["expires_at"]
+        assert body["session_id"] == "sess1"
         spawn.assert_awaited_once()
         companion._rooms.pop(body["room"], None)
 
@@ -294,9 +298,11 @@ class TestVoiceBrain:
         }
         submit = AsyncMock()
         pool = SimpleNamespace(observe=AsyncMock())
-        persist = AsyncMock()
+        persist = AsyncMock(return_value=SimpleNamespace(id="m2", content="On it.", createdAt=None))
+        broadcast = AsyncMock()
         with (
             patch.object(message_service, "persist_assistant_message_for_scope", new=persist),
+            patch.object(companion, "_broadcast_reply", new=broadcast),
             patch.object(run_service, "create_run", new=AsyncMock()) as create_run,
             patch.object(executor_mod, "get_executor", return_value=SimpleNamespace(submit=submit)),
             patch("pocketpaw.agents.pool.get_agent_pool", return_value=pool),
@@ -310,6 +316,10 @@ class TestVoiceBrain:
         assert persist.await_args.kwargs["content"] == "On it."
         assert persist.await_args.kwargs["run_status"] == ("interrupted" if interrupted else None)
         pool.observe.assert_awaited_once_with("agent1", "plan my week", "On it.")
+        # The open thread learns about the spoken reply through the run path's message.new.
+        broadcast.assert_awaited_once()
+        assert broadcast.await_args.args[1].id == "m2"
+        assert broadcast.await_args.args[2] is interrupted
         return create_run, submit
 
     async def test_no_marker_starts_no_background_run(self):
@@ -323,6 +333,7 @@ class TestVoiceBrain:
         submit.assert_awaited_once()
         spec = submit.await_args.args[0]
         assert spec.user_message_id == "m1"
+        assert spec.surface == "companion"  # the card run is the pet's, not the default agent
         assert "plan my week" in spec.content and "a weekly plan" in spec.content
 
     async def test_interrupted_reply_is_persisted_marked_interrupted(self):
@@ -880,3 +891,280 @@ def _null_bus():
     bus_mod._bus = _NullBus()
     yield
     bus_mod._bus = prev
+
+
+# ---------------------------------------------------------------------------
+# CM-4b: the room and the spoken turns belong to the user's pet
+# ---------------------------------------------------------------------------
+
+
+def test_voice_rules_carry_the_canonical_companion_safety_rules():
+    from pocketpaw_ee.cloud.companion.safety import COMPANION_SAFETY_RULES
+    from pocketpaw_ee.cloud.surface.handlers import companion as surface_companion
+
+    assert COMPANION_SAFETY_RULES in companion.VOICE_RULES
+    # One copy: the surface handler re-exports the same object.
+    assert surface_companion.COMPANION_SAFETY_RULES is COMPANION_SAFETY_RULES
+
+
+class TestRoomResolvesToPet:
+    def _post(self, monkeypatch, *, pet, session_id=None, check=None):
+        monkeypatch.setenv("COMPANION_VOICE", "1")
+        lk = MagicMock()
+        lk.__aenter__ = AsyncMock(return_value=lk)
+        lk.__aexit__ = AsyncMock(return_value=False)
+        lk.room.create_room = AsyncMock()
+        proc = SimpleNamespace(returncode=None)
+        from pocketpaw_ee.cloud.companion import service as pet_service
+
+        new_session = AsyncMock(return_value="new-sess")
+        with (
+            patch("pocketpaw_ee.cloud.license.require_license", new=AsyncMock()),
+            patch.object(companion.livekit_service, "_ensure_configured"),
+            patch.object(
+                companion.livekit_service,
+                "_call_budget_remaining",
+                new=AsyncMock(return_value=(None, 0)),
+            ),
+            patch.object(
+                companion.livekit_service, "_generate_token", new=AsyncMock(return_value="jwt")
+            ),
+            patch.object(pet_service, "companion_agent", new=AsyncMock(return_value=pet)),
+            patch.object(companion, "_new_session", new=new_session),
+            patch.object(companion, "_check_session", new=check or AsyncMock()),
+            patch("livekit.api.LiveKitAPI", return_value=lk),
+            patch.object(companion, "_spawn_bot", new=AsyncMock(return_value=proc)) as spawn,
+            patch.object(companion, "_turn_loop", new=AsyncMock()) as loop,
+            patch.object(companion, "_end_at", new=AsyncMock()),
+        ):
+            body = {"session_id": session_id} if session_id else {}
+            resp = _client().post("/api/v1/companion/voice/rooms", json=body)
+        if resp.status_code == 200:
+            companion._rooms.pop(resp.json()["room"], None)
+        return resp, spawn, new_session, loop
+
+    def test_pet_voice_and_a_new_session_pinned_to_the_pet(self, monkeypatch):
+        from pocketpaw_ee.cloud.companion.service import voice_of
+
+        pet = SimpleNamespace(
+            id="pet1", config=SimpleNamespace(voice={"voice_id": "aura-2-luna-en"})
+        )
+        assert voice_of(pet) == "aura-2-luna-en"
+        resp, spawn, new_session, loop = self._post(monkeypatch, pet=pet)
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["session_id"] == "new-sess"
+        new_session.assert_awaited_once_with("ws1", "u1", "pet1")
+        assert spawn.await_args.args[2] == "aura-2-luna-en"
+        assert loop.call_args.args[1:] == ("ws1", "u1", "new-sess")
+
+    def test_no_pet_falls_back_to_default_agent_and_voice(self, monkeypatch):
+        from pocketpaw_ee.cloud.livekit.agent import DEFAULT_TTS_MODEL
+
+        resp, spawn, new_session, _ = self._post(monkeypatch, pet=None)
+        assert resp.status_code == 200, resp.text
+        new_session.assert_awaited_once_with("ws1", "u1", None)
+        assert spawn.await_args.args[2] == DEFAULT_TTS_MODEL
+
+    def test_open_session_is_reused_through_the_chat_resolver(self, monkeypatch):
+        check = AsyncMock()
+        resp, spawn, new_session, loop = self._post(
+            monkeypatch, pet=None, session_id="text-sess", check=check
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["session_id"] == "text-sess"
+        check.assert_awaited_once_with("ws1", "u1", "text-sess")
+        new_session.assert_not_awaited()
+        assert loop.call_args.args[3] == "text-sess"
+
+    def test_foreign_session_is_refused_before_any_spend(self, monkeypatch):
+        from pocketpaw_ee.cloud._core.errors import NotFound
+
+        check = AsyncMock(side_effect=NotFound("session", "nope"))
+        resp, spawn, _, _ = self._post(monkeypatch, pet=None, session_id="nope", check=check)
+        assert resp.status_code == 404
+        spawn.assert_not_awaited()
+
+
+async def test_check_session_uses_the_companion_surface_pin():
+    from pocketpaw_ee.cloud.chat import agent_service
+
+    with patch.object(agent_service, "resolve_scope_context", new=AsyncMock()) as resolve:
+        await companion._check_session("ws1", "u1", "s1")
+    kw = resolve.await_args.kwargs
+    assert kw["scope"] == "session" and kw["scope_id"] == "s1"
+    assert kw["expected_workspace_id"] == "ws1" and kw["surface"] == "companion"
+
+
+async def test_new_session_prefers_the_pet_then_the_default_agent():
+    from pocketpaw_ee.cloud.chat import agent_service
+    from pocketpaw_ee.cloud.sessions import service as sessions_service
+
+    create = AsyncMock(return_value=SimpleNamespace(id="s9"))
+    default = AsyncMock(return_value="default-agent")
+    with (
+        patch.object(sessions_service, "create", new=create),
+        patch.object(agent_service, "_get_default_workspace_agent_id", new=default),
+    ):
+        assert await companion._new_session("ws1", "u1", "pet1") == "s9"
+        assert create.await_args.args[2].agent_id == "pet1"
+        default.assert_not_awaited()
+        await companion._new_session("ws1", "u1", None)
+        assert create.await_args.args[2].agent_id == "default-agent"
+
+
+async def test_spoken_turn_lands_in_the_companion_session():
+    """``_prepare`` resolves the session with surface companion, so it runs as the pet."""
+    from pocketpaw_ee.cloud.chat import agent_service, message_service
+    from pocketpaw_ee.cloud.livekit import llm
+
+    async def fake_stream(system, user, *, max_tokens, prefer=None):
+        yield "Hi."
+
+    resolve = AsyncMock(return_value=_ctx())
+    persist = AsyncMock(return_value="m1")
+    brain = companion._VoiceBrain("ws1", "u1", "text-sess")
+    with (
+        patch.object(agent_service, "resolve_scope_context", new=resolve),
+        patch.object(agent_service, "load_history_for_scope", new=AsyncMock(return_value=[])),
+        patch.object(agent_service, "session_key_for", return_value="sk"),
+        patch.object(message_service, "persist_user_message_for_scope", new=persist),
+        patch.object(llm, "stream_text", new=fake_stream),
+        patch.object(brain, "_soul_context", new=AsyncMock(return_value=("Mochi", "", []))),
+    ):
+        await _collect(brain.deltas("hello"))
+    kw = resolve.await_args.kwargs
+    assert kw["scope_id"] == "text-sess" and kw["surface"] == "companion"
+    assert persist.await_args.kwargs["scope_id"] == "sess1"  # the resolved ctx's session
+    assert persist.await_args.kwargs["content"] == "hello"
+    assert brain._turn["ctx"].target_agent_id == "agent1"
+
+
+async def test_bot_exit_emits_idle_then_really_ends_the_room():
+    """The real ``end_room`` cancels the loop task; ``idle`` must already be out."""
+    room = "companion-u1-dead"
+    states: list[str] = []
+
+    async def record(event):
+        await asyncio.sleep(0.01)  # a real emit awaits I/O, where a cancel can land
+        states.append(event.data["state"])
+
+    redis = SimpleNamespace(blpop=AsyncMock(return_value=None))
+    proc = SimpleNamespace(returncode=0)
+    with (
+        patch("pocketpaw_ee.cloud._core.redis_client.get_blocking_redis", return_value=redis),
+        patch("pocketpaw_ee.cloud._core.redis_client.get_redis", return_value=redis),
+        patch.object(companion, "emit", new=record),
+        patch("livekit.api.LiveKitAPI", side_effect=RuntimeError("no livekit here")),
+    ):
+        task = asyncio.ensure_future(companion._turn_loop(room, "ws1", "u1", "s"))
+        companion._rooms[room] = (proc, task)
+        await asyncio.wait_for(task, 2)
+        for _ in range(10):
+            await asyncio.sleep(0)
+    assert states == ["listening", "idle"]
+    assert room not in companion._rooms  # the real end_room ran to the end
+
+
+def _end_client(user_id: str) -> TestClient:
+    app = FastAPI()
+    add_error_handler(app)
+    app.include_router(companion.router, prefix="/api/v1")
+    app.dependency_overrides[current_user] = lambda: SimpleNamespace(id=user_id)
+    app.dependency_overrides[current_workspace_id] = lambda: "ws1"
+    return TestClient(app)
+
+
+class TestEndRoute:
+    def test_owner_ends_their_room(self, monkeypatch):
+        monkeypatch.delenv("COMPANION_VOICE", raising=False)  # cleanup works with the flag off
+        with patch.object(companion, "end_room", new=AsyncMock()) as end:
+            resp = _end_client("u1").post("/api/v1/companion/voice/rooms/companion-u1-abc/end")
+        assert resp.status_code == 200, resp.text
+        assert resp.json() == {"room": "companion-u1-abc", "ended": True}
+        end.assert_awaited_once_with("companion-u1-abc")
+
+    @pytest.mark.parametrize("room", ["companion-u2-abc", "companion-u1x-abc", "call-u1-abc"])
+    def test_someone_elses_room_is_404(self, room):
+        with patch.object(companion, "end_room", new=AsyncMock()) as end:
+            resp = _end_client("u1").post(f"/api/v1/companion/voice/rooms/{room}/end")
+        assert resp.status_code == 404
+        end.assert_not_awaited()
+
+
+async def test_a_new_room_ends_the_users_previous_one(monkeypatch):
+    companion._rooms["companion-u1-old"] = (SimpleNamespace(returncode=None), MagicMock())
+    companion._rooms["companion-u2-other"] = (SimpleNamespace(returncode=None), MagicMock())
+    lk = MagicMock()
+    lk.__aenter__ = AsyncMock(return_value=lk)
+    lk.__aexit__ = AsyncMock(return_value=False)
+    lk.room.create_room = AsyncMock()
+    ended: list[str] = []
+
+    async def fake_end(room):
+        ended.append(room)
+        companion._rooms.pop(room, None)
+
+    try:
+        with (
+            patch.object(companion.livekit_service, "_ensure_configured"),
+            patch.object(
+                companion.livekit_service,
+                "_call_budget_remaining",
+                new=AsyncMock(return_value=(None, 0)),
+            ),
+            patch.object(
+                companion.livekit_service, "_generate_token", new=AsyncMock(return_value="jwt")
+            ),
+            patch.object(companion, "_pet_and_voice", new=AsyncMock(return_value=(None, "v"))),
+            patch.object(companion, "_new_session", new=AsyncMock(return_value="s")),
+            patch.object(companion, "end_room", new=fake_end),
+            patch("livekit.api.LiveKitAPI", return_value=lk),
+            patch.object(
+                companion,
+                "_spawn_bot",
+                new=AsyncMock(return_value=SimpleNamespace(returncode=None)),
+            ),
+            patch.object(companion, "_turn_loop", new=AsyncMock()),
+            patch.object(companion, "_end_at", new=AsyncMock()),
+        ):
+            out = await companion.create_companion_room("ws1", "u1")
+        assert ended == ["companion-u1-old"]
+        assert "companion-u2-other" in companion._rooms
+        assert out["room"] in companion._rooms
+    finally:
+        for r in [r for r in companion._rooms if r.startswith("companion-u")]:
+            companion._rooms.pop(r, None)
+
+
+async def test_bot_leaves_a_room_nobody_joined(monkeypatch):
+    from pocketpaw_ee.cloud.livekit import agent_companion
+
+    monkeypatch.setattr(agent_companion, "JOIN_TIMEOUT_SECONDS", 0)
+    bot = CompanionVoiceAgent("companion-u1-x", "tok")
+    bot._running = True
+    bot._rtc_room = SimpleNamespace(remote_participants={})
+    bot._disconnect_rtc = AsyncMock()
+    with patch.object(agent_companion.time, "time", side_effect=[100.0, 101.0, 101.0]):
+        await asyncio.wait_for(bot._monitor_room(), 2)
+    assert bot._running is False
+    bot._disconnect_rtc.assert_awaited_once()
+
+
+async def test_bot_waits_for_a_human_inside_the_join_timeout(monkeypatch):
+    bot = CompanionVoiceAgent("companion-u1-x", "tok")
+    bot._running = True
+    bot._rtc_room = SimpleNamespace(remote_participants={})
+    bot._disconnect_rtc = AsyncMock()
+    task = asyncio.ensure_future(bot._monitor_room())
+    await asyncio.sleep(0.05)
+    assert not task.done()  # 30 s default: still waiting
+    bot._running = False
+    await asyncio.wait_for(task, 3)
+    bot._disconnect_rtc.assert_not_awaited()
+
+
+def test_bot_speaks_in_the_voice_it_was_given():
+    from pocketpaw_ee.cloud.livekit.agent import DEFAULT_TTS_MODEL
+
+    assert CompanionVoiceAgent("r", "t").TTS_MODEL == DEFAULT_TTS_MODEL
+    assert CompanionVoiceAgent("r", "t", voice="aura-2-luna-en").TTS_MODEL == "aura-2-luna-en"
