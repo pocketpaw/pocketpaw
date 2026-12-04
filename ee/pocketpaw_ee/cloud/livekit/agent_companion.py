@@ -21,10 +21,13 @@ Barge-in: while a turn is live (thinking or talking), an interim or final
 transcript that ``is_barge_in`` accepts stops the voice here at once
 (``_stop_speaking``), then RPUSHes ``{text, heard}`` onto
 ``livekit:companion:barge:{turn_id}``; ``heard`` is the turn's sentences whose
-audio had started, the half-spoken one included. Later ``say`` / ``say_end`` for
-that turn are dropped and its done key is never pushed, so the API learns the
-outcome from the barge key alone. Backchannels ("mm-hm", "yeah", "ok") and very
-short interims never barge in.
+audio had started, the half-spoken one included. It also pushes the done key with
+``{interrupted, heard}`` instead of ``1``, so an API whose barge watch failed (or
+that never got the notice) still ends the turn as cut, within its playback wait.
+Later ``say`` / ``say_end`` for that turn are dropped. While speaking, the heard
+text so far is kept in ``livekit:companion:heard:{turn_id}`` for a turn the room
+ends mid-reply. An interim made only of backchannel words or phrases ("uh huh",
+"I see", "got it") or under ``BARGE_IN_MIN_CHARS`` letters never barges in.
 
 The subprocess has no Mongo and no realtime bus; state events are the API's job.
 Timestamps are wall-clock ``time.time()`` on the same host, so cross-process
@@ -41,32 +44,48 @@ import time
 import uuid
 from typing import Any
 
-from pocketpaw_ee.cloud.livekit.agent import BOT_IDENTITY, CallMeetingAgent
+from pocketpaw_ee.cloud.livekit.agent import (
+    BOT_IDENTITY,
+    REDIS_ASK_DONE_KEY,
+    REDIS_ASK_DONE_TTL,
+    CallMeetingAgent,
+)
 
 logger = logging.getLogger(__name__)
 
 REDIS_UTTERANCE_KEY = "livekit:companion:utt:{room}"
 REDIS_METRICS_KEY = "livekit:companion:metrics:{room}"
 REDIS_BARGE_KEY = "livekit:companion:barge:{turn_id}"
+REDIS_HEARD_KEY = "livekit:companion:heard:{turn_id}"
 _REDIS_TTL = 3600
 # A 1:1 room with nobody left in it ends after this many seconds.
 _EMPTY_GRACE_SECONDS = 10
 
-# Barge-in guard: an interim made only of these words never interrupts the pet.
+# Barge-in guard: an interim made only of these words and phrases (hyphens read as
+# spaces) never interrupts the pet.
 BARGE_IN_BACKCHANNELS = frozenset(
-    "mm mmm hmm hm mhm mm-hm mm-hmm uh-huh uh um ah oh yeah yep yes ok okay right sure "
-    "cool nice wow".split()
+    {
+        *"mm mmm mhm mhmm mmhm hmm hm uh um ah oh huh yeah yep yes ok okay alright right "
+        "sure true cool nice wow".split(),
+        *("mm hm", "mm hmm", "uh huh", "i see", "got it", "fair enough", "oh okay", "oh ok"),
+    }
 )
-# Fewer letters than this (after dropping punctuation) never interrupts either.
+# Fewer letters than this never interrupts either.
 BARGE_IN_MIN_CHARS = 4
 
 
 def is_barge_in(text: str) -> bool:
     """True when ``text`` (an interim or final transcript) should cut the pet off."""
-    words = re.findall(r"[\w'-]+", text.lower())
-    if all(w.strip("'-") in BARGE_IN_BACKCHANNELS for w in words):
-        return False  # also True for no words at all
-    return len(re.sub(r"[^\w]", "", "".join(words))) >= BARGE_IN_MIN_CHARS
+    words = re.findall(r"[a-z0-9']+", text.lower().replace("-", " "))
+    i = 0
+    while i < len(words):  # can the whole interim be read as backchannels?
+        step = next((n for n in (2, 1) if " ".join(words[i : i + n]) in BARGE_IN_BACKCHANNELS), 0)
+        if not step:
+            break
+        i += step
+    else:
+        return False  # only backchannels (or no words at all)
+    return len(re.sub(r"[^a-z0-9]", "", "".join(words))) >= BARGE_IN_MIN_CHARS
 
 
 class CompanionVoiceAgent(CallMeetingAgent):
@@ -181,15 +200,19 @@ class CompanionVoiceAgent(CallMeetingAgent):
         if turn is not None:
             turn["interrupted"] = True
         logger.info("Companion: barge-in on [%s] by %r", turn_id, text)
-        redis = await self._get_redis()
-        if redis is not None:
-            key = REDIS_BARGE_KEY.format(turn_id=turn_id)
-            try:
-                await redis.rpush(key, json.dumps({"text": text, "heard": heard}))
-                await redis.expire(key, _REDIS_TTL)
-            except Exception as exc:
-                logger.warning("Companion: could not report barge-in: %s", exc)
-        await self._signal_done(turn_id)  # metrics only: done is never pushed once cut
+        await self._push_ask_key(
+            REDIS_BARGE_KEY.format(turn_id=turn_id),
+            json.dumps({"text": text, "heard": heard}),
+            _REDIS_TTL,
+        )
+        # Also end the API's playback wait as a cut, in case the notice above was lost
+        # or the API's barge watch broke; it carries the same heard text.
+        await self._push_ask_key(
+            REDIS_ASK_DONE_KEY.format(ask_id=turn_id),
+            json.dumps({"interrupted": True, "heard": heard}),
+            REDIS_ASK_DONE_TTL,
+        )
+        await self._signal_done(turn_id)  # metrics only: the plain "1" done is suppressed
 
     # -- commands + TTS metrics -----------------------------------------------
 
@@ -222,7 +245,18 @@ class CompanionVoiceAgent(CallMeetingAgent):
                     started = True
                     turn.setdefault("t_first_tts", time.time())
                     turn.setdefault("heard", []).append(text)
+                    self._spawn_bg(self._report_heard(turn["turn_id"], turn["heard"]))
                 await self._audio_source.capture_frame(audio.frame)
+
+    async def _report_heard(self, turn_id: str, heard: list[str]) -> None:
+        """Keep the heard text where the API finds it if the room ends mid-reply."""
+        redis = await self._get_redis()
+        if redis is None:
+            return
+        try:
+            await redis.set(REDIS_HEARD_KEY.format(turn_id=turn_id), " ".join(heard), ex=_REDIS_TTL)
+        except Exception as exc:
+            logger.debug("Companion: could not record heard text: %s", exc)
 
     async def _signal_done(self, ask_id: str) -> None:
         if ask_id == self._live_turn:

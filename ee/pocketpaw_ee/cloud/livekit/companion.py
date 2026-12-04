@@ -35,9 +35,9 @@ stream), skips the playback wait, persists only what the bot reported as heard w
 partial marker does not. The interrupting speech arrives as the next final and is
 the next turn, merged with any other finals queued behind it.
 
-Every long wait (playback done, barge) goes through ``assistant.blpop_polled``, BLPOPs
-of at most 10 s, because the blocking Redis client's 30 s socket timeout severs a
-single longer BLPOP.
+A done payload of ``{interrupted, heard}`` also ends a turn as cut (the bot's fallback
+for a lost notice); a room ending mid-reply saves the bot's ``heard`` key. Long waits
+use ``assistant.blpop_polled``: 10 s BLPOPs, under the client's 30 s socket timeout.
 
 It emits ``companion.voice_state`` (``listening`` / ``thinking`` / ``talking`` /
 ``idle``) to the user. The plan's daily call-time cap applies (Free = no calls) and a
@@ -69,7 +69,11 @@ from pocketpaw_ee.cloud._core.realtime.emit import emit
 from pocketpaw_ee.cloud._core.realtime.events import CompanionVoiceState
 from pocketpaw_ee.cloud.livekit import service as livekit_service
 from pocketpaw_ee.cloud.livekit.agent import REDIS_ASK_DONE_KEY, REDIS_BOT_CMD_CHANNEL
-from pocketpaw_ee.cloud.livekit.agent_companion import REDIS_BARGE_KEY, REDIS_UTTERANCE_KEY
+from pocketpaw_ee.cloud.livekit.agent_companion import (
+    REDIS_BARGE_KEY,
+    REDIS_HEARD_KEY,
+    REDIS_UTTERANCE_KEY,
+)
 from pocketpaw_ee.cloud.livekit.assistant import blpop_polled
 from pocketpaw_ee.cloud.livekit.llm import split_sentences
 from pocketpaw_ee.cloud.shared.deps import current_user, current_workspace_id
@@ -116,8 +120,9 @@ class CompanionRoomResponse(BaseModel):
 Deltas = Callable[[str], AsyncIterator[str]]
 Publish = Callable[[dict[str, Any]], Awaitable[None]]
 EmitState = Callable[[str], Awaitable[None]]
-WaitDone = Callable[[str], Awaitable[None]]
+WaitDone = Callable[[str], Awaitable[dict[str, Any] | None]]  # a dict = cut, from the bot
 WaitBarge = Callable[[str], Awaitable[dict[str, Any]]]
+ReadHeard = Callable[[str], Awaitable[str | None]]
 OnReply = Callable[[str, bool], Awaitable[None]]  # (spoken text, interrupted)
 OnCard = Callable[[str], Awaitable[None]]
 
@@ -211,6 +216,7 @@ async def run_turn(
     on_reply: OnReply | None = None,
     on_card: OnCard | None = None,
     wait_barge: WaitBarge | None = None,
+    read_heard: ReadHeard | None = None,
 ) -> dict[str, Any]:
     """Answer one final transcript out loud; returns the API-side turn metrics.
 
@@ -218,8 +224,10 @@ async def run_turn(
     ``on_reply(text, interrupted)`` runs at the end with what the user heard: the
     whole reply after playback, or the bot's ``heard`` text when ``wait_barge`` fired
     first (the stream is then cancelled and playback is not waited for). Callback
-    errors are logged, never raised. A turn cancelled mid-reply (the room ending) still
-    hands what it said to ``on_reply`` as interrupted, in the background.
+    errors are logged, never raised. ``wait_done`` returning ``{interrupted, heard}``
+    also counts as a cut (the bot's fallback when its barge notice is lost or the watch
+    failed). A turn cancelled mid-reply (the room ending) still hands ``on_reply`` the
+    bot's ``read_heard`` text, as interrupted, in the background.
     """
     turn_id, t_final = utt["turn_id"], float(utt["t_final"])
     await publish({"type": "turn_start", "ask_id": turn_id})
@@ -228,6 +236,7 @@ async def run_turn(
     card: list[str] = []
     spoken: list[str] = []
     card_started = False
+    cut_at_done: dict[str, Any] | None = None
 
     async def timed() -> AsyncIterator[str]:
         nonlocal first_token_ms
@@ -255,18 +264,22 @@ async def run_turn(
             )
         await start_card()
         if spoken:
+            nonlocal cut_at_done
             try:
-                await wait_done(turn_id)
+                played = await wait_done(turn_id)
+                if isinstance(played, dict) and played.get("interrupted"):
+                    cut_at_done = played
             except Exception:  # a Redis blip: count the reply as played, never lose it
                 logger.warning("companion: playback wait failed for %s", turn_id, exc_info=True)
 
     try:
         barge = await _unless(answer(), wait_barge(turn_id) if wait_barge else None)
     except asyncio.CancelledError:
-        # The room is ending mid-reply (hang-up, time limit): keep what was said.
+        # The room is ending mid-reply (hang-up, time limit): keep what was heard.
         if spoken and on_reply is not None:
-            _spawn(on_reply(" ".join(spoken), True))
+            _spawn(_save_cut(turn_id, " ".join(spoken), on_reply, read_heard))
         raise
+    barge = barge or cut_at_done
     await start_card()  # after a cut: a marker that fully streamed before it still counts
     reply = " ".join(spoken) if barge is None else str(barge.get("heard") or "")
     await emit_state("listening")  # before the persist, so the UI flips with the voice
@@ -281,6 +294,20 @@ async def run_turn(
     }
     logger.info("companion.turn %s", json.dumps(metrics))
     return metrics
+
+
+async def _save_cut(
+    turn_id: str, published: str, on_reply: OnReply, read_heard: ReadHeard | None
+) -> None:
+    heard = None
+    if read_heard is not None:
+        try:
+            heard = await read_heard(turn_id)
+        except Exception:
+            logger.warning("companion: heard text unreadable for %s", turn_id, exc_info=True)
+    # No report from the bot (no sentence started, or Redis is gone): fall back to every
+    # sentence published, which may be more than the user heard.
+    await on_reply(published if heard is None else heard, True)
 
 
 async def _quietly(coro: Awaitable[Any], what: str, turn_id: str) -> None:
@@ -506,9 +533,23 @@ def merge_utterances(utts: list[dict[str, Any]]) -> dict[str, Any]:
     return dict(utts[-1], text=" ".join(u["text"] for u in utts))
 
 
-async def _wait_done(turn_id: str) -> None:
-    """Wait up to ``_DONE_WAIT_SECONDS`` for the bot to finish speaking ``turn_id``."""
-    await blpop_polled(REDIS_ASK_DONE_KEY.format(ask_id=turn_id), _DONE_WAIT_SECONDS)
+async def _wait_done(turn_id: str) -> dict[str, Any] | None:
+    """Wait up to ``_DONE_WAIT_SECONDS`` for the bot to finish speaking ``turn_id``.
+
+    The bot pushes ``1`` when the reply played out, ``{interrupted, heard}`` when cut.
+    """
+    raw = await blpop_polled(REDIS_ASK_DONE_KEY.format(ask_id=turn_id), _DONE_WAIT_SECONDS)
+    try:
+        done = json.loads(raw) if raw else None
+    except ValueError:
+        return None
+    return done if isinstance(done, dict) else None
+
+
+async def _read_heard(turn_id: str) -> str | None:
+    from pocketpaw_ee.cloud._core.redis_client import get_redis
+
+    return await get_redis().get(REDIS_HEARD_KEY.format(turn_id=turn_id))
 
 
 async def _wait_barge(turn_id: str) -> dict[str, Any]:
@@ -555,6 +596,7 @@ async def _turn_loop(room: str, workspace_id: str, user_id: str, session_id: str
                     on_reply=brain.finish,
                     on_card=brain.start_card,
                     wait_barge=_wait_barge,
+                    read_heard=_read_heard,
                 )
             except asyncio.CancelledError:
                 raise

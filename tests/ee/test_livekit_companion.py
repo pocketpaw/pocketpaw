@@ -13,6 +13,7 @@ import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import fakeredis
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -497,6 +498,16 @@ class TestBargeIn:
         await asyncio.wait_for(task, 1)
         assert t.cards == []
 
+    async def test_a_broken_barge_watch_falls_back_to_the_done_wait(self):
+        t = _Turn(
+            _aiter(["First. Second."]),
+            wait_done=AsyncMock(return_value={"interrupted": True, "heard": "First."}),
+        )
+        t.barge.set_exception(ConnectionError("redis down"))
+        await asyncio.wait_for(t.start(), 1)
+        assert t.replies == [("First.", True)]
+        assert t.states[-1] == "listening"
+
     async def test_a_broken_barge_watch_lets_the_answer_finish(self):
         t = _Turn(_aiter(["All good."]))
         t.barge.set_exception(ConnectionError("redis down"))
@@ -530,6 +541,37 @@ class TestReplyNeverLost:
         for _ in range(3):
             await asyncio.sleep(0)
         assert t.replies == [("Bye for now.", True)]
+
+    async def test_room_ending_mid_playback_keeps_only_what_the_bot_says_was_heard(self):
+        playing = asyncio.Event()
+
+        async def wait_done(_turn_id):
+            playing.set()
+            await asyncio.Event().wait()
+
+        replies: list[tuple] = []
+
+        async def on_reply(text, interrupted):
+            replies.append((text, interrupted))
+
+        task = asyncio.ensure_future(
+            companion.run_turn(
+                {"turn_id": "t5", "text": "hi", "t_final": time.time()},
+                agent_deltas=lambda _t: _aiter(["One. Two. Three."]),
+                publish=AsyncMock(),
+                emit_state=AsyncMock(),
+                wait_done=wait_done,
+                on_reply=on_reply,
+                read_heard=AsyncMock(return_value="One."),
+            )
+        )
+        await asyncio.wait_for(playing.wait(), 1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert replies == [("One.", True)]
 
     async def test_a_failed_playback_wait_still_persists_the_whole_reply(self):
         t = _Turn(_aiter(["All done."]), wait_done=AsyncMock(side_effect=TimeoutError("socket")))
@@ -587,7 +629,8 @@ class _Synth:
 
 
 async def test_speak_records_each_sentence_heard_once():
-    bot = _bot(None)
+    r = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bot = _bot(r)
     bot._turns["t1"] = {"turn_id": "t1", "tts_chars": 0}
     bot._speaking_ask_id = "t1"
     bot._tts = SimpleNamespace(synthesize=lambda _text: _Synth(["f1", "f2"]))
@@ -596,6 +639,9 @@ async def test_speak_records_each_sentence_heard_once():
     await bot._speak("How are you?")
     assert bot._turns["t1"]["heard"] == ["Hello.", "How are you?"]
     assert bot._audio_source.capture_frame.await_count == 4
+    await asyncio.gather(*list(bot._bg_tasks))
+    assert await r.get("livekit:companion:heard:t1") == "Hello. How are you?"
+    await r.aclose()
 
 
 @pytest.mark.parametrize(
@@ -607,6 +653,13 @@ async def test_speak_records_each_sentence_heard_once():
         ("OK", False),
         ("Yeah, yeah, okay.", False),
         ("no", False),  # too short to tell from noise
+        ("uh huh", False),
+        ("Mhmm.", False),
+        ("huh", False),
+        ("I see.", False),
+        ("Got it", False),
+        ("Uh-huh, I see, got it.", False),
+        ("I see what you mean but", True),
         ("", False),
         ("stop", True),
         ("Wait, actually", True),
@@ -668,7 +721,10 @@ class TestBotBargeIn:
         barge = json.loads(await r.lpop("livekit:companion:barge:t1"))
         assert barge == {"text": "wait, what about", "heard": "Hello there."}
         assert await r.llen("livekit:companion:barge:t1") == 0  # one notice per turn
-        assert await r.llen("livekit:ask:done:t1") == 0  # the API hears it from barge only
+        # The done key carries the cut too (never a plain "1"), for an API that missed the notice.
+        assert await r.lrange("livekit:ask:done:t1", 0, -1) == [
+            json.dumps({"interrupted": True, "heard": "Hello there."})
+        ]
         # The API's tail for the cut turn is never voiced.
         bot._handle_command('{"type": "say", "ask_id": "t1", "text": "Late sentence."}')
         bot._handle_command('{"type": "say_end", "ask_id": "t1"}')
@@ -678,6 +734,31 @@ class TestBotBargeIn:
         assert utt["text"] == "Wait, what about Friday?"
         metrics = json.loads(await r.lpop("livekit:companion:metrics:companion-u1-x"))
         assert metrics["interrupted"] is True
+        await r.aclose()
+
+    async def test_lost_barge_notice_still_ends_the_wait_as_a_cut(self):
+        class _NoBargeRedis(fakeredis.aioredis.FakeRedis):
+            async def rpush(self, key, *values):
+                if key.startswith("livekit:companion:barge:"):
+                    raise ConnectionError("redis blip")
+                return await super().rpush(key, *values)
+
+        r = _NoBargeRedis(decode_responses=True)
+        bot = _bot(r)
+        bot._turns["t1"] = {
+            "turn_id": "t1",
+            "tts_chars": 0,
+            "t_final": 1.0,
+            "t_eos": 1.0,
+            "stt_stream_s": 1.0,
+            "heard": ["Hi."],
+        }
+        bot._handle_command('{"type": "turn_start", "ask_id": "t1"}')
+        await bot._barge_in("hold on a sec")
+        from pocketpaw_ee.cloud._core import redis_client
+
+        with patch.object(redis_client, "get_blocking_redis", return_value=r):
+            assert await companion._wait_done("t1") == {"interrupted": True, "heard": "Hi."}
         await r.aclose()
 
     async def test_no_live_turn_means_no_barge(self):
