@@ -11,9 +11,10 @@
 # CIMD documents are fetched only through ``pocketpaw.security``: the URL must
 # pass ``validate_external_url_strict`` (https, no internal host), then
 # ``safe_get_streamed`` (DNS-pinned public IP, 64 KB cap) with a 5 s total
-# budget. Any redirect, non-200, non-JSON, oversized or mismatched document is
-# refused. Good documents are cached per process for an hour. Documents and
-# their contents are never logged.
+# budget. ``safe_get_streamed`` has no no-redirect switch (it re-validates each
+# hop), so the final URL must equal the client_id. Any redirect, non-200,
+# non-JSON, oversized or mismatched document is refused. Good documents are
+# cached per process for an hour. Documents and their contents are never logged.
 
 from __future__ import annotations
 
@@ -50,8 +51,8 @@ class InvalidMetadata(ValueError):
 
 
 def _valid_redirect_uri(uri: object) -> bool:
-    """https, or http on localhost/127.0.0.1/[::1]; no fragment, no userinfo."""
-    if not isinstance(uri, str) or len(uri) > MAX_URI_LEN:
+    """https, or http on localhost/127.0.0.1/[::1]; no ``#`` at all, no userinfo."""
+    if not isinstance(uri, str) or len(uri) > MAX_URI_LEN or "#" in uri:
         return False
     return _valid_resource(uri) and "@" not in urlsplit(uri).netloc
 

@@ -167,6 +167,7 @@ class AuthorizationServer:
             workspace_id=auth_code.workspace_id,
         )
         self.storage.store_token(token)
+        self.storage.mark_client_used(client_id)
 
         try:
             from pocketpaw.security.audit import get_audit_logger

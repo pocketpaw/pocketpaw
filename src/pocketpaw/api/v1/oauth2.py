@@ -9,7 +9,9 @@
 # ``POST /oauth/register`` (RFC 7591, public, per-IP limited by
 # POCKETPAW_OAUTH_DCR_PER_HOUR) or a CIMD https URL. DCR/CIMD clients are
 # untrusted: ``resource`` must be ``<issuer>/mcp``, only ``sites:*`` scopes, a
-# missing scope means all three sites scopes, and consent marks them unverified.
+# missing scope means all three sites scopes, and consent marks them unverified
+# with the redirect host (DCR) or document domain (CIMD). Each registration is
+# audited (client_id, IP bucket, name length), never the metadata itself.
 #
 # Consent needs a signed-in principal: the owner (``full_access``) or a cloud
 # user from the EE auth bridge. Non-full-access users may only grant ``sites:*``
@@ -32,7 +34,7 @@ import os
 import secrets
 import time
 from typing import NamedTuple
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
@@ -158,6 +160,20 @@ def _untrusted_ok(request: Request, client: OAuthClient, scope: str, resource: s
     )
 
 
+def _unverified_note(client: OAuthClient, redirect_uri: str) -> str:
+    """Consent-page marker for DCR/CIMD clients, naming the host they point at."""
+    if not client.untrusted:
+        return ""
+    if client.registration == "cimd":
+        where = f"Its details come from {urlsplit(client.client_id).hostname}."
+    else:
+        where = f"Allowing sends you back to {urlsplit(redirect_uri).hostname}."
+    return (
+        "\n<p><strong>Unverified app.</strong> PocketPaw has not checked who runs it. "
+        f"{html.escape(where)}</p>"
+    )
+
+
 def _csrf_sig(principal: str, fields: list[str], exp: int, nonce: str) -> str:
     from pocketpaw.config import get_access_token
 
@@ -266,11 +282,7 @@ async def authorize(
 
     page = _CONSENT_HTML.format(
         client_name=esc(client.client_name),
-        unverified=(
-            "\n<p><strong>Unverified app.</strong> PocketPaw has not checked who runs it.</p>"
-            if client.untrusted
-            else ""
-        ),
+        unverified=_unverified_note(client, redirect_uri),
         client_id=esc(client_id),
         redirect_uri=esc(redirect_uri),
         scope=esc(scope),
@@ -570,18 +582,25 @@ def _dcr_allow(ip: str) -> bool:
     return _dcr_limiter.allow(ip)
 
 
-def _client_ip(request: Request) -> str:
-    """The caller's address: the RIGHTMOST X-Forwarded-For entry, else the peer.
+def _client_bucket(request: Request) -> str:
+    """Rate-limit key: the caller's IPv4 address, or its IPv6 /64.
 
-    Same rule as the cloud limiters: the one trusted proxy (Traefik) appends
-    the address it saw, so only the last entry is not caller-chosen.
+    The address is the RIGHTMOST X-Forwarded-For entry, else the peer (same
+    rule as the cloud limiters: the one trusted proxy, Traefik, appends the
+    address it saw). One IPv6 host usually holds a whole /64, so per-address
+    buckets would let it register without limit.
     """
     peer = request.client.host if request.client else "unknown"
-    candidate = request.headers.get("x-forwarded-for", "").rsplit(",", 1)[-1].strip()
+    forwarded = request.headers.get("x-forwarded-for", "").rsplit(",", 1)[-1].strip()
     try:
-        return str(ipaddress.ip_address(candidate)) if candidate else peer
+        ip = ipaddress.ip_address(forwarded or peer)
     except ValueError:
         return peer
+    if ip.version == 6:
+        if ip.ipv4_mapped is not None:
+            return str(ip.ipv4_mapped)
+        return str(ipaddress.ip_network(f"{ip}/64", strict=False))
+    return str(ip)
 
 
 def _dcr_error(error: str, description: str, status: int = 400) -> JSONResponse:
@@ -595,7 +614,8 @@ def _dcr_error(error: str, description: str, status: int = 400) -> JSONResponse:
 @router.post("/oauth/register", status_code=201)
 async def register_client(request: Request):
     """RFC 7591 dynamic client registration for public PKCE clients."""
-    if not _dcr_allow(_client_ip(request)):
+    bucket = _client_bucket(request)
+    if not _dcr_allow(bucket):
         return _dcr_error("too_many_requests", "registration limit reached", 429)
     try:
         data = await request.json()
@@ -615,8 +635,19 @@ async def register_client(request: Request):
         allowed_scopes=list(SITES_SCOPES),
         registration="dcr",
     )
-    if not get_oauth_server().storage.register_client(client):
+    if not await get_oauth_server().storage.register_client(client):
         return _dcr_error("temporarily_unavailable", "registration is closed", 503)
+    try:
+        from pocketpaw.security.audit import get_audit_logger
+
+        get_audit_logger().log_api_event(
+            action="oauth_client_registered",
+            target=f"client:{client.client_id}",
+            ip_bucket=bucket,
+            client_name_len=len(name),
+        )
+    except Exception:
+        logger.warning("Failed to write audit log for OAuth client registration", exc_info=True)
     return JSONResponse(
         status_code=201,
         headers=_NO_STORE,

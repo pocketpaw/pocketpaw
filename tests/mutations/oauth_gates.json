@@ -322,5 +322,113 @@
     "tests": [
       "tests/test_oauth_dcr.py"
     ]
+  },
+  {
+    "label": "IPv6 registrations bucketed per address, not per /64",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "        return str(ipaddress.ip_network(f\"{ip}/64\", strict=False))",
+    "replace": "        return str(ip)",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "unused DCR clients never pruned near the cap",
+    "file": "src/pocketpaw/api/oauth2/storage.py",
+    "find": "            dcr -= self._prune_dcr()",
+    "replace": "            pass",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "unused DCR clients never pruned on load",
+    "file": "src/pocketpaw/api/oauth2/storage.py",
+    "find": "            logger.warning(\"Failed to load OAuth clients from %s: %s\", path, exc)\n        self._prune_dcr()",
+    "replace": "            logger.warning(\"Failed to load OAuth clients from %s: %s\", path, exc)",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "token exchange does not mark the DCR client used",
+    "file": "src/pocketpaw/api/oauth2/server.py",
+    "find": "        self.storage.mark_client_used(client_id)\n",
+    "replace": "",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "prune drops clients that issued a token",
+    "file": "src/pocketpaw/api/oauth2/storage.py",
+    "find": "c.registration == \"dcr\" and not c.token_issued and c.created_at < cutoff",
+    "replace": "c.registration == \"dcr\" and c.created_at < cutoff",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "client file written in place, not atomically",
+    "file": "src/pocketpaw/api/oauth2/storage.py",
+    "find": "            tmp = path.with_name(f\".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp\")",
+    "replace": "            tmp = path",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "client file written on the event loop",
+    "file": "src/pocketpaw/api/oauth2/storage.py",
+    "find": "        await asyncio.to_thread(self._save_clients)",
+    "replace": "        self._save_clients()",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "consent page drops the redirect host",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "        where = f\"Allowing sends you back to {urlsplit(redirect_uri).hostname}.\"",
+    "replace": "        where = \"\"",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "consent page note not escaped",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "        f\"{html.escape(where)}</p>\"",
+    "replace": "        f\"{where}</p>\"",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "redirect_uri with an empty fragment accepted",
+    "file": "src/pocketpaw/api/oauth2/clients.py",
+    "find": " or \"#\" in uri:",
+    "replace": ":",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "[::1] loses any-port loopback matching",
+    "file": "src/pocketpaw/api/oauth2/models.py",
+    "find": "_LOOPBACK = (\"localhost\", \"127.0.0.1\", \"::1\")",
+    "replace": "_LOOPBACK = (\"localhost\", \"127.0.0.1\")",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "registration not audited",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "            action=\"oauth_client_registered\",",
+    "replace": "            action=\"oauth_client_registered_x\",",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
   }
 ]

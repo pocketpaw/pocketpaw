@@ -17,7 +17,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import pocketpaw.api.oauth2.clients as clients_mod
+import pocketpaw.api.oauth2.storage as storage_mod
 import pocketpaw.api.v1.oauth2 as route_mod
+from pocketpaw.api.oauth2.models import OAuthClient
 from pocketpaw.api.oauth2.server import AuthorizationServer
 from pocketpaw.api.oauth2.storage import OAuthStorage
 from pocketpaw.api.v1.oauth2 import router
@@ -234,6 +236,7 @@ class TestUntrustedGates:
         )
         assert tok.status_code == 200, tok.text
         assert server.verify_access_token(tok.json()["access_token"]).resource == MCP
+        assert server.storage.get_client(cid).token_issued
 
     def test_no_scope_defaults_to_sites(self, owner):
         cid = _register(owner).json()["client_id"]
@@ -307,6 +310,133 @@ class TestUntrustedGates:
         assert r.status_code == 400 and r.json()["error"] == "invalid_grant"
 
 
+# ------------------- round 2: cap, storage, consent -------------------
+
+
+def _dcr(cid, *, age=0.0, used=False):
+    import time
+
+    return OAuthClient(
+        client_id=cid,
+        client_name=cid,
+        redirect_uris=[CB],
+        allowed_scopes=["sites:read"],
+        registration="dcr",
+        created_at=time.time() - age,
+        token_issued=used,
+    )
+
+
+class TestRoundTwo:
+    def test_ipv6_limit_per_64(self, owner, monkeypatch):
+        monkeypatch.setenv("POCKETPAW_OAUTH_DCR_PER_HOUR", "1")
+        b = {"client_name": "x", "redirect_uris": [CB]}
+
+        def reg(ip):
+            h = {"X-Forwarded-For": ip}
+            return owner.post("/api/v1/oauth/register", json=b, headers=h).status_code
+
+        assert reg("2001:db8:1:2::1") == 201
+        assert reg("2001:db8:1:2:ffff:ffff:ffff:ffff") == 429
+        assert reg("2001:db8:1:3::1") == 201
+        assert reg("198.51.100.7") == 201
+        assert reg("198.51.100.8") == 201
+
+    async def test_register_near_cap_prunes_unused(self, server, monkeypatch):
+        monkeypatch.setattr(storage_mod, "MAX_DCR_CLIENTS", 3)
+        st = server.storage
+        for c in (_dcr("old", age=90000), _dcr("kept", age=90000, used=True), _dcr("new")):
+            st._clients[c.client_id] = c
+        assert await st.register_client(_dcr("fresh"))
+        assert st.get_client("old") is None
+        assert st.get_client("kept") is not None and st.get_client("new") is not None
+
+    async def test_full_cap_without_stale_refuses(self, server, monkeypatch):
+        monkeypatch.setattr(storage_mod, "MAX_DCR_CLIENTS", 2)
+        st = server.storage
+        for cid in ("a", "b"):
+            st._clients[cid] = _dcr(cid)
+        assert not await st.register_client(_dcr("c"))
+
+    def test_load_prunes_unused(self, tmp_path):
+        st = OAuthStorage(persist_path=tmp_path / "oauth_tokens.json")
+        for c in (_dcr("old", age=90000), _dcr("kept", age=90000, used=True), _dcr("new")):
+            st._clients[c.client_id] = c
+        st._save_clients()
+        again = OAuthStorage(persist_path=tmp_path / "oauth_tokens.json")
+        assert again.get_client("old") is None
+        assert again.get_client("kept").token_issued
+        assert again.get_client("new") is not None
+        assert again.get_client("pocketpaw-desktop") is not None
+
+    def test_write_is_atomic(self, server, monkeypatch, tmp_path):
+        calls = []
+        real = storage_mod.os.replace
+        monkeypatch.setattr(
+            storage_mod.os, "replace", lambda a, b: (calls.append((a, b)), real(a, b))
+        )
+        server.storage._clients["x"] = _dcr("x")
+        server.storage._save_clients()
+        assert len(calls) == 1 and calls[0][1] == tmp_path / "oauth_clients.json"
+        assert [p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")] == []
+
+    def test_write_runs_off_event_loop(self, owner, monkeypatch):
+        seen = []
+        real = OAuthStorage._save_clients
+
+        def spy(self):
+            try:
+                asyncio.get_running_loop()
+                seen.append("on-loop")
+            except RuntimeError:
+                seen.append("thread")
+            real(self)
+
+        monkeypatch.setattr(OAuthStorage, "_save_clients", spy)
+        assert _register(owner).status_code == 201
+        assert seen == ["thread"]
+
+    def test_consent_names_redirect_host_and_escapes(self, owner):
+        cid = _register(owner, client_name="<script>alert(1)</script>").json()["client_id"]
+        page = _authorize(owner, cid)
+        assert page.status_code == 200
+        assert "<script>alert(1)</script>" not in page.text
+        assert "&lt;script&gt;" in page.text
+        assert "Unverified app" in page.text and "sends you back to app.example.com" in page.text
+
+    def test_fragment_rejected_even_empty(self, owner):
+        r = _register(owner, redirect_uris=["https://app.example.com/cb#"])
+        assert r.status_code == 400 and r.json()["error"] == "invalid_redirect_uri"
+
+    def test_ipv6_loopback_any_port(self):
+        c = _dcr("x")
+        c.redirect_uris = ["http://[::1]/cb"]
+        assert c.matches_redirect_uri("http://[::1]:5555/cb")
+        assert not c.matches_redirect_uri("http://[::1]:5555/other")
+
+    def test_registration_audited_without_metadata(self, owner, monkeypatch):
+        events = []
+
+        class _Log:
+            def log_api_event(self, **kw):
+                events.append(kw)
+
+        monkeypatch.setattr("pocketpaw.security.audit.get_audit_logger", lambda: _Log())
+        r = owner.post(
+            "/api/v1/oauth/register",
+            json={"client_name": "Claude", "redirect_uris": [CB]},
+            headers={"X-Forwarded-For": "2001:db8:9:9::5"},
+        )
+        cid = r.json()["client_id"]
+        (ev,) = [e for e in events if e["action"] == "oauth_client_registered"]
+        assert ev == {
+            "action": "oauth_client_registered",
+            "target": f"client:{cid}",
+            "ip_bucket": "2001:db8:9:9::/64",
+            "client_name_len": 6,
+        }
+
+
 # ----------------------------- CIMD -----------------------------
 
 
@@ -361,6 +491,7 @@ class TestCimd:
         page = _authorize(owner, CIMD_URL)
         assert page.status_code == 200, page.text
         assert "Unverified app" in page.text
+        assert "Its details come from app.example.com." in page.text
 
     def test_redirect_not_in_doc(self, owner, fetch):
         assert (
@@ -406,6 +537,7 @@ class TestCimd:
             "not json",
             _doc(redirect_uris=["http://app.example.com/cb"]),
             _doc(client_secret="s"),
+            _doc(redirect_uris=[CB + "#"]),
             _doc(token_endpoint_auth_method="private_key_jwt"),
         ):
             fetch["set"](bad)
