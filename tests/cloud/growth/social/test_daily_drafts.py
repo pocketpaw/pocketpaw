@@ -565,7 +565,8 @@ async def test_a_failing_refs_read_never_stops_the_daily_drafts(w1, monkeypatch)
 
 
 _T = datetime(2026, 11, 14, 14, tzinfo=UTC)
-# Every stored field of an idea doc (Beanie's own id / revision / timestamps aside).
+# Every stored field of an idea doc (Beanie's own id / revision / timestamps aside), each
+# set to a non-default value so a mapper that drops one fails.
 FULL_IDEA = {
     "workspace": "w1",
     "profile": "p1",
@@ -577,7 +578,7 @@ FULL_IDEA = {
     "script": ["one", "two"],
     "hashtags": ["#a"],
     "platform": "x",
-    "subreddit": "",
+    "subreddit": "startups",
     "status": "approved",
     "scheduled_at": _T,
     "calendar_event_id": "cal1",
@@ -607,7 +608,10 @@ async def test_every_idea_field_round_trips_to_the_wire(mongo_db):
     assert set(FULL_IDEA) == set(IdeaDoc.model_fields) - beanie_own
     doc = IdeaDoc(**FULL_IDEA)
     await doc.insert()
-    wire = social_service._idea_to_response(social_service._idea_to_domain(doc)).model_dump()
+    domain = social_service._idea_to_domain(doc)
+    # The slug stays off the wire; the domain still carries it.
+    assert domain.based_on_slug == REF["slug"]
+    wire = social_service._idea_to_response(domain).model_dump()
     iso = _T.isoformat()
     expected = {
         "id": str(doc.id),
