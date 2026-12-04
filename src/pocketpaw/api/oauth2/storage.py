@@ -1,6 +1,8 @@
 # OAuth2 token and code storage.
 #
 # File-backed token persistence — tokens survive server restarts.
+# Dynamically registered (RFC 7591) clients persist in a separate
+# ``oauth_clients.json`` beside the tokens file, capped at MAX_DCR_CLIENTS.
 # Auth codes remain in-memory (short-lived, 10 min TTL).
 # Fail closed on legacy grants: a code or token without the current grant_v is
 # skipped on load (so the next save drops it) and invisible to every lookup.
@@ -43,6 +45,9 @@ DEFAULT_DESKTOP_CLIENT = OAuthClient(
 )
 
 
+MAX_DCR_CLIENTS = 10_000
+
+
 def _current(record: AuthorizationCode | OAuthToken | None) -> bool:
     """True only for a record issued under the current consent rules."""
     return record is not None and record.grant_v == GRANT_VERSION
@@ -70,6 +75,7 @@ class OAuthStorage:
         self._refresh_index: dict[str, str] = {}  # refresh_token → access_token
         self._persist_path = persist_path
         self._load_tokens()
+        self._load_clients()
 
     def _get_path(self) -> Path:
         if self._persist_path is not None:
@@ -139,8 +145,52 @@ class OAuthStorage:
         except OSError:
             pass
 
+    def _clients_path(self) -> Path:
+        return self._get_path().with_name("oauth_clients.json")
+
+    def _load_clients(self) -> None:
+        path = self._clients_path()
+        if not path.exists():
+            return
+        try:
+            for entry in json.loads(path.read_text()):
+                client = OAuthClient(
+                    client_id=entry["client_id"],
+                    client_name=entry["client_name"],
+                    redirect_uris=list(entry["redirect_uris"]),
+                    allowed_scopes=list(entry["allowed_scopes"]),
+                    registration="dcr",
+                )
+                self._clients.setdefault(client.client_id, client)
+        except (json.JSONDecodeError, OSError, KeyError, TypeError) as exc:
+            logger.warning("Failed to load OAuth clients from %s: %s", path, exc)
+
     def get_client(self, client_id: str) -> OAuthClient | None:
         return self._clients.get(client_id)
+
+    def register_client(self, client: OAuthClient) -> bool:
+        """Store a dynamically registered client. False when the store is full."""
+        dcr = [c for c in self._clients.values() if c.registration == "dcr"]
+        if len(dcr) >= MAX_DCR_CLIENTS or client.client_id in self._clients:
+            return False
+        self._clients[client.client_id] = client
+        path = self._clients_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        rows = [
+            {
+                "client_id": c.client_id,
+                "client_name": c.client_name,
+                "redirect_uris": c.redirect_uris,
+                "allowed_scopes": c.allowed_scopes,
+            }
+            for c in [*dcr, client]
+        ]
+        path.write_text(json.dumps(rows, indent=2))
+        try:
+            path.chmod(0o600)
+        except OSError:
+            pass
+        return True
 
     def store_code(self, code: AuthorizationCode) -> None:
         self._codes[code.code] = code

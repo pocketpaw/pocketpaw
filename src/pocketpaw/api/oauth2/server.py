@@ -18,7 +18,7 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlparse
 
-from pocketpaw.api.oauth2.models import AuthorizationCode, OAuthToken
+from pocketpaw.api.oauth2.models import AuthorizationCode, OAuthClient, OAuthToken
 from pocketpaw.api.oauth2.storage import OAuthStorage
 
 logger = logging.getLogger(__name__)
@@ -59,12 +59,16 @@ class AuthorizationServer:
         resource: str | None = None,
         user_id: str | None = None,
         workspace_id: str | None = None,
+        client: OAuthClient | None = None,
     ) -> tuple[str | None, str | None]:
         """Create an authorization code for the PKCE flow.
 
+        ``client`` is the already resolved client (a CIMD client is not in
+        storage); without it the stored client is used.
         Returns (code, error). If error is not None, code is None.
         """
-        client = self.storage.get_client(client_id)
+        if client is None or client.client_id != client_id:
+            client = self.storage.get_client(client_id)
         if client is None:
             return None, "invalid_client"
 
@@ -84,6 +88,8 @@ class AuthorizationServer:
             return None, "invalid_scope"
 
         if resource is not None and not _valid_resource(resource):
+            return None, "invalid_target"
+        if client.untrusted and resource is None:
             return None, "invalid_target"
 
         code = secrets.token_urlsafe(32)

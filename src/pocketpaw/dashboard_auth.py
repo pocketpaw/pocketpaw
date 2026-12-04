@@ -489,6 +489,7 @@ async def _auth_dispatch(request: Request) -> Response | None:
         "/api/mcp/oauth/callback",
         "/api/v1/mcp/oauth/callback",
         "/api/v1/oauth/token",
+        "/api/v1/oauth/register",
         "/.well-known/oauth-authorization-server",
         # NOTE: /api/v1/auth/login, /register, /bearer/login are NOT exempt.
         # They have no token (the user is acquiring one) but must still pass

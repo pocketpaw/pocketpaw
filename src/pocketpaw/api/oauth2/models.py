@@ -11,6 +11,10 @@
 # treats any code or token without ``GRANT_VERSION`` as nonexistent, so tokens
 # minted before a consent fix stop working and are dropped on the next save.
 # Bump GRANT_VERSION to invalidate every outstanding grant.
+#
+# ``OAuthClient.registration`` says where a client came from: ``static``
+# (built in, e.g. the desktop app), ``dcr`` (RFC 7591 self-registration) or
+# ``cimd`` (a client ID metadata document URL). Only static clients are trusted.
 
 from __future__ import annotations
 
@@ -33,6 +37,12 @@ class OAuthClient:
     client_name: str
     redirect_uris: list[str] = field(default_factory=list)
     allowed_scopes: list[str] = field(default_factory=lambda: ["chat", "sessions"])
+    registration: str = "static"  # "static" | "dcr" | "cimd"
+
+    @property
+    def untrusted(self) -> bool:
+        """Self-registered (DCR) or metadata-document (CIMD) clients."""
+        return self.registration != "static"
 
     def matches_redirect_uri(self, uri: str) -> bool:
         """Check if a redirect URI is allowed for this client.
