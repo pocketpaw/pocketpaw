@@ -129,6 +129,7 @@ from pocketpaw_ee.cloud.growth.social.dto import (
     CreateSocialTaskRequest,
     DescriptionResponse,
     GenerateIdeasRequest,
+    IdeaBasedOn,
     MakeMediaRequest,
     MakeMemeRequest,
     MarkSocialTaskDoneRequest,
@@ -414,6 +415,9 @@ def _idea_to_response(i: SocialIdea) -> SocialIdeaResponse:
         experiment_id=i.experiment_id,
         blueprint_version=i.blueprint_version,
         play_id=i.play_id,
+        based_on=(
+            IdeaBasedOn(label=i.based_on_label, url=i.based_on_url) if i.based_on_url else None
+        ),
         created_at=iso_utc(i.created_at),
         updated_at=iso_utc(i.updated_at),
     )

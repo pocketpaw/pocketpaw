@@ -15,7 +15,8 @@
 # retry prompt; the worker's cron entry and its fn installation. Format references:
 # the generate route and the sweep pass the stored refs (only when there are some),
 # stamp the borrowed one's slug, url and label on the row, drop a copied hook with a
-# retry, and a failing refs read never stops either.
+# retry, and a failing refs read never stops either; every idea doc field reaches
+# the wire, with ``based_on`` as ``{label, url}`` or None.
 
 from __future__ import annotations
 
@@ -504,6 +505,9 @@ async def test_generate_passes_refs_and_stores_the_borrowed_one(w1, monkeypatch)
     assert [r.ref for r in ideas.calls[0]["references"]] == ["r1"]
     rows = await IdeaDoc.find({"workspace": "w1", "profile": pid}).to_list()
     assert [_based_on(d) for d in rows] == [STAMP, STAMP]
+    wire = {"label": "Airlearn · question hook", "url": REF["url"]}
+    assert [i["based_on"] for i in resp.json()["items"]] == [wire, wire]
+    assert [i["based_on"] for i in await _listed(w1, pid)] == [wire, wire]
 
 
 @pytest.mark.asyncio
@@ -558,6 +562,80 @@ async def test_a_failing_refs_read_never_stops_the_daily_drafts(w1, monkeypatch)
     assert ideas.calls[0]["references"] == "MISSING"
     assert (await w1.post(f"{IDEAS}/generate", json={"count": 1})).status_code == 200
     assert await IdeaDoc.find({"workspace": "w1", "profile": pid}).count() > 1
+
+
+_T = datetime(2026, 11, 14, 14, tzinfo=UTC)
+# Every stored field of an idea doc (Beanie's own id / revision / timestamps aside).
+FULL_IDEA = {
+    "workspace": "w1",
+    "profile": "p1",
+    "format": "x_thread",
+    "hook": "Hook",
+    "on_screen_text": "On screen",
+    "caption": "Caption",
+    "why": "Why",
+    "script": ["one", "two"],
+    "hashtags": ["#a"],
+    "platform": "x",
+    "subreddit": "",
+    "status": "approved",
+    "scheduled_at": _T,
+    "calendar_event_id": "cal1",
+    "poster_svg": "<svg/>",
+    "reel_html": "<html/>",
+    "media_choice": "poster",
+    "source": "daily",
+    "suggested_at": _T,
+    "post_ids": ["post1"],
+    "published_url": "https://x.com/acme/status/1",
+    "published_at": _T,
+    "x_post_id": "1",
+    "pillar": "speed",
+    "hook_type": "question",
+    "experiment_id": "e1",
+    "blueprint_version": 3,
+    "play_id": "play:x_launch",
+    "based_on_slug": REF["slug"],
+    "based_on_url": REF["url"],
+    "based_on_label": "Airlearn · question hook",
+}
+
+
+@pytest.mark.asyncio
+async def test_every_idea_field_round_trips_to_the_wire(mongo_db):
+    beanie_own = {"id", "revision_id", "createdAt", "updatedAt"}
+    assert set(FULL_IDEA) == set(IdeaDoc.model_fields) - beanie_own
+    doc = IdeaDoc(**FULL_IDEA)
+    await doc.insert()
+    wire = social_service._idea_to_response(social_service._idea_to_domain(doc)).model_dump()
+    iso = _T.isoformat()
+    expected = {
+        "id": str(doc.id),
+        "workspace_id": "w1",
+        **{k: v for k, v in FULL_IDEA.items() if k not in ("workspace", "profile")},
+        "scheduled_at": iso,
+        "suggested_at": iso,
+        "published_at": iso,
+        "based_on": {"label": "Airlearn · question hook", "url": REF["url"]},
+        "created_at": wire["created_at"],
+        "updated_at": wire["updated_at"],
+    }
+    for key in ("based_on_slug", "based_on_url", "based_on_label"):
+        expected.pop(key)
+    assert set(wire) == set(expected)
+    for key, value in expected.items():
+        assert wire[key] == value, key
+    assert wire["created_at"] and wire["updated_at"]
+
+
+@pytest.mark.asyncio
+async def test_an_idea_with_no_reference_has_based_on_none(w1):
+    pid = await _product(w1)
+    set_production_ideas_fn(_RefIdeas())  # says r1, but this brand has no references
+    resp = await w1.post(f"{IDEAS}/generate", json={"count": 1})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["items"][0]["based_on"] is None
+    assert [i["based_on"] for i in await _listed(w1, pid)] == [None]
 
 
 # --- the cron -----------------------------------------------------------------------------

@@ -10873,6 +10873,10 @@ stored with `status: "new"` and returned as `{items}`:
       "experiment_id": "",
       "blueprint_version": 3,
       "play_id": "play:x-organic",
+      "based_on": {
+        "label": "Airlearn · question hook",
+        "url": "https://www.ugcformats.com/p/airlearn-1"
+      },
       "created_at": "2026-10-06T10:05:00+00:00",
       "updated_at": "2026-10-06T10:05:00+00:00"
     }
@@ -10881,6 +10885,15 @@ stored with `status: "new"` and returned as `{items}`:
 ```
 
 `format` is `hook_demo | slideshow | wall_of_text | meme | talking_head`.
+`based_on` is the format reference (a real brand post from UGC Formats) the idea
+borrowed its structure from: `label` is `"<brand> · <hook type> hook"` and `url`
+links to the post's page. It is copied onto the idea when it is stored, so it
+survives a later refresh of the references. It is `null` when the idea borrowed
+from none, while format references are off (`POCKETPAW_GROWTH_FORMAT_REFS` unset),
+and on ideas made before the field existed. The generate route and the daily X
+drafts both hand the brand's stored references to the agent; a daily draft whose
+hook near-copies a reference hook is dropped and retried like any other rejected
+draft.
 `play_id` is the `play:<id>` unit the idea was made for, stamped at creation on
 every new idea (`generate_ideas`, the daily X drafts, memes and pulse picks) from
 the approved Blueprint: the idea's
