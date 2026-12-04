@@ -6,7 +6,7 @@
     "version": "1.0.0"
   },
   "branding": {
-    "favicon": "/paw.webp",
+    "favicon": "/favicon.svg",
     "logo": {
       "light": "/paw.webp",
       "dark": "/paw.webp",
