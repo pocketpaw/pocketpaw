@@ -378,6 +378,7 @@ class TestRoundTwo:
         server.storage._clients["x"] = _dcr("x")
         server.storage._save_clients()
         assert len(calls) == 1 and calls[0][1] == tmp_path / "oauth_clients.json"
+        assert calls[0][0] != calls[0][1] and calls[0][0].name.endswith(".tmp")
         assert [p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")] == []
 
     def test_write_runs_off_event_loop(self, owner, monkeypatch):
@@ -403,6 +404,12 @@ class TestRoundTwo:
         assert "<script>alert(1)</script>" not in page.text
         assert "&lt;script&gt;" in page.text
         assert "Unverified app" in page.text and "sends you back to app.example.com" in page.text
+
+    def test_unverified_note_escapes_host(self):
+        c = _dcr("https://a<b>.example/c.json")
+        c.registration = "cimd"
+        note = route_mod._unverified_note(c, CB)
+        assert "<b>" not in note and "a&lt;b&gt;.example" in note
 
     def test_fragment_rejected_even_empty(self, owner):
         r = _register(owner, redirect_uris=["https://app.example.com/cb#"])
