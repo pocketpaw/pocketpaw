@@ -78,6 +78,9 @@ class DailyMeter(StrEnum):
     # platform subject ``("workspace", "__platform__")``: reservations at run
     # start, reconciled to the real spend at ``bill_run``.
     EARLY_ACCESS_CREDITS = "early_access_credits"
+    # Seconds a USER talked with their pet over companion voice (``livekit.companion``),
+    # charged once per room when it ends; the cap is the plan's allowance.
+    COMPANION_VOICE_SECONDS = "companion_voice_seconds"
 
 
 @dataclass(frozen=True)

@@ -54,11 +54,7 @@ class TestRoomEndpoint:
         with (
             patch("pocketpaw_ee.cloud.license.require_license", new=AsyncMock()),
             patch.object(companion.livekit_service, "_ensure_configured"),
-            patch.object(
-                companion.livekit_service,
-                "_call_budget_remaining",
-                new=AsyncMock(return_value=(1800, 600)),
-            ),
+            patch.object(companion, "voice_budget", new=AsyncMock(return_value=(1800, 1200))),
             patch.object(
                 companion.livekit_service, "_generate_token", new=AsyncMock(return_value="jwt")
             ),
@@ -81,16 +77,12 @@ class TestRoomEndpoint:
         spawn.assert_awaited_once()
         companion._rooms.pop(body["room"], None)
 
-    def test_free_plan_is_refused(self, monkeypatch):
+    def test_no_voice_time_left_is_refused(self, monkeypatch):
         monkeypatch.setenv("COMPANION_VOICE", "1")
         with (
             patch("pocketpaw_ee.cloud.license.require_license", new=AsyncMock()),
             patch.object(companion.livekit_service, "_ensure_configured"),
-            patch.object(
-                companion.livekit_service,
-                "_call_budget_remaining",
-                new=AsyncMock(return_value=(0, 0)),
-            ),
+            patch.object(companion, "voice_budget", new=AsyncMock(return_value=(600, 600))),
             patch.object(companion, "_spawn_bot", new=AsyncMock()) as spawn,
         ):
             resp = _client().post("/api/v1/companion/voice/rooms", json={})
@@ -921,11 +913,7 @@ class TestRoomResolvesToPet:
         with (
             patch("pocketpaw_ee.cloud.license.require_license", new=AsyncMock()),
             patch.object(companion.livekit_service, "_ensure_configured"),
-            patch.object(
-                companion.livekit_service,
-                "_call_budget_remaining",
-                new=AsyncMock(return_value=(None, 0)),
-            ),
+            patch.object(companion, "voice_budget", new=AsyncMock(return_value=(None, 0))),
             patch.object(
                 companion.livekit_service, "_generate_token", new=AsyncMock(return_value="jwt")
             ),
@@ -1107,11 +1095,7 @@ async def test_a_new_room_ends_the_users_previous_one(monkeypatch):
     try:
         with (
             patch.object(companion.livekit_service, "_ensure_configured"),
-            patch.object(
-                companion.livekit_service,
-                "_call_budget_remaining",
-                new=AsyncMock(return_value=(None, 0)),
-            ),
+            patch.object(companion, "voice_budget", new=AsyncMock(return_value=(None, 0))),
             patch.object(
                 companion.livekit_service, "_generate_token", new=AsyncMock(return_value="jwt")
             ),

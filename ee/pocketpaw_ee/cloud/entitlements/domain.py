@@ -104,6 +104,9 @@ class Entitlements:
     features: frozenset[str] = field(default_factory=frozenset)
     # No workspace-wide answer: each site's own tier decides (and fails closed).
     site_source_visible: bool | None = None
+    # Each user's daily pet-voice allowance in seconds (None = uncapped). Defaults
+    # to 0 (no voice) so a hand-built Entitlements fails closed.
+    companion_voice_seconds_per_day: int | None = 0
 
 
 @dataclass(frozen=True)

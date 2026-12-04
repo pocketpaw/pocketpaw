@@ -105,6 +105,7 @@ def entitlements_from_plan(workspace_id: str, plan_key: str | None) -> Entitleme
                 # hosting that nothing later reclaims.
                 included_sites=0,
                 features=frozenset(),
+                companion_voice_seconds_per_day=plan_catalog.free_companion_voice_seconds(),
             )
 
     return Entitlements(
@@ -119,6 +120,7 @@ def entitlements_from_plan(workspace_id: str, plan_key: str | None) -> Entitleme
         max_storage_bytes=tier.max_storage_bytes,
         included_sites=tier.included_sites,
         features=tier.features,
+        companion_voice_seconds_per_day=tier.companion_voice_seconds_per_day,
     )
 
 

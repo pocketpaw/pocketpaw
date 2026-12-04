@@ -31,13 +31,16 @@ A done payload of ``{interrupted, heard}`` also ends a turn as cut; a room endin
 mid-reply saves the bot's ``heard`` key. Long waits use ``assistant.blpop_polled``.
 
 It emits ``companion.voice_state`` (``listening`` / ``thinking`` / ``talking`` /
-``idle``) to the user. Creating a room checks the plan's call budget (Free = no
-calls), but companion rooms write no Meeting rows, so voice minutes are NOT metered
-yet (CM-8 owns the minute cap). A room ends at ``expires_at`` (capped by
-``COMPANION_VOICE_MAX_SECONDS``, default 900), on ``POST .../rooms/{room}/end`` (owner
-only), when the user opens another one (one room per user, per process), and once
-the bot exits (nobody joined within its join timeout, or everyone left): the loop
-emits ``idle`` first, then ends the room.
+``idle``) to the user. Voice time is metered per USER (``DailyMeter.
+COMPANION_VOICE_SECONDS``, UTC day) against the plan's ``companion_voice_seconds_per_day``
+(``GET /companion/voice/budget``); the workspace call budget is not used. Creating a
+room with nothing left is a 402 ``CallLimitError``; ``expires_at`` is the smaller of
+``COMPANION_VOICE_MAX_SECONDS`` (default 900) and what is left. A room ends there (when
+the budget is the limit, the pet first says ``GOODBYE_LINE``), on ``POST
+.../rooms/{room}/end`` (owner only), when the user opens another one (one room per
+user, per process), and once the bot exits (nobody joined within its join timeout, or
+everyone left). Every path runs ``end_room``, which charges the time from the bot's
+join mark to the end exactly once (only the call that pops the room charges).
 """
 
 from __future__ import annotations
@@ -65,10 +68,13 @@ from pocketpaw_ee.cloud.livekit.agent import REDIS_ASK_DONE_KEY, REDIS_BOT_CMD_C
 from pocketpaw_ee.cloud.livekit.agent_companion import (
     REDIS_BARGE_KEY,
     REDIS_HEARD_KEY,
+    REDIS_JOINED_KEY,
     REDIS_UTTERANCE_KEY,
 )
 from pocketpaw_ee.cloud.livekit.assistant import blpop_polled
 from pocketpaw_ee.cloud.livekit.llm import split_sentences
+from pocketpaw_ee.cloud.metering import service as metering_service
+from pocketpaw_ee.cloud.metering.domain import DailyMeter
 from pocketpaw_ee.cloud.shared.deps import current_user, current_workspace_id
 
 logger = logging.getLogger(__name__)
@@ -83,6 +89,12 @@ COMPANION_SURFACE = "companion"  # SurfaceKind.COMPANION, without importing the 
 
 # room -> (bot process, turn loop task); in-memory like the call bot's registry.
 _rooms: dict[str, tuple[Any, asyncio.Task]] = {}
+# room -> wall-clock creation time, the metering fallback when the join mark is unreadable.
+_created: dict[str, float] = {}
+
+VOICE_METER = DailyMeter.COMPANION_VOICE_SECONDS
+GOODBYE_LINE = "That's all our talk time for today. Talk to you tomorrow!"
+_GOODBYE_LEAD_SECONDS = 6  # the goodbye starts this long before the budget runs out
 
 
 def enabled() -> bool:
@@ -94,6 +106,13 @@ def _max_seconds() -> int:
         return max(60, int(os.environ.get("COMPANION_VOICE_MAX_SECONDS", "900")))
     except ValueError:
         return 900
+
+
+class CompanionVoiceBudget(BaseModel):
+    seconds_per_day: int | None  # None = uncapped
+    seconds_used: int
+    seconds_left: int | None  # None = uncapped
+    resets_at: datetime  # the next UTC midnight
 
 
 class CompanionRoomRequest(BaseModel):
@@ -648,7 +667,10 @@ async def _spawn_bot(room: str, bot_token: str, voice: str) -> asyncio.subproces
 async def end_room(room: str) -> None:
     """Stop the bot, the turn loop and the LiveKit room. Idempotent."""
     entry = _rooms.pop(room, None)
+    created = _created.pop(room, None)
     if entry is not None:
+        # Only the caller that popped the room charges it, before the slow teardown.
+        await _charge_voice(room, created, time.time())
         proc, loop_task = entry
         loop_task.cancel()
         if proc.returncode is None:
@@ -671,12 +693,92 @@ async def end_room(room: str) -> None:
         logger.debug("companion: delete room %s: %s", room, exc)
 
 
-async def _end_at(room: str, deadline: datetime) -> None:
-    """The minute watchdog: same shape as ``service._force_end_at_budget``."""
-    await asyncio.sleep(max(0.0, (deadline - datetime.now(UTC)).total_seconds()))
-    if room in _rooms:
+def _room_user(room: str) -> str:
+    """``companion-{user_id}-{hex}`` -> ``user_id``."""
+    return room.removeprefix("companion-").rsplit("-", 1)[0]
+
+
+async def _charge_voice(room: str, created: float | None, ended: float) -> None:
+    """Charge the room's owner for the time from the human's join to ``ended``.
+
+    No join mark means nobody joined: nothing to charge. An unreadable mark charges
+    from the room's creation (fail closed). Never raises: ending a room must not fail.
+    ponytail: a room lost to a restart is never charged, and a session that crosses
+    UTC midnight is charged to the day it ended; per-day splits if that matters.
+    """
+    from pocketpaw_ee.cloud._core.redis_client import get_redis
+
+    try:
+        raw = await get_redis().get(REDIS_JOINED_KEY.format(room=room))
+        joined = float(raw) if raw else None
+    except Exception:
+        logger.warning("companion: join time unreadable for %s", room, exc_info=True)
+        joined = created
+    if joined is None:
+        return
+    if created is not None:
+        joined = max(joined, created)
+    seconds = max(0, round(ended - joined))
+    try:
+        await metering_service.charge(
+            subject_type="user", subject_id=_room_user(room), meter=VOICE_METER, amount=seconds
+        )
+    except Exception:
+        logger.exception("companion: could not charge %ds of voice for %s", seconds, room)
+    logger.info("companion: room %s used %ds of voice", room, seconds)
+
+
+async def voice_budget(workspace_id: str, user_id: str) -> tuple[int | None, int]:
+    """``(seconds_per_day, seconds_used)`` today (UTC); ``None`` per day = uncapped."""
+    from pocketpaw_ee.cloud.entitlements import service as entitlements_service
+
+    ent = await entitlements_service.resolve_entitlements(workspace_id)
+    cap = ent.companion_voice_seconds_per_day
+    used = await metering_service.used(subject_type="user", subject_id=user_id, meter=VOICE_METER)
+    return cap, used
+
+
+async def _say_goodbye(room: str) -> None:
+    """Silence the pet, say ``GOODBYE_LINE`` through the bot's say path, wait for it to play.
+
+    The turn loop is cancelled first so no late reply talks over it. No ``turn_start``
+    goes out, so the bot has no live turn and a barge-in cannot cut the goodbye.
+    """
+    from pocketpaw_ee.cloud._core.redis_client import get_redis
+
+    entry = _rooms.get(room)
+    if entry is not None:
+        entry[1].cancel()
+    ask_id = f"goodbye-{uuid.uuid4().hex[:8]}"
+    channel = REDIS_BOT_CMD_CHANNEL.format(group_id=room)
+    try:
+        for cmd in (
+            {"type": "stop"},
+            {"type": "say", "ask_id": ask_id, "text": GOODBYE_LINE},
+            {"type": "say_end", "ask_id": ask_id},
+        ):
+            await get_redis().publish(channel, json.dumps(cmd))
+        await blpop_polled(REDIS_ASK_DONE_KEY.format(ask_id=ask_id), _GOODBYE_LEAD_SECONDS)
+    except Exception:
+        logger.warning("companion: goodbye failed in room %s", room, exc_info=True)
+
+
+async def _end_at(room: str, deadline: datetime, goodbye: bool = False) -> None:
+    """The minute watchdog: same shape as ``service._force_end_at_budget``.
+
+    ``goodbye`` (the voice budget is the limit): wake ``_GOODBYE_LEAD_SECONDS`` early,
+    say goodbye, then end, so the session stays inside the budget.
+    """
+    lead = _GOODBYE_LEAD_SECONDS if goodbye else 0
+    await asyncio.sleep(max(0.0, (deadline - datetime.now(UTC)).total_seconds() - lead))
+    if room not in _rooms:
+        return
+    if goodbye:
+        logger.info("companion: room %s is out of voice time", room)
+        await _say_goodbye(room)
+    else:
         logger.info("companion: room %s reached its time limit", room)
-        await end_room(room)
+    await end_room(room)
 
 
 async def _pet_and_voice(workspace_id: str, user_id: str) -> tuple[str | None, str]:
@@ -733,15 +835,18 @@ async def create_companion_room(
     workspace_id: str, user_id: str, session_id: str | None = None
 ) -> dict[str, Any]:
     livekit_service._ensure_configured()
-    cap, remaining = await livekit_service._call_budget_remaining(workspace_id)
-    if cap is not None and remaining <= 0:
-        raise CallLimitError(cap)
-    seconds = _max_seconds() if cap is None else min(_max_seconds(), remaining)
-    expires_at = datetime.now(UTC) + timedelta(seconds=seconds)
-    pet_id, voice = await _pet_and_voice(workspace_id, user_id)
     # One live room per user: a new one replaces the last (this process's registry).
+    # It ends (and is charged) first, so the budget below counts its time.
     for old in [r for r in _rooms if _owns(user_id, r)]:
         await end_room(old)
+    cap, used = await voice_budget(workspace_id, user_id)
+    remaining = _max_seconds() if cap is None else cap - used
+    if remaining <= 0:
+        raise CallLimitError(cap)
+    seconds = min(_max_seconds(), remaining)
+    budget_bound = seconds < _max_seconds()
+    expires_at = datetime.now(UTC) + timedelta(seconds=seconds)
+    pet_id, voice = await _pet_and_voice(workspace_id, user_id)
     if session_id:
         await _check_session(workspace_id, user_id, session_id)
     else:
@@ -776,7 +881,8 @@ async def create_companion_room(
     proc = await _spawn_bot(room, bot_token, voice)
     loop_task = asyncio.create_task(_turn_loop(room, workspace_id, user_id, session_id))
     _rooms[room] = (proc, loop_task)
-    asyncio.create_task(_end_at(room, expires_at))
+    _created[room] = time.time()
+    _spawn(_end_at(room, expires_at, goodbye=budget_bound))
     return {
         "room": room,
         "token": token,
@@ -798,6 +904,22 @@ async def post_companion_room(
 
     await require_license()
     return await create_companion_room(workspace_id, str(user.id), body.session_id)
+
+
+@router.get("/budget", response_model=CompanionVoiceBudget)
+async def get_companion_voice_budget(
+    user=Depends(current_user),
+    workspace_id: str = Depends(current_workspace_id),
+) -> dict[str, Any]:
+    """The caller's own voice allowance today. Works with the flag off."""
+    cap, used = await voice_budget(workspace_id, str(user.id))
+    midnight = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    return {
+        "seconds_per_day": cap,
+        "seconds_used": used,
+        "seconds_left": None if cap is None else max(0, cap - used),
+        "resets_at": midnight + timedelta(days=1),
+    }
 
 
 @router.post("/rooms/{room}/end")
