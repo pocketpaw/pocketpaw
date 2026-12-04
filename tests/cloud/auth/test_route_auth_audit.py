@@ -132,6 +132,8 @@ ROUTER_MODULES = [
     # Companion voice rooms (behind COMPANION_VOICE). The one route carries
     # current_user and current_workspace_id.
     ("companion_voice", "pocketpaw_ee.cloud.livekit.companion"),
+    # Companion pet agent. Every route carries current_user_id.
+    ("companion_agent", "pocketpaw_ee.cloud.companion.router"),
     ("chat", "pocketpaw_ee.cloud.chat.router"),
     ("chat_runs", "pocketpaw_ee.cloud.chat.runs.router"),
     ("codeagent", "pocketpaw_ee.cloud.codeagent.router"),
