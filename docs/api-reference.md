@@ -12566,3 +12566,26 @@ Smoke test against a running LOCAL backend (never production):
 `MCP_URL=http://localhost:8888/mcp MCP_TOKEN=ppat_... uv run python scripts/public_mcp_smoke.py`.
 Add `SMOKE_CREATE="a one-page site for a bakery"` to also create a site and poll
 it until it is no longer building, and `SMOKE_PUBLISH=1` to publish it after.
+
+## Companion — pet agent
+
+The user's companion pet is a normal agent in their active workspace: private,
+owned by them, tagged `companion`, slug `companion-<user_id>`, `soul_enabled`
+with an OCEAN preset derived from three onboarding answers. All routes need a
+session.
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| `GET` | `/api/v1/companion/agent` | none | `{agent_id, created: false, voice}`; 404 `companion_agent.not_found` before onboarding |
+| `POST` | `/api/v1/companion/agent` | `{name?, energy: calm\|playful, tone: gentle\|straight, curiosity: steady\|curious, voice?}` | `{agent_id, created, voice}`; a repeat call returns the existing pet with `created: false` |
+| `GET` | `/api/v1/companion/voices` | none | `{voices: [...], default}`: Deepgram Aura-2 model ids |
+
+An unknown `voice` is refused with 422 `companion.unknown_voice`. The voice is
+stored as `agent.config.voice.voice_id`. `POST` carries the same `agent.create`
+action gate as `POST /agents`. The pet is tracked by a `companion_pets` row,
+unique per (workspace, user), so concurrent first calls create one pet; if the
+preferred slug is already taken the pet gets a suffixed slug rather than a 409.
+
+A chat turn on a session-scoped chat with surface `companion` and no explicit
+`agent_id` runs as the caller's pet (`companion.service.companion_agent_id`);
+with no pet yet it falls back to the session's own agent.

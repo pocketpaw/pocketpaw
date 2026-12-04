@@ -3,7 +3,8 @@
 The router does HTTP + SSE; this module decides *what the agent sees*:
 
 * ``resolve_scope_context`` turns (scope, scope_id, user_id) into a
-  ``ScopeContext``: target agent (the dedicated ``code`` agent on /code), members,
+  ``ScopeContext``: target agent (the dedicated ``code`` agent on /code, the
+  caller's pet agent on the ``companion`` surface), members,
   pocket summary, surface context, resolved profile, about-member block. A doc's
   workspace is authoritative; a disagreeing ``expected_workspace_id`` raises
   ``Forbidden`` and an empty one falls back to it (cross-tenant guard).
@@ -1677,6 +1678,15 @@ async def _resolve_session(
         code_id = await _get_code_agent_id(workspace_id)
         if code_id:
             target = code_id
+    # Companion sessions pin to the caller's own pet agent (CM-3), same shape as
+    # CODE: only when no explicit hint, and only once onboarding created one.
+    # Raw string: the SurfaceKind member is CM-2's to add.
+    if agent_id_hint is None and surface == "companion":
+        from pocketpaw_ee.cloud.companion.service import companion_agent_id
+
+        pet_id = await companion_agent_id(workspace_id, user_id)
+        if pet_id:
+            target = pet_id
     if not target:
         # Sessions created via ``createPocketSession`` don't yet pin an agent
         # — fall back to the workspace's default ``pocketpaw`` agent (same

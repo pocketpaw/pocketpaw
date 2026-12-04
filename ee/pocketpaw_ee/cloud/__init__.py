@@ -601,6 +601,10 @@ def mount_cloud(app: FastAPI) -> None:
     app.include_router(livekit_router, prefix="/api/v1")
     # Companion voice spike: 404 unless COMPANION_VOICE is set.
     app.include_router(companion_voice_router, prefix="/api/v1")
+    # Companion pet agent: onboarding create + lookup (CM-3).
+    from pocketpaw_ee.cloud.companion.router import router as companion_agent_router
+
+    app.include_router(companion_agent_router, prefix="/api/v1")
     # Pocket outcomes — GET /api/v1/outcomes count surface (RFC 05 M2b.2).
     app.include_router(outcomes_router, prefix="/api/v1")
     # Decision graph — Slice 1 ships only GET /api/v1/decisions/_ping;
