@@ -799,6 +799,8 @@ async def _resolve_run_surface(ctx: ScopeContext, spec: RunSpec) -> None:
         ctx.user_id,
         {"surface": spec.surface, "meta": spec.surface_meta},
         headless=headless,
+        scope_kind=str(ctx.kind),
+        scope_pocket_id=getattr(ctx, "pocket_id", None),
     )
 
     # Resolve the ENTITY-AWARE SurfaceProfile ONCE, now that surface_context +

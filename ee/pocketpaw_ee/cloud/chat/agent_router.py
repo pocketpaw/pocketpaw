@@ -395,6 +395,8 @@ async def start_agent_turn(
         ctx.workspace_id,
         user_id,
         {"surface": body.surface, "meta": body.surface_meta or {}},
+        scope_kind=ctx.kind.value,
+        scope_pocket_id=ctx.pocket_id,
     )
     await _run_start_gates(
         workspace_id,

@@ -19,6 +19,11 @@
 # override entity-wins-if-set, deny / allowed-tools / skills UNION,
 # ``exclusive_tools`` ORed. The async pocket load lives in run_core.
 #
+# ``companion`` is honored only on the caller's own session scope (General or an
+# agent DM: ``scope_kind == "session"`` with no pocket binding); on any other
+# scope, or when the caller passes no scope, the turn falls back to ``chat``.
+# The client sends the surface, so the scope check lives here, not in pe.
+#
 # ``_meta_from_request`` passes ``SurfaceMeta`` hints through FIELD BY FIELD: a
 # new hint not listed there validates in the DTO and is then dropped silently.
 
@@ -375,14 +380,26 @@ def _meta_from_request(req: SurfaceMetaRequest) -> SurfaceMeta:
     )
 
 
+def _companion_allowed(scope_kind: str | None, scope_pocket_id: str | None) -> bool:
+    """Companion mode is the caller's own 1:1 chat with the agent: a session
+    scope with no pocket. Groups, human DMs, pockets, the concierge and callers
+    that pass no scope never get it."""
+    return scope_kind == "session" and not scope_pocket_id
+
+
 async def resolve_surface_context(
     workspace_id: str,
     user_id: str,
     body: dict[str, Any] | SurfaceRequest | None,
     *,
     headless: bool = False,
+    scope_kind: str | None = None,
+    scope_pocket_id: str | None = None,
 ) -> SurfaceContext:
     """Resolve a client's surface hint into a rendered ``SurfaceContext``.
+
+    ``scope_kind`` / ``scope_pocket_id`` are the turn's server-resolved scope;
+    they gate ``companion`` (see ``_companion_allowed``).
 
     Always returns a context — never raises. Errors are absorbed:
 
@@ -422,6 +439,8 @@ async def resolve_surface_context(
         )
 
     kind = _resolve_kind(validated.surface)
+    if kind is SurfaceKind.COMPANION and not _companion_allowed(scope_kind, scope_pocket_id):
+        kind = SurfaceKind.CHAT
     meta = _meta_from_request(validated.meta)
     if headless:
         meta = dataclasses.replace(meta, headless=True)

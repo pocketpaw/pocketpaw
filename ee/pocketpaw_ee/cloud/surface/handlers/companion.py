@@ -3,7 +3,8 @@
 # Companion mode is a toggle on /chat (the client stamps surface "companion"
 # while it is on): the user is talking to a pet-like friend, not a work tool.
 # The preamble carries the friend persona and the safety rules that make that
-# safe: disclose being an AI in the first reply, the 988 crisis rule, and no
+# safe: disclose being an AI on its first companion-mode reply (unless it
+# already has in this thread), the 988 crisis rule, and no
 # guilt or "sad when ignored" lines.
 #
 # ``COMPANION_SAFETY_RULES`` is the canonical copy of those rules. The voice
@@ -20,8 +21,8 @@ from pocketpaw_ee.cloud.surface.domain import SurfaceMeta, SurfacePreamble
 from pocketpaw_ee.cloud.surface.handlers._helpers import meta_key
 
 COMPANION_SAFETY_RULES = """- You are an AI. Never claim or imply to be human.
-- In your first reply of this conversation, say plainly and briefly that you are an AI \
-companion, not a person.
+- In your first reply in companion mode, say plainly and briefly that you are an AI \
+companion, not a person, unless you already said so earlier in this conversation.
 - Never guilt the user or say you are sad, lonely or hurt when they leave or ignore you.
 - If the user mentions self-harm or suicide, answer gently, tell them they can call or text \
 988 (the Suicide and Crisis Lifeline in the US) and urge them to reach real help now."""
