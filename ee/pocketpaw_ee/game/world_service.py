@@ -83,7 +83,7 @@ async def change_world(
 
     from pocketpaw_ee.cloud.pockets import service as pockets_service
 
-    current = await pockets_service.get_game_world(workspace_id, user_id, pocket_id)
+    current = await pockets_service.get_game_world(workspace_id, user_id, pocket_id, for_edit=True)
     base = current["world"]
     payload: dict[str, Any] = {"world": base or {}}
     payload["replace" if replace is not None else "merge"] = change

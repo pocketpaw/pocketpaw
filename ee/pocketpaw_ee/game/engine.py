@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import shutil
 from pathlib import Path
@@ -32,6 +33,8 @@ ENGINE_TIMEOUT_SEC = 10.0
 
 # The subprocess seam. Tests replace it with a fake that plays the CLI.
 _create_subprocess_exec = asyncio.create_subprocess_exec
+
+logger = logging.getLogger(__name__)
 
 
 class EngineError(Exception):
@@ -105,8 +108,14 @@ async def run(
             "bad_input", (result or {}).get("error") or "The engine refused the input."
         )
     if code != 0 or result is None:
-        tail = (stderr or b"").decode("utf-8", "replace")[-500:]
-        raise EngineError("engine_failed", f"The game engine failed (exit {code}). {tail}".strip())
+        # The tail can carry server paths (node stack traces): log it, never return it.
+        logger.warning(
+            "game engine %s failed (exit %s): %s",
+            command,
+            code,
+            (stderr or b"").decode("utf-8", "replace")[-500:],
+        )
+        raise EngineError("engine_failed", f"The game engine failed (exit {code}).")
     return result
 
 

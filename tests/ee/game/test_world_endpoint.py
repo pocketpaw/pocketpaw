@@ -225,6 +225,27 @@ async def test_other_workspace_pocket_is_404(beanie_test_db, monkeypatch, fake_e
     assert (await _stored(pocket_id)).gameWorld is None
 
 
+async def _readable_not_editable_pocket() -> str:
+    """Another member's PUBLIC pocket: readable by USER_ID, not editable."""
+    pocket_id = await _seed_butcher_pocket(user_id="someone-else")
+    doc = await _stored(pocket_id)
+    await doc.set({"visibility": "public"})
+    return pocket_id
+
+
+@pytest.mark.asyncio
+async def test_read_only_member_is_403_before_the_engine(beanie_test_db, monkeypatch, fake_engine):
+    pocket_id = await _readable_not_editable_pocket()
+    app = _build_app(WS_OWNER, monkeypatch)
+    async with _client(app) as c:
+        g = await c.get(URL.format(pocket_id))
+        p = await c.post(URL.format(pocket_id), json={"replace": PLAYABLE})
+    assert g.status_code == 200, g.text
+    assert p.status_code == 403, p.text
+    assert fake_engine == []
+    assert (await _stored(pocket_id)).gameWorld is None
+
+
 @pytest.mark.asyncio
 async def test_non_game_pocket_is_400(beanie_test_db, monkeypatch, fake_engine):
     from pocketpaw_ee.cloud.pockets.service import agent_create

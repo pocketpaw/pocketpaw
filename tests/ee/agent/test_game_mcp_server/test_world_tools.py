@@ -169,3 +169,35 @@ async def test_engine_missing_relays_503_message(beanie_test_db, monkeypatch) ->
     out = await game_mcp._game_describe_handler({})
     assert out["is_error"]
     assert "engine not installed" in out["content"][0]["text"]
+
+
+@pytest.mark.asyncio
+async def test_read_only_member_merge_is_refused_before_the_engine(
+    beanie_test_db,
+    fake_engine,  # noqa: F811
+) -> None:
+    from pocketpaw_ee.agent.mcp_servers import game as game_mcp
+
+    from tests.ee.game.test_world_endpoint import _readable_not_editable_pocket
+
+    pocket_id = await _readable_not_editable_pocket()
+    out = await game_mcp._game_world_merge_handler({"pocket_id": pocket_id, "replace": PLAYABLE})
+    assert out["is_error"]
+    assert "access_denied" in out["content"][0]["text"]
+    assert fake_engine == []
+
+
+@pytest.mark.asyncio
+async def test_oversized_merge_is_refused_before_the_engine(
+    beanie_test_db,
+    fake_engine,  # noqa: F811
+) -> None:
+    from pocketpaw_ee.agent.mcp_servers import game as game_mcp
+
+    pocket_id = await _seed_butcher_pocket()
+    out = await game_mcp._game_world_merge_handler(
+        {"pocket_id": pocket_id, "replace": {"x": "a" * 1_100_000}}
+    )
+    assert out["is_error"]
+    assert "world_too_large" in out["content"][0]["text"]
+    assert fake_engine == []

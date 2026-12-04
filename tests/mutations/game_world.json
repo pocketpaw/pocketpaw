@@ -1,0 +1,47 @@
+[
+  {
+    "label": "a world the engine's check refused is saved anyway",
+    "file": "ee/pocketpaw_ee/game/world_service.py",
+    "find": "    if ok:\n        await pockets_service.set_game_world(",
+    "replace": "    if True:\n        await pockets_service.set_game_world(",
+    "tests": [
+      "tests/ee/game/test_world_endpoint.py::test_unplayable_change_is_refused_and_nothing_saved"
+    ]
+  },
+  {
+    "label": "another workspace's game pocket is read and written",
+    "file": "ee/pocketpaw_ee/cloud/pockets/service.py",
+    "find": "    doc = await _fetch_pocket(pocket_id)\n    if doc.workspace != workspace_id:\n        raise NotFound(\"pocket\", pocket_id)\n    if (doc.type or \"\") != \"game\":",
+    "replace": "    doc = await _fetch_pocket(pocket_id)\n    if (doc.type or \"\") != \"game\":",
+    "tests": [
+      "tests/ee/game/test_world_endpoint.py::test_other_workspace_pocket_is_404"
+    ]
+  },
+  {
+    "label": "a member who may only read the pocket spawns the engine before the edit check",
+    "file": "ee/pocketpaw_ee/game/world_service.py",
+    "find": "pocket_id, for_edit=True)\n",
+    "replace": "pocket_id, for_edit=False)\n",
+    "tests": [
+      "tests/ee/game/test_world_endpoint.py::test_read_only_member_is_403_before_the_engine"
+    ]
+  },
+  {
+    "label": "a change that raced another write overwrites it",
+    "file": "ee/pocketpaw_ee/cloud/pockets/service.py",
+    "find": "    if getattr(doc, \"gameWorld\", None) != base:\n",
+    "replace": "    if False:\n",
+    "tests": [
+      "tests/ee/game/test_world_endpoint.py::test_concurrent_write_is_409_and_keeps_the_other_world"
+    ]
+  },
+  {
+    "label": "an oversized change from the agent reaches the engine (the HTTP cap does not cover MCP)",
+    "file": "ee/pocketpaw_ee/game/world_service.py",
+    "find": "    if _size(change) > MAX_WORLD_BYTES:\n",
+    "replace": "    if False:\n",
+    "tests": [
+      "tests/ee/agent/test_game_mcp_server/test_world_tools.py::test_oversized_merge_is_refused_before_the_engine"
+    ]
+  }
+]

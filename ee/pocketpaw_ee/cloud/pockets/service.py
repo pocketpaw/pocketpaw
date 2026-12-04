@@ -3629,11 +3629,17 @@ async def _fetch_game_pocket(workspace_id: str, pocket_id: str) -> _PocketDoc:
     return doc
 
 
-async def get_game_world(workspace_id: str, user_id: str, pocket_id: str) -> dict:
+async def get_game_world(
+    workspace_id: str, user_id: str, pocket_id: str, *, for_edit: bool = False
+) -> dict:
     """``{world, report}`` of a game pocket's composed world (both ``None`` when it
-    has none yet). Read access as for any pocket read."""
+    has none yet). Read access as for any pocket read; ``for_edit`` checks edit
+    access instead, so a change is refused before the engine is spawned."""
     doc = await _fetch_game_pocket(workspace_id, pocket_id)
-    _check_read_access(doc, user_id)
+    if for_edit:
+        _check_domain_edit_access(_pocket_to_domain(doc), user_id)
+    else:
+        _check_read_access(doc, user_id)
     return {
         "world": getattr(doc, "gameWorld", None),
         "report": getattr(doc, "gameWorldReport", None),
