@@ -49,7 +49,8 @@ jobs:
 
       # litodocs writes its own robots.txt; paw-web serves the other sitemap
       - name: List the paw-web sitemap in robots.txt
-        run: echo "Sitemap: https://pocketpaw.xyz/sitemap-web.xml" >> ./dist/robots.txt
+        run: |
+          echo "Sitemap: https://pocketpaw.xyz/sitemap-web.xml" >> ./dist/robots.txt
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
