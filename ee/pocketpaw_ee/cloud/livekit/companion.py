@@ -13,7 +13,9 @@ and hands each to ``run_turn`` with the room's
 ``_VoiceBrain``, the fast voice brain: it persists the user message into the session
 thread, builds a short voice prompt (the pinned agent's soul persona, a soul recall
 time-boxed to 300 ms, the last 8 thread messages, the voice rules) and streams ONE
-reply through ``llm.stream_text``. No agent run sits on the spoken path. Deltas are
+reply through ``llm.stream_text``, Cloudflare Workers AI first (Llama 3.3 70B fast,
+about 0.6-1.1 s to first text), the other providers as fallbacks. No agent run sits
+on the spoken path. Deltas are
 stripped of a trailing ``[[CARD: ...]]`` hand-off marker, regrouped by
 ``split_sentences`` and published as ``say`` commands, then ``say_end`` carrying
 ``agent_first_token_ms`` (the fast brain's first token). After ``say_end`` the spoken
@@ -333,7 +335,9 @@ class _VoiceBrain:
         system, user = build_voice_prompt(
             agent_name=name, persona=persona, memories=memories, history=history, text=text
         )
-        async for delta in stream_text(system, user, max_tokens=_VOICE_MAX_TOKENS):
+        async for delta in stream_text(
+            system, user, max_tokens=_VOICE_MAX_TOKENS, prefer="cloudflare"
+        ):
             yield delta
 
     async def finish(self, reply: str, card: str | None) -> None:

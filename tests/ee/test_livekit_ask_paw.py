@@ -1303,3 +1303,60 @@ async def test_the_first_question_has_no_previous_question(redis, grounding) -> 
     system, _ = await _ask(redis, "hi")
 
     assert "<previous-question>\n(none)\n</previous-question>" in system
+
+
+async def test_stream_text_prefer_tries_that_provider_first(monkeypatch) -> None:
+    for key in ("DEEPGRAM_API_KEY", "DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.setenv(key, "k")
+    monkeypatch.setenv("CLOUDFLARE_AI_TOKEN", "cf")
+    tried: list[str] = []
+
+    async def provider(name, *_args):
+        tried.append(name)
+        yield f"from {name}"
+
+    with patch("pocketpaw_ee.cloud.livekit.llm._stream_provider", provider):
+        assert [d async for d in stream_text("s", "u", prefer="cloudflare")] == ["from cloudflare"]
+        assert [d async for d in stream_text("s", "u")] == ["from deepgram_agent"]
+    assert tried == ["cloudflare", "deepgram_agent"]
+
+
+async def test_cloudflare_provider_streams_from_the_account_endpoint(monkeypatch) -> None:
+    import httpx
+    from pocketpaw_ee.cloud.livekit import llm
+
+    monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "acct1")
+    monkeypatch.setenv("CLOUDFLARE_AI_MODEL", "@cf/test/model")
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers["authorization"]
+        seen["body"] = json.loads(request.content)
+        sse = 'data: {"choices":[{"delta":{"content":"Hi"}}]}\n\ndata: [DONE]\n\n'
+        return httpx.Response(200, text=sse, headers={"content-type": "text/event-stream"})
+
+    real_client = httpx.AsyncClient
+    with patch.object(
+        httpx,
+        "AsyncClient",
+        lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw),
+    ):
+        out = [d async for d in llm._stream_provider("cloudflare", "tok", "m", "sys", "u", 50, 5)]
+
+    assert out == ["Hi"]
+    assert seen["url"] == (
+        "https://api.cloudflare.com/client/v4/accounts/acct1/ai/v1/chat/completions"
+    )
+    assert seen["auth"] == "Bearer tok"
+    assert seen["body"]["model"] == "@cf/test/model"
+    assert seen["body"]["messages"][0] == {"role": "system", "content": "sys"}
+
+
+async def test_cloudflare_without_an_account_id_fails_before_streaming(monkeypatch) -> None:
+    from pocketpaw_ee.cloud.livekit import llm
+
+    monkeypatch.delenv("CLOUDFLARE_ACCOUNT_ID", raising=False)
+    with pytest.raises(llm.NoLLMConfigured):
+        async for _ in llm._stream_provider("cloudflare", "tok", "m", "s", "u", 50, 5):
+            pass

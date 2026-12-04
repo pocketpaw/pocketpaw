@@ -8,7 +8,10 @@ be voiced as soon as it is complete.
 ``stream_text`` thinks through the Deepgram Voice Agent first (its managed
 "think" LLM, so ``DEEPGRAM_API_KEY`` is the only credential needed), then falls
 back to DeepSeek -> Anthropic -> OpenAI on the raw ``DEEPSEEK_API_KEY`` /
-``ANTHROPIC_API_KEY`` / ``OPENAI_API_KEY`` env vars. ``call_llm_text`` (the
+``ANTHROPIC_API_KEY`` / ``OPENAI_API_KEY`` env vars, then Cloudflare Workers AI
+(``CLOUDFLARE_AI_TOKEN`` + ``CLOUDFLARE_ACCOUNT_ID``, its OpenAI-compatible endpoint;
+``CLOUDFLARE_AI_MODEL`` overrides the default Llama 3.3 70B fast). A caller can pass
+``prefer=`` to try one provider first. ``call_llm_text`` (the
 notes bot's summaries) uses only the raw providers. ``stream_text`` falls
 through to the next provider only when the current one fails before yielding
 anything: once text has gone out it may already have been spoken, so a
@@ -36,12 +39,14 @@ _ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 _OPENAI_URL = "https://api.openai.com/v1/chat/completions"
 
 _DEEPGRAM_AGENT_URL = "wss://agent.deepgram.com/v1/agent/converse"
+_CLOUDFLARE_URL = "https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1/chat/completions"
 
 _STREAM_PROVIDERS: tuple[tuple[str, str, str], ...] = (
     ("deepgram_agent", "DEEPGRAM_API_KEY", ""),
     ("deepseek", "DEEPSEEK_API_KEY", "deepseek-chat"),
     ("anthropic", "ANTHROPIC_API_KEY", "claude-sonnet-4-20250514"),
     ("openai", "OPENAI_API_KEY", "gpt-4o-mini"),
+    ("cloudflare", "CLOUDFLARE_AI_TOKEN", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
 )
 
 _SENTENCE_END = re.compile(r"(?<=[.!?])[\"')\]]*\s+")
@@ -218,7 +223,14 @@ async def _stream_provider(
             "stream": True,
         }
     else:
-        url = _DEEPSEEK_URL if provider == "deepseek" else _OPENAI_URL
+        if provider == "cloudflare":
+            account = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "")
+            if not account:
+                raise NoLLMConfigured("CLOUDFLARE_ACCOUNT_ID is not set")
+            url = _CLOUDFLARE_URL.format(account=account)
+            model = os.environ.get("CLOUDFLARE_AI_MODEL") or model
+        else:
+            url = _DEEPSEEK_URL if provider == "deepseek" else _OPENAI_URL
         headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
         body = {
             "model": model,
@@ -258,10 +270,16 @@ async def stream_text(
     *,
     max_tokens: int = 400,
     timeout: float = 30.0,
+    prefer: str | None = None,
 ) -> AsyncIterator[str]:
-    """Stream response text deltas from the first provider that answers."""
+    """Stream response text deltas from the first provider that answers.
+
+    ``prefer`` moves one provider to the front of the order (the companion voice
+    brain asks for ``cloudflare``); the rest keep their order as fallbacks.
+    """
     attempted = False
-    for provider, env_key, model in _STREAM_PROVIDERS:
+    order = sorted(_STREAM_PROVIDERS, key=lambda p: p[0] != prefer)
+    for provider, env_key, model in order:
         api_key = os.environ.get(env_key, "")
         if not api_key:
             continue

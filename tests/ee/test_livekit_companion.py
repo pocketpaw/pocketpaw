@@ -240,8 +240,8 @@ class TestVoiceBrain:
         pool = SimpleNamespace(get=AsyncMock(return_value=inst))
         seen: dict = {}
 
-        async def fake_stream(system, user, *, max_tokens):
-            seen.update(system=system, max_tokens=max_tokens)
+        async def fake_stream(system, user, *, max_tokens, prefer=None):
+            seen.update(system=system, max_tokens=max_tokens, prefer=prefer)
             yield "Hi there."
 
         brain = companion._VoiceBrain("ws1", "u1", "sess1")
@@ -264,6 +264,7 @@ class TestVoiceBrain:
         assert time.monotonic() - started < 2
         assert "Kind." in seen["system"] and "never" not in seen["system"]
         assert seen["max_tokens"] == companion._VOICE_MAX_TOKENS
+        assert seen["prefer"] == "cloudflare"
 
     async def _finish(self, card):
         from pocketpaw_ee.cloud.chat import message_service
