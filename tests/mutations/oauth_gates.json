@@ -214,5 +214,113 @@
     "tests": [
       "tests/test_api_oauth2.py"
     ]
+  },
+  {
+    "label": "DCR redirect_uri scheme check removed",
+    "file": "src/pocketpaw/api/oauth2/clients.py",
+    "find": "    return _valid_resource(uri) and \"@\" not in urlsplit(uri).netloc",
+    "replace": "    return True",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "DCR per-IP registration limit removed",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "    if not _dcr_allow(_client_ip(request)):",
+    "replace": "    if False:",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "CIMD private-IP refusal removed",
+    "file": "src/pocketpaw/api/oauth2/clients.py",
+    "find": "        validate_external_url_strict(url)\n",
+    "replace": "        pass\n",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "DCR/CIMD client may skip resource",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "\"\"\"DCR/CIMD clients: bound to <issuer>/mcp and sites:* scopes only, owner or not.\"\"\"\n    if not client.untrusted:\n        return True\n    scopes = scope.split()\n    return (\n        resource == f\"{_issuer(request)}/mcp\"\n        and bool(scopes)\n        and all(s in SITES_SCOPES for s in scopes)\n    )",
+    "replace": "\"\"\"DCR/CIMD clients: bound to <issuer>/mcp and sites:* scopes only, owner or not.\"\"\"\n    if not client.untrusted:\n        return True\n    scopes = scope.split()\n    return (\n        resource in (None, f\"{_issuer(request)}/mcp\")\n        and bool(scopes)\n        and all(s in SITES_SCOPES for s in scopes)\n    )",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "DCR/CIMD client may get a non-sites scope",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "\"\"\"DCR/CIMD clients: bound to <issuer>/mcp and sites:* scopes only, owner or not.\"\"\"\n    if not client.untrusted:\n        return True\n    scopes = scope.split()\n    return (\n        resource == f\"{_issuer(request)}/mcp\"\n        and bool(scopes)\n        and all(s in SITES_SCOPES for s in scopes)\n    )",
+    "replace": "\"\"\"DCR/CIMD clients: bound to <issuer>/mcp and sites:* scopes only, owner or not.\"\"\"\n    if not client.untrusted:\n        return True\n    scopes = scope.split()\n    return (\n        resource == f\"{_issuer(request)}/mcp\"\n        and bool(scopes)\n    )",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "server issues unbound code to untrusted client",
+    "file": "src/pocketpaw/api/oauth2/server.py",
+    "find": "        if client.untrusted and resource is None:",
+    "replace": "        if False:",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "untrusted client with no scope gets chat sessions",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "        scope = \" \".join(SITES_SCOPES) if client.untrusted else \"chat sessions\"",
+    "replace": "        scope = \"chat sessions\"",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "CIMD document client_id not checked",
+    "file": "src/pocketpaw/api/oauth2/clients.py",
+    "find": "doc.get(\"client_id\") != url",
+    "replace": "False",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "CIMD redirect (final URL) not checked",
+    "file": "src/pocketpaw/api/oauth2/clients.py",
+    "find": " or result.final_url != url",
+    "replace": "",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "CIMD oversized document accepted",
+    "file": "src/pocketpaw/api/oauth2/clients.py",
+    "find": " or result.truncated",
+    "replace": "",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "CIMD total timeout removed",
+    "file": "src/pocketpaw/api/oauth2/clients.py",
+    "find": "            CIMD_TIMEOUT,\n        )",
+    "replace": "            None,\n        )",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "CIMD url shape check removed",
+    "file": "src/pocketpaw/api/oauth2/clients.py",
+    "find": "    if not _valid_cimd_url(url):\n        return None\n",
+    "replace": "",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
   }
 ]
