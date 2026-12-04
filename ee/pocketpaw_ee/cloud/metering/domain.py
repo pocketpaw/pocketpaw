@@ -65,11 +65,14 @@ class DailyMeter(StrEnum):
     # the post-metrics sweep here, the reply-card search on its own meter below.
     GROWTH_X_READS = "growth_x_reads"
     GROWTH_X_REPLY_READS = "growth_x_reply_reads"
-    # Public MCP (Paw Sites from a third-party app): site creates per caller
-    # (user, workspace, client), counted per UTC hour and per UTC day, and
-    # publishes per workspace per UTC day (``public_mcp.limits``).
+    # Public MCP (Paw Sites from a third-party app, ``public_mcp.limits``): site
+    # creates per caller (user, workspace, client) per UTC hour and day, creates
+    # per (user, workspace) per day, edits per (user, workspace) per UTC hour, and
+    # publishes per workspace per UTC day.
     PUBLIC_MCP_CREATES_HOUR = "public_mcp_creates_hour"
     PUBLIC_MCP_CREATES_DAY = "public_mcp_creates_day"
+    PUBLIC_MCP_USER_CREATES_DAY = "public_mcp_user_creates_day"
+    PUBLIC_MCP_EDITS_HOUR = "public_mcp_edits_hour"
     PUBLIC_MCP_PUBLISHES_DAY = "public_mcp_publishes_day"
     # Whole credits of unpaid early-access chat spend, counted on the one
     # platform subject ``("workspace", "__platform__")``: reservations at run

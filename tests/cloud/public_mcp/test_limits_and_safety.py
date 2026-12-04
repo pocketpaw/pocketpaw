@@ -62,6 +62,38 @@ async def test_create_trips_at_twenty_per_day(oauth, turns, monkeypatch):
     assert base.METER[hour_key] == 0
 
 
+async def test_a_new_client_does_not_reset_the_daily_create_budget(oauth, turns, monkeypatch):
+    current = {"h": "2026-12-04T00"}
+    monkeypatch.setattr(limits, "_hour", lambda: current["h"])
+    for i in range(4):  # 20 creates, 5 an hour, one client per hour
+        current["h"] = f"2026-12-04T{i:02d}"
+        client = oauth("ppat_" + str(i) * 30, scopes=WRITE, client_id=f"app-{i}")
+        assert await _creates(client, 5) == [False] * 5
+    current["h"] = "2026-12-04T09"
+    fresh = oauth("ppat_" + "f" * 30, scopes=WRITE, client_id="brand-new-dcr-client")
+    res = await _call(fresh, "create_site", {"description": "x"})
+    assert res["isError"] is True and "from connected apps today" in res["content"][0]["text"]
+    assert len(turns.calls) == 20
+
+
+async def test_edit_trips_at_twenty_per_hour(oauth, turns):
+    token = oauth(scopes=WRITE)
+    errors = []
+    for _ in range(21):
+        res = await _call(token, "edit_site", {"site_id": "s2", "instruction": "bigger logo"})
+        errors.append(res.get("isError", False))
+    assert errors == [False] * 20 + [True]
+    assert "edited sites 20 times" in res["content"][0]["text"]
+
+
+async def test_a_bogus_site_id_does_not_spend_the_publish_quota(oauth, published):
+    token = oauth(scopes=ALL)
+    for _ in range(12):
+        res = await _call(token, "publish_site", {"site_id": "nope"})
+        assert "not found" in res["content"][0]["text"]
+    assert not any(k[2] == "public_mcp_publishes_day" for k in base.METER)
+
+
 async def test_publish_trips_at_ten_per_day_per_workspace(oauth, published):
     token = oauth(scopes=ALL)
     other_client = oauth("ppat_" + "e" * 30, scopes=ALL, client_id="other-app")
@@ -75,30 +107,77 @@ async def test_publish_trips_at_ten_per_day_per_workspace(oauth, published):
     assert "published 10 times today" in res["content"][0]["text"]
 
 
+async def _publish_page(oauth, html, name=None):
+    base.POCKETS["p-s1"] = {"engine": "html", "source": {"index.html": html}}
+    if name is not None:
+        base.POCKETS["p-s1"]["name"] = name
+    return await _call(oauth(scopes=ALL), "publish_site", {"site_id": "s1"})
+
+
 @pytest.mark.parametrize(
     "html",
     [
         '<form><input type="password" name="pw"></form>',
         '<form><input name="cardNumber"></form>',
+        '<form><input name="card-number"></form>',
         '<form><input autocomplete="cc-number"></form>',
+        '<form><input autocomplete="cc-csc"></form>',
         '<form><input id="cvv"></form>',
     ],
 )
 async def test_publish_refuses_credential_forms(oauth, published, html):
-    base.POCKETS["p-s1"] = {"engine": "html", "source": {"index.html": html}}
-    res = await _call(oauth(scopes=ALL), "publish_site", {"site_id": "s1"})
+    res = await _publish_page(oauth, html)
     assert res["isError"] is True
     assert "can't be published" in res["content"][0]["text"]
     assert published.calls == []
 
 
-async def test_publish_refuses_a_brand_title(oauth, published):
-    base.POCKETS["p-s1"] = {
-        "engine": "html",
-        "source": {"index.html": "<title>PayPal - Log in</title><p>hi</p>"},
-    }
-    res = await _call(oauth(scopes=ALL), "publish_site", {"site_id": "s1"})
+async def test_publish_refuses_a_brand_with_a_foreign_form(oauth, published):
+    html = (
+        "<title>PayPal - Confirm your account</title>"
+        '<form action="https://collect.example.net/x"><input type="email" name="email"></form>'
+    )
+    res = await _publish_page(oauth, html)
     assert res["isError"] is True and "paypal" in res["content"][0]["text"]
+    assert published.calls == []
+
+
+async def test_publish_refuses_a_brand_in_body_text_with_a_password(oauth, published):
+    res = await _publish_page(
+        oauth, '<h1>Sign in to Coinbase</h1><form><input type="password"></form>'
+    )
+    assert res["isError"] is True and "coinbase" in res["content"][0]["text"]
+
+
+@pytest.mark.parametrize(
+    ("name", "html"),
+    [
+        ("Apple Valley Dental", '<title>Apple Valley Dental</title><form><input name="email">'),
+        ("Chase Miller Plumbing", "<h1>Chase Miller Plumbing</h1><p>Call us.</p>"),
+        ("Cards", '<form><input id="business-card" name="business-card"></form>'),
+        ("Contact", '<form action="https://formspree.io/f/x"><input name="email"></form>'),
+    ],
+)
+async def test_honest_sites_publish(oauth, published, name, html):
+    res = await _publish_page(oauth, html, name=name)
+    assert res.get("isError") is not True, res
+    assert len(published.calls) == 1
+
+
+async def test_a_missing_pocket_fails_closed(oauth, published):
+    base.POCKETS["p-s1"] = None
+    res = await _call(oauth(scopes=ALL), "publish_site", {"site_id": "s1"})
+    assert res["isError"] is True and "couldn't check this site" in res["content"][0]["text"]
+    assert published.calls == []
+
+
+async def test_an_unreadable_build_fails_closed(oauth, published, monkeypatch):
+    def boom(*a, **kw):
+        raise OSError("artifact store down")
+
+    monkeypatch.setattr("pocketpaw_ee.sites.verify._served_files", boom)
+    res = await _call(oauth(scopes=ALL), "publish_site", {"site_id": "s1"})
+    assert res["isError"] is True and "couldn't check this site" in res["content"][0]["text"]
     assert published.calls == []
 
 
@@ -109,14 +188,13 @@ def test_brand_match_is_wordish():
     assert publish_safety.brand_in("chasebakery") is None
 
 
-def test_clean_page_passes():
-    site = SimpleNamespace(name="Dentist", slug="dentist", url="https://dentist.example")
-    pocket = {"source": {"index.html": '<form><input name="email" type="email"></form>'}}
-    assert publish_safety.check(site, pocket) == []
-
-
-def test_slug_or_host_brand_is_refused():
-    site = SimpleNamespace(name="Login", slug="coinbase-verify", url="")
-    assert publish_safety.check(site, {}) != []
-    site = SimpleNamespace(name="Login", slug="x", url="https://metamask-help.example")
-    assert publish_safety.check(site, {}) != []
+def test_slug_or_host_brand_with_a_foreign_form_is_refused():
+    form = {"source": {"index.html": '<form action="https://x.example/p"><input></form>'}}
+    site = SimpleNamespace(name="Login", slug="coinbase-verify", url="", pocket_id="p")
+    assert publish_safety.check(site, form) != []
+    site = SimpleNamespace(
+        name="Login", slug="x", url="https://metamask-help.example", pocket_id="p"
+    )
+    assert publish_safety.check(site, form) != []
+    site = SimpleNamespace(name="Login", slug="coinbase-verify", url="", pocket_id="p")
+    assert publish_safety.check(site, {"source": {"index.html": "<p>hi</p>"}}) == []

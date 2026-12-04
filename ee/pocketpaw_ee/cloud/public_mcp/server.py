@@ -16,8 +16,8 @@
 #   * per-tool scopes: a ``tools/call`` of a write tool (``TOOL_SCOPES``) without
 #     ``sites:write`` / ``sites:publish`` -> 403 naming the scope.
 # Inside a tool call, ``_call`` re-checks the scope, then ``limits.check`` (create and
-# publish counts on the shared daily meter) answers an over-limit call with a tool
-# error saying when to retry.
+# edit counts on the shared daily meter; publish counts itself after its site
+# lookup) answers an over-limit call with a tool error saying when to retry.
 # No CORS: callers are server-side MCP clients, so ``OPTIONS /mcp`` gets no
 # ``Access-Control-*`` headers (a browser-based client cannot connect; deliberate).
 #
@@ -142,7 +142,7 @@ async def _call(
     needed = TOOL_SCOPES.get(name)
     if needed and needed not in pctx.scopes:  # the body pre-check is not the only gate
         return error_result(f"This connection is missing the {needed} permission.")
-    refusal = await limits.check(pctx, name)
+    refusal = await limits.check(pctx, name) if name in limits.PRECHECKED else None
     if refusal:
         return error_result(refusal)
     try:

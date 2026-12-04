@@ -306,6 +306,10 @@ def published(monkeypatch):
     state = {"raise": None, "deployed": True, "build_status": "none"}
 
     async def fake_publish(**kw):
+        from pocketpaw_ee.cloud.pockets import service as pockets_service
+
+        screen = kw.pop("screen")  # what the real publish runs on the pocket it reads
+        await screen(await pockets_service.get(kw["pocket_id"], kw["user_id"]))
         calls.append(kw)
         if state["raise"] is not None:
             raise state["raise"]
