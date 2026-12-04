@@ -77,9 +77,13 @@
 
 from __future__ import annotations
 
+import logging
+import os
 from dataclasses import dataclass
 
 from pocketpaw_ee.guards.abac import PLAN_FEATURES
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Tunable constants — the monthly credit allotment per tier.
@@ -256,6 +260,45 @@ _MAX_STORAGE_BYTES: dict[str, int | None] = {
 # subscriptions — but it means a change to these counts moves real revenue, and a
 # change to the workspace prices has to be checked against the site ladder rather
 # than against the credit allotment alone.
+# The daily COMPANION VOICE allowance, in SECONDS per USER per UTC day: how long
+# a user may talk with their pet (``livekit.companion``). Separate from the
+# workspace call budget above, which a 1:1 pet room never touches. Every number
+# here is a PLACEHOLDER until the captain confirms it. Free is read from
+# ``POCKETPAW_COMPANION_VOICE_FREE_SECONDS`` (default 600 = 10 min) so it can be
+# tuned per deploy without a release; the paid rows are plain constants.
+#   * free       = env, default 600 (10 min)
+#   * go         = 1_800 (30 min)
+#   * pro        = 3_600 (1 hr)
+#   * pro_max    = 7_200 (2 hrs)
+#   * enterprise = None  (uncapped)
+# An unknown key fails closed to the Free value.
+_FREE_COMPANION_VOICE_SECONDS_DEFAULT = 600
+_COMPANION_VOICE_SECONDS_PER_DAY: dict[str, int | None] = {
+    "go": 1_800,
+    "pro": 3_600,
+    "pro_max": 7_200,
+    "enterprise": None,
+}
+
+
+def free_companion_voice_seconds() -> int:
+    """Free's daily voice allowance (``POCKETPAW_COMPANION_VOICE_FREE_SECONDS``).
+    Read per call so a test or a redeploy can change it; a non-integer warns and
+    uses the default, a negative reads as 0 (no voice)."""
+    raw = (os.environ.get("POCKETPAW_COMPANION_VOICE_FREE_SECONDS") or "").strip()
+    if not raw:
+        return _FREE_COMPANION_VOICE_SECONDS_DEFAULT
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        logger.warning(
+            "POCKETPAW_COMPANION_VOICE_FREE_SECONDS is not an integer (%r), using %d",
+            raw,
+            _FREE_COMPANION_VOICE_SECONDS_DEFAULT,
+        )
+        return _FREE_COMPANION_VOICE_SECONDS_DEFAULT
+
+
 _INCLUDED_SITES: dict[str, int | None] = {
     "free": 0,
     "go": 1,
@@ -377,6 +420,8 @@ class PlanTier:
     2 hrs, Pro Max = 28800 = 8 hrs; Enterprise = None = uncapped). The LiveKit
     room-create gate enforces it at CALL-START time, and an over-budget single
     call is force-ended at its budget deadline.
+    ``companion_voice_seconds_per_day`` is each USER's daily pet-voice allowance
+    in seconds (None = uncapped); see ``_COMPANION_VOICE_SECONDS_PER_DAY``.
     ``max_storage_bytes`` is the approved CONSUMER workspace S3 STORAGE cap in
     BYTES (Free = 5 GB, Go = 15 GB, Pro = 50 GB, Pro Max = 100 GB, Enterprise =
     None = uncapped). The uploads pipeline enforces it at UPLOAD time against the
@@ -401,6 +446,7 @@ class PlanTier:
     max_call_seconds_per_day: int | None
     max_storage_bytes: int | None
     included_sites: int | None
+    companion_voice_seconds_per_day: int | None
     dodo_product_id: str | None
     features: frozenset[str]
     display_name: str
@@ -470,6 +516,10 @@ def _build(key: str) -> PlanTier:
         # default would be given away permanently rather than merely overspent,
         # because a site covered by the plan stops being billed at all.
         included_sites=_INCLUDED_SITES.get(key, _INCLUDED_SITES["free"]),
+        # Per-user pet voice allowance; unknown key = Free (fail closed).
+        companion_voice_seconds_per_day=_COMPANION_VOICE_SECONDS_PER_DAY.get(
+            key, free_companion_voice_seconds()
+        ),
         dodo_product_id=_dodo_product_for(key),
         features=frozenset(PLAN_FEATURES.get(key, set())),
         display_name=str(display["display_name"]),

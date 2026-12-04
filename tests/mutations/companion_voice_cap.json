@@ -1,0 +1,83 @@
+[
+  {
+    "label": "refund on every end_room call, not only the one that popped the room",
+    "file": "ee/pocketpaw_ee/cloud/livekit/companion.py",
+    "find": "    if entry is not None and reserved is not None:\n",
+    "replace": "    reserved = reserved or (100, metering_service.today(), time.time() - 40)\n    if reserved is not None:\n",
+    "tests": [
+      "tests/cloud/companion/test_companion_voice_budget.py"
+    ]
+  },
+  {
+    "label": "the atomic reserve is skipped: parallel creates each get a room",
+    "file": "ee/pocketpaw_ee/cloud/livekit/companion.py",
+    "find": "        subject_type=\"user\", subject_id=user_id, meter=VOICE_METER, amount=seconds, cap=cap, day=day\n    ):\n        raise _voice_limit()\n",
+    "replace": "        subject_type=\"user\", subject_id=user_id, meter=VOICE_METER, amount=seconds, cap=None, day=day\n    ):\n        raise _voice_limit()\n",
+    "tests": [
+      "tests/cloud/companion/test_companion_voice_budget.py"
+    ]
+  },
+  {
+    "label": "the budget read is keyed per workspace instead of per user",
+    "file": "ee/pocketpaw_ee/cloud/livekit/companion.py",
+    "find": "    used = await metering_service.used(subject_type=\"user\", subject_id=user_id, meter=VOICE_METER)\n",
+    "replace": "    used = await metering_service.used(subject_type=\"user\", subject_id=workspace_id, meter=VOICE_METER)\n",
+    "tests": [
+      "tests/cloud/companion/test_companion_voice_budget.py"
+    ]
+  },
+  {
+    "label": "the watchdog skips the goodbye",
+    "file": "ee/pocketpaw_ee/cloud/livekit/companion.py",
+    "find": "        await _say_goodbye(room)\n",
+    "replace": "        pass\n",
+    "tests": [
+      "tests/cloud/companion/test_companion_voice_budget.py"
+    ]
+  },
+  {
+    "label": "the session expiry ignores the remaining budget",
+    "file": "ee/pocketpaw_ee/cloud/livekit/companion.py",
+    "find": "    seconds = min(_max_seconds(), remaining)\n",
+    "replace": "    seconds = _max_seconds()\n",
+    "tests": [
+      "tests/cloud/companion/test_companion_voice_budget.py"
+    ]
+  },
+  {
+    "label": "a room nobody joined is charged its whole reservation",
+    "file": "ee/pocketpaw_ee/cloud/livekit/companion.py",
+    "find": "    used = 0 if joined is None else min(",
+    "replace": "    used = seconds if joined is None else min(",
+    "tests": [
+      "tests/cloud/companion/test_companion_voice_budget.py"
+    ]
+  },
+  {
+    "label": "an unreadable join mark refunds everything (fail open)",
+    "file": "ee/pocketpaw_ee/cloud/livekit/companion.py",
+    "find": "            \"companion: join time unreadable for %s, keeping it all\", room, exc_info=True\n        )\n        return\n",
+    "replace": "            \"companion: join time unreadable for %s, keeping it all\", room, exc_info=True\n        )\n        joined = None\n",
+    "tests": [
+      "tests/cloud/companion/test_companion_voice_budget.py"
+    ]
+  },
+  {
+    "label": "the join mark is not retried after a failed SET",
+    "file": "ee/pocketpaw_ee/cloud/livekit/agent_companion.py",
+    "find": "            return False\n        return True\n",
+    "replace": "            return True\n        return True\n",
+    "tests": [
+      "tests/cloud/companion/test_companion_voice_budget.py"
+    ]
+  },
+  {
+    "label": "the budget shows time a room would be refused for",
+    "file": "ee/pocketpaw_ee/cloud/livekit/companion.py",
+    "find": "    return left if left >= MIN_SESSION_SECONDS else 0\n",
+    "replace": "    return max(0, left)\n",
+    "tests": [
+      "tests/cloud/companion/test_companion_voice_budget.py"
+    ]
+  }
+]
