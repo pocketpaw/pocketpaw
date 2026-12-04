@@ -289,6 +289,9 @@ class SocialIdea:
     experiment_id: str = ""
     blueprint_version: int | None = None
     play_id: str | None = None
+    based_on_slug: str = ""
+    based_on_url: str = ""
+    based_on_label: str = ""
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -308,6 +311,8 @@ class GeneratedIdea:
     subreddit: str = ""
     pillar: str = ""
     hook_type: str = ""
+    # The format reference id ("r1") the idea borrowed from; "" when none.
+    based_on: str = ""
 
 
 @dataclass(frozen=True)

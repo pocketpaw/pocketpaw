@@ -12,7 +12,10 @@
 # retry carrying the reasons, a release version number kept; a failing profile or
 # a failing changes read never stops the sweep; cross-tenant isolation; 503 with
 # no ideas fn; the ``source`` / ``suggested_at`` mappers and list filter; the
-# retry prompt; the worker's cron entry and its fn installation.
+# retry prompt; the worker's cron entry and its fn installation. Format references:
+# the generate route and the sweep pass the stored refs (only when there are some),
+# stamp the borrowed one's slug, url and label on the row, drop a copied hook with a
+# retry, and a failing refs read never stops either.
 
 from __future__ import annotations
 
@@ -23,15 +26,18 @@ import pytest
 import pytest_asyncio
 from httpx import AsyncClient
 from pocketpaw_ee.cloud.growth.social import changes as social_changes
+from pocketpaw_ee.cloud.growth.social import format_refs
 from pocketpaw_ee.cloud.growth.social import ideas as social_ideas
 from pocketpaw_ee.cloud.growth.social import service as social_service
 from pocketpaw_ee.cloud.growth.social.changes import Change, set_production_changes_fn
 from pocketpaw_ee.cloud.growth.social.domain import GeneratedIdea, SocialProfile
+from pocketpaw_ee.cloud.growth.social.format_refs import SWITCH_ENV
 from pocketpaw_ee.cloud.growth.social.ideas import (
     build_ideas_prompt,
     check_draft,
     set_production_ideas_fn,
 )
+from pocketpaw_ee.cloud.models.format_refs import FormatRefs
 from pocketpaw_ee.cloud.models.social_idea import SocialIdea as IdeaDoc
 
 from tests.cloud.growth.social.test_router import _COMPLETE, BASE, IDEAS, PROFILE, _client
@@ -442,6 +448,116 @@ def test_check_draft_reads_hashtags_too():
     assert check_draft(_x("Fine", hashtags=("#Top10",)), "") == [
         "uses a number not in the source: 10"
     ]
+
+
+# --- format references --------------------------------------------------------------------
+
+REF = {
+    "ref": "r1",
+    "slug": "airlearn-1",
+    "url": "https://www.ugcformats.com/p/airlearn-1",
+    "brand": "Airlearn",
+    "hook_type": "question",
+    "style": "talking head",
+    "hook": "Why does nobody tell you this about learning Spanish?",
+    "beats": ["Ask", "Show", "Close"],
+}
+
+
+async def _store_refs(monkeypatch, workspace: str, profile: str) -> None:
+    """Turn the switch on and store one reference doc, read by the real ``_format_refs``."""
+    monkeypatch.setenv(SWITCH_ENV, "1")
+    await FormatRefs(workspace=workspace, profile=profile, refs=[REF]).insert()
+
+
+class _RefIdeas:
+    """Records ``references`` (``MISSING`` when not passed). The first call may lead with
+    a hook copied from ``REF``; every other idea borrows from r1."""
+
+    def __init__(self, copy_first: bool = False) -> None:
+        self.copy_first = copy_first
+        self.calls: list[dict[str, Any]] = []
+
+    async def __call__(self, profile, count, recent_hooks, **kw: Any):
+        self.calls.append({"references": kw.get("references", "MISSING"), **kw})
+        out = [_x(f"Borrowed take {'abcdefgh'[i]}", based_on="r1") for i in range(count)]
+        if self.copy_first and len(self.calls) == 1:
+            out[0] = _x(REF["hook"], based_on="r1")
+        return tuple(out)
+
+
+def _based_on(doc: IdeaDoc) -> tuple[str, str, str]:
+    return (doc.based_on_slug, doc.based_on_url, doc.based_on_label)
+
+
+STAMP = (REF["slug"], REF["url"], "Airlearn · question hook")
+
+
+@pytest.mark.asyncio
+async def test_generate_passes_refs_and_stores_the_borrowed_one(w1, monkeypatch):
+    pid = await _product(w1)
+    await _store_refs(monkeypatch, "w1", pid)
+    ideas = _RefIdeas()
+    set_production_ideas_fn(ideas)
+    resp = await w1.post(f"{IDEAS}/generate", json={"count": 2, "platform": "x"})
+    assert resp.status_code == 200, resp.text
+    assert [r.ref for r in ideas.calls[0]["references"]] == ["r1"]
+    rows = await IdeaDoc.find({"workspace": "w1", "profile": pid}).to_list()
+    assert [_based_on(d) for d in rows] == [STAMP, STAMP]
+
+
+@pytest.mark.asyncio
+async def test_daily_drafts_pass_refs_store_them_and_drop_a_copied_hook(w1, monkeypatch):
+    set_production_changes_fn(_FakeChanges())
+    pid = await _product(w1)
+    await _store_refs(monkeypatch, "w1", pid)
+    ideas = _RefIdeas(copy_first=True)
+    set_production_ideas_fn(ideas)
+
+    counts = await social_service.run_daily_drafts(now=_today(5, 30))
+
+    assert counts["dropped"] == 1
+    assert all([r.ref for r in c["references"]] == ["r1"] for c in ideas.calls)
+    assert "copies the hook of format reference r1" in ideas.calls[1]["retry_note"]
+    rows = await IdeaDoc.find({"workspace": "w1", "profile": pid}).to_list()
+    assert REF["hook"] not in [d.hook for d in rows]
+    assert rows and all(_based_on(d) == STAMP for d in rows)
+
+
+@pytest.mark.asyncio
+async def test_without_refs_nothing_is_passed_and_nothing_is_stamped(w1, monkeypatch):
+    set_production_changes_fn(_FakeChanges())
+    pid = await _product(w1)
+    monkeypatch.delenv(SWITCH_ENV, raising=False)
+    await FormatRefs(workspace="w1", profile=pid, refs=[REF]).insert()  # switch off: unread
+    ideas = _RefIdeas()
+    set_production_ideas_fn(ideas)
+
+    assert (await w1.post(f"{IDEAS}/generate", json={"count": 1})).status_code == 200
+    await social_service.run_daily_drafts(now=_today(5, 30))
+
+    assert ideas.calls and all(c["references"] == "MISSING" for c in ideas.calls)
+    rows = await IdeaDoc.find({"workspace": "w1", "profile": pid}).to_list()
+    assert rows and all(_based_on(d) == ("", "", "") for d in rows)
+
+
+@pytest.mark.asyncio
+async def test_a_failing_refs_read_never_stops_the_daily_drafts(w1, monkeypatch):
+    set_production_changes_fn(_FakeChanges())
+    pid = await _product(w1)
+    monkeypatch.setenv(SWITCH_ENV, "1")
+
+    async def boom(*_a: Any, **_k: Any):
+        raise RuntimeError("mongo down")
+
+    monkeypatch.setattr(format_refs, "_doc", boom)
+    ideas = _RefIdeas()
+    set_production_ideas_fn(ideas)
+    counts = await social_service.run_daily_drafts(now=_today(5, 30))
+    assert counts["failed"] == 0 and counts["drafted"] > 0
+    assert ideas.calls[0]["references"] == "MISSING"
+    assert (await w1.post(f"{IDEAS}/generate", json={"count": 1})).status_code == 200
+    assert await IdeaDoc.find({"workspace": "w1", "profile": pid}).count() > 1
 
 
 # --- the cron -----------------------------------------------------------------------------

@@ -2,8 +2,7 @@
 # the SOLE owner of the SocialProfile, SocialIdea, SocialPulse, SocialPostizOrg,
 # SocialPostMetric, RepoMetric, ReplyDraft and SocialLink doc writes
 # (service-is-repo; the import-linter "Growth" contract keeps every other module
-# off the doc classes). Writes carry ``# no-event:``: nothing subscribes; the UI
-# re-fetches.
+# off the doc classes). Writes carry ``# no-event:``: the UI re-fetches.
 #
 # Tenancy: every read filters on ``workspace``; malformed, missing and foreign ids
 # raise the same NotFound. A workspace holds one profile per brand; routes take an
@@ -22,6 +21,8 @@
 # for (``_play_picker``). Without one, ideas and reply cards use the owner's typed
 # description (never the website-scan ``analysis``); daily X drafts make nothing.
 # A platform whose every format the plays dropped is a 422 for ideas, a skip daily.
+# Ideas and daily drafts also get the brand's stored format references (none while
+# off) and copy the one an idea borrowed from onto its row as ``based_on_*``.
 #
 # Crons (cross-workspace reads, one failing profile never stops a sweep):
 # ``run_daily_drafts`` drafts X posts within the X budget (the approved
@@ -43,12 +44,10 @@
 # arms and are stamped. Learnings reach the ideas prompt only once approved.
 # ``setup_status`` derives the setup checklist (done beats a skip; the accounts
 # read is bounded at 4 s and never fatal; daily drafts count as done only when
-# the brand is active with an approved plan and an account); ``skip_setup``
-# edits ``setup_skipped``.
-# A profile upsert may set ``growth_branches`` (catalog branch ids, checked in dto);
-# ``growth_branches()`` is the read the approved Blueprint uses to pause plays.
-# ``scheduled_ideas`` / ``waiting_ideas`` are the weekly Plan's idea reads.
-# By-hand tasks: also owns the SocialTask doc (cap, ``done_on`` trim; see its block).
+# the brand is active with an approved plan and an account); ``skip_setup`` edits it.
+# ``growth_branches`` (catalog branch ids, checked in dto) pause the approved plays.
+# ``scheduled_ideas`` / ``waiting_ideas`` are the weekly Plan's idea reads; it also
+# owns the by-hand SocialTask doc (cap, ``done_on`` trim; see its block).
 
 from __future__ import annotations
 
@@ -179,6 +178,7 @@ from pocketpaw_ee.cloud.growth.social.dto import (
     UpsertProfileRequest,
     UsePulseSuggestionRequest,
 )
+from pocketpaw_ee.cloud.growth.social.format_refs import _format_refs
 from pocketpaw_ee.cloud.growth.social.links import (
     extract_urls,
     is_preview_bot,
@@ -363,9 +363,25 @@ def _idea_to_domain(doc: _IdeaDoc) -> SocialIdea:
         experiment_id=doc.experiment_id,
         blueprint_version=doc.blueprint_version,
         play_id=doc.play_id,
+        based_on_slug=doc.based_on_slug,
+        based_on_url=doc.based_on_url,
+        based_on_label=doc.based_on_label,
         created_at=doc.createdAt,
         updated_at=doc.updatedAt,
     )
+
+
+def _based_on_fields(item: GeneratedIdea, refs: list[Any]) -> dict[str, str]:
+    """The ``based_on_*`` doc fields for a generated idea, copied from the format
+    reference it names; {} when it names none of ``refs``."""
+    ref = next((r for r in refs if item.based_on and r.ref.lower() == item.based_on), None)
+    if ref is None:
+        return {}
+    return {
+        "based_on_slug": ref.slug,
+        "based_on_url": ref.url,
+        "based_on_label": f"{ref.brand} · {ref.hook_type} hook",
+    }
 
 
 def _idea_to_response(i: SocialIdea) -> SocialIdeaResponse:
@@ -730,6 +746,9 @@ async def generate_ideas(
     # Only passed when there are some, so an IdeasFn without the kwarg keeps working.
     rules = await _approved_learnings(workspace_id, profile_key)
     extra: dict[str, Any] = {"learnings": rules} if rules else {}
+    refs = await _format_refs(workspace_id, profile_key)
+    if refs:
+        extra["references"] = refs
     bp = await social_blueprint.approved_for(workspace_id, profile_key)
     if bp is not None:
         extra["blueprint"] = bp
@@ -774,6 +793,7 @@ async def generate_ideas(
             status="new",
             blueprint_version=bp.version if bp is not None else None,
             play_id=pick(item.platform),
+            **_based_on_fields(item, refs),
         )
         await idea.insert()
         docs.append(idea)
@@ -963,6 +983,9 @@ async def _draft_daily(
     if exp is not None:
         extra["experiment_arm"] = (exp.variable, arm)
     extra["blueprint"] = bp
+    refs = await _format_refs(workspace_id, profile_key)
+    if refs:
+        extra["references"] = refs
     kept: list[GeneratedIdea] = []
     reasons: list[str] = []
     dropped = 0
@@ -979,7 +1002,7 @@ async def _draft_daily(
             **extra,
         )
         for idea in generated:
-            problems = social_ideas.check_draft(idea, source_text)
+            problems = social_ideas.check_draft(idea, source_text, refs)
             if problems:
                 dropped += 1
                 reasons += [r for r in problems if r not in reasons]
@@ -1013,6 +1036,7 @@ async def _draft_daily(
             suggested_at=slot,
             blueprint_version=bp.version,
             play_id=pick("x"),
+            **_based_on_fields(item, refs),
         )
         if exp is not None:  # stamp the arm the draft was written for
             setattr(idea_doc, exp.variable, arm)
