@@ -17,15 +17,27 @@ reply through ``llm.stream_text``, Cloudflare Workers AI first (Llama 3.3 70B fa
 about 0.6-1.1 s to first text), the other providers as fallbacks. No agent run sits
 on the spoken path. Deltas are
 stripped of a trailing ``[[CARD: ...]]`` hand-off marker, regrouped by
-``split_sentences`` and published as ``say`` commands, then ``say_end`` carrying
-``agent_first_token_ms`` (the fast brain's first token). After ``say_end`` the spoken
-reply is persisted as an assistant message and fed to ``pool.observe``; when the
-reply handed off a card, the real agent run (``run_service.create_run`` +
-``get_executor().submit``, reusing the same user message id) starts in the background
-and its reply lands in the thread through the normal run path, unspoken.
+``split_sentences`` and published as ``say`` commands (after one ``turn_start`` that
+tells the bot which turn is live), then ``say_end`` carrying ``agent_first_token_ms``
+(the fast brain's first token). As soon as the stream has carried a complete card
+marker, the real agent run (``run_service.create_run`` + ``get_executor().submit``,
+reusing the same user message id) starts in the background and its reply lands in
+the thread through the normal run path, unspoken. Once the bot reports playback
+done, the spoken reply is persisted as an assistant message and fed to
+``pool.observe``.
 
-``wait_done`` polls the bot's done key in BLPOPs of at most 10 s: the blocking Redis
-client has a 30 s socket timeout, so one long BLPOP would be severed mid-wait.
+Barge-in: while a turn runs, ``run_turn`` also waits on the bot's barge key
+(``livekit:companion:barge:{turn_id}``). When the user cuts in, the bot has already
+silenced itself; the API cancels the in-flight ``stream_text`` (closing the provider
+stream), skips the playback wait, persists only what the bot reported as heard with
+``run_status="interrupted"`` (nothing when it was cut while thinking) and goes back to
+``listening``. A card whose marker had fully streamed before the cut still runs; a
+partial marker does not. The interrupting speech arrives as the next final and is
+the next turn, merged with any other finals queued behind it.
+
+Every long wait (playback done, barge) goes through ``assistant.blpop_polled``, BLPOPs
+of at most 10 s, because the blocking Redis client's 30 s socket timeout severs a
+single longer BLPOP.
 
 It emits ``companion.voice_state`` (``listening`` / ``thinking`` / ``talking`` /
 ``idle``) to the user. The plan's daily call-time cap applies (Free = no calls) and a
@@ -57,7 +69,8 @@ from pocketpaw_ee.cloud._core.realtime.emit import emit
 from pocketpaw_ee.cloud._core.realtime.events import CompanionVoiceState
 from pocketpaw_ee.cloud.livekit import service as livekit_service
 from pocketpaw_ee.cloud.livekit.agent import REDIS_ASK_DONE_KEY, REDIS_BOT_CMD_CHANNEL
-from pocketpaw_ee.cloud.livekit.agent_companion import REDIS_UTTERANCE_KEY
+from pocketpaw_ee.cloud.livekit.agent_companion import REDIS_BARGE_KEY, REDIS_UTTERANCE_KEY
+from pocketpaw_ee.cloud.livekit.assistant import blpop_polled
 from pocketpaw_ee.cloud.livekit.llm import split_sentences
 from pocketpaw_ee.cloud.shared.deps import current_user, current_workspace_id
 
@@ -67,7 +80,6 @@ router = APIRouter(prefix="/companion/voice", tags=["Companion voice"])
 
 BOT_MODULE = "pocketpaw_ee.cloud.livekit.agent_companion"
 _DONE_WAIT_SECONDS = 60
-_DONE_POLL_SECONDS = 10  # per BLPOP; well under the blocking client's 30 s socket timeout
 _SOUL_TIMEOUT_SECONDS = 0.3
 _VOICE_MAX_TOKENS = 200
 
@@ -105,7 +117,9 @@ Deltas = Callable[[str], AsyncIterator[str]]
 Publish = Callable[[dict[str, Any]], Awaitable[None]]
 EmitState = Callable[[str], Awaitable[None]]
 WaitDone = Callable[[str], Awaitable[None]]
-OnReply = Callable[[str, str | None], Awaitable[None]]
+WaitBarge = Callable[[str], Awaitable[dict[str, Any]]]
+OnReply = Callable[[str, bool], Awaitable[None]]  # (spoken text, interrupted)
+OnCard = Callable[[str], Awaitable[None]]
 
 _CARD_MARKER = "[[CARD:"
 
@@ -125,36 +139,44 @@ async def strip_card_marker(deltas: AsyncIterator[str], found: list[str]) -> Asy
     """Pass deltas through minus a trailing ``[[CARD: ...]]`` line; its request goes to ``found``.
 
     A possible partial marker at the end of the buffer is held back, so a marker split
-    across deltas never reaches the speaker.
+    across deltas never reaches the speaker. The request lands in ``found`` as soon as
+    the closing ``]]`` streams (or the stream ends inside the marker), so a turn cut
+    off right after a complete marker still knows about it.
     """
-    buf, in_marker = "", False
+    buf, in_marker, closed = "", False, False
     async for delta in deltas:
         buf += delta
-        if in_marker:
-            continue
-        i = buf.find(_CARD_MARKER)
-        if i >= 0:
+        if not in_marker:
+            i = buf.find(_CARD_MARKER)
+            if i < 0:
+                keep = next(
+                    (
+                        k
+                        for k in range(min(len(buf), len(_CARD_MARKER) - 1), 0, -1)
+                        if _CARD_MARKER.startswith(buf[-k:])
+                    ),
+                    0,
+                )
+                if len(buf) > keep:
+                    yield buf[: len(buf) - keep]
+                    buf = buf[len(buf) - keep :]
+                continue
             if buf[:i]:
                 yield buf[:i]
             buf, in_marker = buf[i + len(_CARD_MARKER) :], True
-            continue
-        keep = next(
-            (
-                k
-                for k in range(min(len(buf), len(_CARD_MARKER) - 1), 0, -1)
-                if _CARD_MARKER.startswith(buf[-k:])
-            ),
-            0,
-        )
-        if len(buf) > keep:
-            yield buf[: len(buf) - keep]
-            buf = buf[len(buf) - keep :]
-    if in_marker:
-        request = buf.split("]]", 1)[0].strip()
-        if request:
-            found.append(request)
-    elif buf:
+        if not closed and "]]" in buf:
+            closed = True
+            _add_card(buf, found)
+    if in_marker and not closed:
+        _add_card(buf, found)
+    elif not in_marker and buf:
         yield buf
+
+
+def _add_card(marker_body: str, found: list[str]) -> None:
+    request = marker_body.split("]]", 1)[0].strip()
+    if request:
+        found.append(request)
 
 
 def build_voice_prompt(
@@ -187,17 +209,24 @@ async def run_turn(
     emit_state: EmitState,
     wait_done: WaitDone,
     on_reply: OnReply | None = None,
+    on_card: OnCard | None = None,
+    wait_barge: WaitBarge | None = None,
 ) -> dict[str, Any]:
     """Answer one final transcript out loud; returns the API-side turn metrics.
 
-    ``on_reply(spoken_text, card_request)`` runs after ``say_end`` (while the bot is still
-    speaking); its errors are logged, never raised.
+    ``on_card(request)`` runs once, as soon as a complete card marker has streamed.
+    ``on_reply(text, interrupted)`` runs at the end with what the user heard: the
+    whole reply after playback, or the bot's ``heard`` text when ``wait_barge`` fired
+    first (the stream is then cancelled and playback is not waited for). Callback
+    errors are logged, never raised.
     """
     turn_id, t_final = utt["turn_id"], float(utt["t_final"])
+    await publish({"type": "turn_start", "ask_id": turn_id})
     await emit_state("thinking")
     first_token_ms: int | None = None
     card: list[str] = []
     spoken: list[str] = []
+    card_started = False
 
     async def timed() -> AsyncIterator[str]:
         nonlocal first_token_ms
@@ -206,32 +235,75 @@ async def run_turn(
                 first_token_ms = round((time.time() - t_final) * 1000)
             yield delta
 
-    try:
-        async for sentence in split_sentences(strip_card_marker(timed(), card)):
-            if not spoken:
-                await emit_state("talking")
-            spoken.append(sentence)
-            await publish({"type": "say", "ask_id": turn_id, "text": sentence})
-    finally:
-        await publish(
-            {"type": "say_end", "ask_id": turn_id, "agent_first_token_ms": first_token_ms}
-        )
-    if on_reply is not None:
+    async def start_card() -> None:
+        nonlocal card_started
+        if card and not card_started and on_card is not None:
+            card_started = True
+            await _quietly(on_card(card[0]), "on_card", turn_id)
+
+    async def answer() -> None:
         try:
-            await on_reply(" ".join(spoken), card[0] if card else None)
-        except Exception:
-            logger.exception("companion: on_reply failed for turn %s", turn_id)
-    if spoken:
-        await wait_done(turn_id)
+            async for sentence in split_sentences(strip_card_marker(timed(), card)):
+                if not spoken:
+                    await emit_state("talking")
+                spoken.append(sentence)
+                await publish({"type": "say", "ask_id": turn_id, "text": sentence})
+        finally:
+            await publish(
+                {"type": "say_end", "ask_id": turn_id, "agent_first_token_ms": first_token_ms}
+            )
+        await start_card()
+        if spoken:
+            await wait_done(turn_id)
+
+    barge = await _unless(answer(), wait_barge(turn_id) if wait_barge else None)
+    await start_card()  # after a cut: a marker that fully streamed before it still counts
+    reply = " ".join(spoken) if barge is None else str(barge.get("heard") or "")
+    if on_reply is not None:
+        await _quietly(on_reply(reply, barge is not None), "on_reply", turn_id)
     await emit_state("listening")
     metrics = {
         "turn_id": turn_id,
         "agent_first_token_ms": first_token_ms,
         "sentences": len(spoken),
         "card": bool(card),
+        "interrupted": barge is not None,
     }
     logger.info("companion.turn %s", json.dumps(metrics))
     return metrics
+
+
+async def _quietly(coro: Awaitable[Any], what: str, turn_id: str) -> None:
+    try:
+        await coro
+    except Exception:
+        logger.exception("companion: %s failed for turn %s", what, turn_id)
+
+
+async def _unless(main: Awaitable[None], cut: Awaitable[Any] | None) -> Any:
+    """Run ``main`` to the end and return None, unless ``cut`` finishes first.
+
+    Then ``main`` is cancelled and ``cut``'s result is returned. A ``cut`` that fails
+    is logged and ``main`` runs on. Cancelling the caller cancels both.
+    """
+    main_task = asyncio.ensure_future(main)
+    if cut is None:
+        await main_task
+        return None
+    cut_task = asyncio.ensure_future(cut)
+    try:
+        await asyncio.wait({main_task, cut_task}, return_when=asyncio.FIRST_COMPLETED)
+        if not main_task.done() and cut_task.exception() is not None:
+            logger.warning("companion: barge-in watch failed", exc_info=cut_task.exception())
+            await main_task
+    finally:
+        for task in (main_task, cut_task):
+            task.cancel()
+        await asyncio.gather(main_task, cut_task, return_exceptions=True)
+    if not main_task.cancelled():
+        main_task.result()  # re-raise the answer's own error
+        return None
+    return cut_task.result()
 
 
 # Strong refs: the event loop only weak-refs tasks, so an unreferenced one can vanish mid-run.
@@ -255,8 +327,9 @@ class _VoiceBrain:
 
     Each turn persists the user message once, builds the prompt from the pinned agent's
     soul (persona + time-boxed recall) and the thread history, and streams through
-    ``llm.stream_text``. ``finish`` persists the spoken reply, feeds the soul, and starts
-    the real agent run in the background when the reply handed off a card.
+    ``llm.stream_text``. ``start_card`` starts the real agent run in the background
+    when the reply handed off a card; ``finish`` persists what was heard and feeds
+    the soul.
     """
 
     def __init__(self, workspace_id: str, user_id: str, session_id: str) -> None:
@@ -340,15 +413,17 @@ class _VoiceBrain:
         ):
             yield delta
 
-    async def finish(self, reply: str, card: str | None) -> None:
+    async def start_card(self, card: str) -> None:
+        """Start the real agent run for a card hand-off, in the background."""
+        if self._turn:
+            _spawn(self._start_card_run(dict(self._turn), card))
+
+    async def finish(self, reply: str, interrupted: bool = False) -> None:
+        """Persist what the user heard (marked interrupted when cut off) and feed the soul."""
         turn, self._turn = self._turn, {}
-        if not turn:
+        if not turn or not reply:
             return
         ctx = turn["ctx"]
-        if card:
-            _spawn(self._start_card_run(turn, card))
-        if not reply:
-            return
         from pocketpaw_ee.cloud.chat import message_service
 
         await message_service.persist_assistant_message_for_scope(
@@ -359,6 +434,7 @@ class _VoiceBrain:
             session_key=turn["session_key"],
             target_agent_id=ctx.target_agent_id,
             content=reply,
+            run_status="interrupted" if interrupted else None,
         )
         if ctx.target_agent_id:
             from pocketpaw.agents.pool import get_agent_pool
@@ -411,21 +487,16 @@ def merge_utterances(utts: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 async def _wait_done(turn_id: str) -> None:
-    """Wait up to ``_DONE_WAIT_SECONDS`` for the bot to finish speaking ``turn_id``.
+    """Wait up to ``_DONE_WAIT_SECONDS`` for the bot to finish speaking ``turn_id``."""
+    await blpop_polled(REDIS_ASK_DONE_KEY.format(ask_id=turn_id), _DONE_WAIT_SECONDS)
 
-    Short BLPOPs: one 60 s BLPOP outlives the blocking client's 30 s socket timeout and
-    dies with redis ``TimeoutError`` whenever the bot speaks for over 30 s.
-    """
-    from pocketpaw_ee.cloud._core.redis_client import get_blocking_redis
 
-    deadline = time.monotonic() + _DONE_WAIT_SECONDS
-    while (left := deadline - time.monotonic()) > 0:
-        popped = await get_blocking_redis().blpop(
-            [REDIS_ASK_DONE_KEY.format(ask_id=turn_id)],
-            timeout=max(1, min(_DONE_POLL_SECONDS, round(left))),
-        )
-        if popped:
-            return
+async def _wait_barge(turn_id: str) -> dict[str, Any]:
+    """Block until the bot reports the user cut ``turn_id`` off; ``{text, heard}``."""
+    while True:
+        raw = await blpop_polled(REDIS_BARGE_KEY.format(turn_id=turn_id), _DONE_WAIT_SECONDS)
+        if raw is not None:
+            return json.loads(raw)
 
 
 async def _turn_loop(room: str, workspace_id: str, user_id: str, session_id: str) -> None:
@@ -449,7 +520,8 @@ async def _turn_loop(room: str, workspace_id: str, user_id: str, session_id: str
                 continue
             try:
                 # Finals that queued up while the last turn ran (STT often splits one
-                # utterance in two) are answered together, as the latest turn.
+                # utterance in two, and a barge-in's own words land here) are answered
+                # together, as the latest turn.
                 utts = [json.loads(popped[1])]
                 while more := await get_redis().lpop(key):
                     utts.append(json.loads(more))
@@ -461,6 +533,8 @@ async def _turn_loop(room: str, workspace_id: str, user_id: str, session_id: str
                     emit_state=emit_state,
                     wait_done=_wait_done,
                     on_reply=brain.finish,
+                    on_card=brain.start_card,
+                    wait_barge=_wait_barge,
                 )
             except asyncio.CancelledError:
                 raise
