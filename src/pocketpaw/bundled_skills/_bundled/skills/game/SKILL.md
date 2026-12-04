@@ -111,3 +111,40 @@ don't create or merge a pocket yourself.
   world_spec, or a plan that doesn't include /game) and do **not** claim
   a phantom world. Fix the spec and retry when the error names the
   problem; don't invent a success.
+
+## Composed world
+
+A game pocket can also carry a **composed world**: a playable map built from
+the engine's parts (things, blocks, rules, spawns, a win and a lose). It lives
+beside the souls world and never replaces it. Four tools drive it:
+
+- `game_describe()` — the engine's **vocabulary**: traits, effects,
+  reactions, `when` conditions, ops, verbs, picks and value ranges. Call it
+  once before composing. Use only these words; a part, trait or effect that
+  isn't listed does not exist.
+- `game_world_read(pocket_id)` — the saved world and its last check report.
+- `game_world_merge(pocket_id, merge | replace)` — exactly one of `merge`
+  (an RFC 7386 merge-patch: objects merge, `null` deletes a key, arrays
+  replace whole) or `replace` (a whole world, for the first one). The engine
+  applies it and runs its **full check**: two bots play the world.
+- `game_play(pocket_id, seconds, bot?)` — a headless run (`idle` or
+  `greedy`, at most 600 s) when you want to see how a game goes.
+
+**Block placement.** A block world names its pieces under `items`: each item
+is `{block, at: [q, r], rot}` (`rot` 0–5) or an inline piece such as `land`.
+`blocks` you don't define fall back to the engine's built-in library. Place
+blocks on free tiles and keep paths connected to the goal.
+
+**The loop.** read → merge → read the check → fix until `ok`:
+
+1. `game_world_read` first, so you merge against what is really saved.
+2. Send one **small** merge: one block placed, one rule added, one number
+   tuned. Small merges make the problem the check names easy to trace.
+3. `ok: true` — saved; tell the user what changed and the greedy bot's
+   outcome from `report`.
+4. `ok: false` — **nothing was saved**. Read `problems` ("too hard", "no part
+   X", ...), fix with another small merge, and repeat. Never tell the user a
+   refused change landed.
+
+You never write code. A world is JSON in the engine's vocabulary; if the user
+asks for something the vocabulary can't say, tell them so.

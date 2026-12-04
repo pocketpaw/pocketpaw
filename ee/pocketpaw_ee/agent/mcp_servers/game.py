@@ -12,7 +12,14 @@
 # persist through the shared service. Tool ids namespace as
 # ``mcp__pocketpaw_game__<tool>`` so the Claude Code allowlist machinery
 # matches them (the /game SurfaceProfile's ``allow_mcp_tool_ids`` names them).
-"""Agent-side MCP surface for DETERMINISTIC game-world creation.
+#
+# The composed-world tools (``game_world_read`` / ``game_world_merge`` /
+# ``game_play`` / ``game_describe``) follow the same identity → audit → plan
+# gate order and call ``game.world_service``, the same functions the HTTP
+# routes call: a merge the engine's check refuses comes back ok:false with its
+# problems and saves nothing.
+"""Agent-side MCP surface for DETERMINISTIC game-world creation, plus the
+composed-world loop (read → merge → read the check → fix until ok).
 
 A living world is composed from an LLM-authored ``world_spec`` (a small cast
 of Souls, zones, optional feel dials). This tool:
@@ -54,7 +61,18 @@ SERVER_NAME = "pocketpaw_game"
 # allow-list (surface_registry._game_profile) names this id — do NOT drift it.
 CREATE_GAME_WORLD_TOOL_ID = f"mcp__{SERVER_NAME}__create_game_world"
 
-GAME_TOOL_IDS = (CREATE_GAME_WORLD_TOOL_ID,)
+GAME_WORLD_READ_TOOL_ID = f"mcp__{SERVER_NAME}__game_world_read"
+GAME_WORLD_MERGE_TOOL_ID = f"mcp__{SERVER_NAME}__game_world_merge"
+GAME_PLAY_TOOL_ID = f"mcp__{SERVER_NAME}__game_play"
+GAME_DESCRIBE_TOOL_ID = f"mcp__{SERVER_NAME}__game_describe"
+
+GAME_TOOL_IDS = (
+    CREATE_GAME_WORLD_TOOL_ID,
+    GAME_WORLD_READ_TOOL_ID,
+    GAME_WORLD_MERGE_TOOL_ID,
+    GAME_PLAY_TOOL_ID,
+    GAME_DESCRIBE_TOOL_ID,
+)
 
 
 def _error_response(message: str) -> dict[str, Any]:
@@ -245,6 +263,104 @@ async def _create_game_world_handler(args: dict) -> dict:
     )
 
 
+async def _gated(tool_name: str) -> tuple[str, str] | dict[str, Any]:
+    """Identity → audit → plan gate for the composed-world tools. Returns
+    ``(workspace_id, user_id)`` or the MCP error response to return."""
+    workspace_id, user_id = _identity()
+    if not workspace_id or not user_id:
+        return _error_response(
+            f"{tool_name} requires workspace and user context (call from a cloud chat session)."
+        )
+    record_tool_call(
+        workspace_id=workspace_id,
+        user_id=user_id,
+        tool_server=SERVER_NAME,
+        tool_name=tool_name,
+        status="ok",
+        ok=True,
+    )
+    if (gate := await _require_game_plan_or_error(workspace_id)) is not None:
+        return gate
+    return workspace_id, user_id
+
+
+async def _call_world(fn: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
+    """Run a ``game.world_service`` call; relay engine / cloud errors as MCP errors."""
+    from pocketpaw_ee.cloud._core.errors import CloudError
+    from pocketpaw_ee.game.engine import EngineError
+    from pocketpaw_ee.game.world_service import to_cloud_error
+
+    try:
+        return _success_response(await fn(*args, **kwargs))
+    except EngineError as exc:
+        err = to_cloud_error(exc)
+        return _error_response(f"{err.code}: {err.message}")
+    except CloudError as exc:
+        return _error_response(f"{exc.code}: {exc.message}")
+
+
+def _pocket_id(args: dict) -> str | None:
+    value = args.get("pocket_id")
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+async def _game_world_read_handler(args: dict) -> dict:
+    """``{world, report}`` of a game pocket's composed world."""
+    gate = await _gated("game_world_read")
+    if isinstance(gate, dict):
+        return gate
+    if not (pocket_id := _pocket_id(args)):
+        return _error_response("game_world_read requires `pocket_id`.")
+    from pocketpaw_ee.game import world_service
+
+    return await _call_world(world_service.read_world, *gate, pocket_id)
+
+
+async def _game_world_merge_handler(args: dict) -> dict:
+    """Merge or replace the world; the engine's check decides whether it saves."""
+    gate = await _gated("game_world_merge")
+    if isinstance(gate, dict):
+        return gate
+    if not (pocket_id := _pocket_id(args)):
+        return _error_response("game_world_merge requires `pocket_id`.")
+    merge, replace = args.get("merge"), args.get("replace")
+    if (merge is None) == (replace is None):
+        return _error_response("game_world_merge takes exactly one of `merge` or `replace`.")
+    from pocketpaw_ee.game import world_service
+
+    return await _call_world(
+        world_service.change_world, *gate, pocket_id, merge=merge, replace=replace
+    )
+
+
+async def _game_play_handler(args: dict) -> dict:
+    """A headless run of the saved world: outcome, time, final counters."""
+    gate = await _gated("game_play")
+    if isinstance(gate, dict):
+        return gate
+    if not (pocket_id := _pocket_id(args)):
+        return _error_response("game_play requires `pocket_id`.")
+    seconds = args.get("seconds")
+    if isinstance(seconds, bool) or not isinstance(seconds, int | float) or seconds <= 0:
+        return _error_response("game_play requires `seconds` (a positive number, at most 600).")
+    bot = args.get("bot")
+    from pocketpaw_ee.game import world_service
+
+    return await _call_world(
+        world_service.play_world, *gate, pocket_id, seconds=float(seconds), bot=bot
+    )
+
+
+async def _game_describe_handler(args: dict) -> dict:
+    """The engine's vocabulary — the only words a world may use."""
+    gate = await _gated("game_describe")
+    if isinstance(gate, dict):
+        return gate
+    from pocketpaw_ee.game import world_service
+
+    return await _call_world(world_service.describe)
+
+
 def build_game_server() -> tuple[str, Any] | None:
     """Build the in-process SDK MCP server for game worlds, or return ``None``
     if the Claude Agent SDK isn't installed.
@@ -320,17 +436,103 @@ def build_game_server() -> tuple[str, Any] | None:
     async def create_game_world(args):  # type: ignore[no-untyped-def]
         return await _create_game_world_handler(args)
 
+    _pocket_arg = {
+        "type": "string",
+        "minLength": 1,
+        "description": "The game pocket's id.",
+    }
+
+    @tool(
+        "game_world_read",
+        (
+            "Read a game pocket's COMPOSED WORLD and its last engine check: "
+            "{world, report}. Both are null before the first change. Read it "
+            "before every merge."
+        ),
+        {
+            "type": "object",
+            "properties": {"pocket_id": _pocket_arg},
+            "required": ["pocket_id"],
+            "additionalProperties": False,
+        },
+    )
+    async def game_world_read(args):  # type: ignore[no-untyped-def]
+        return await _game_world_read_handler(args)
+
+    @tool(
+        "game_world_merge",
+        (
+            "Change a game pocket's composed world. Pass EXACTLY ONE of `merge` "
+            "(an RFC 7386 merge-patch: objects merge, null deletes a key, arrays "
+            "replace) or `replace` (a whole world). The engine applies it and runs "
+            "its full check (bots play it). Returns {ok, world, problems, warnings, "
+            "report}. ok=false means NOTHING was saved: read the problems, fix with "
+            "another small merge, repeat until ok. Use only the vocabulary from "
+            "game_describe; never write code."
+        ),
+        {
+            "type": "object",
+            "properties": {
+                "pocket_id": _pocket_arg,
+                "merge": {"type": "object", "additionalProperties": True},
+                "replace": {"type": "object", "additionalProperties": True},
+            },
+            "required": ["pocket_id"],
+            "additionalProperties": False,
+        },
+    )
+    async def game_world_merge(args):  # type: ignore[no-untyped-def]
+        return await _game_world_merge_handler(args)
+
+    @tool(
+        "game_play",
+        (
+            "Play a game pocket's saved world headless for `seconds` (at most "
+            "600) with an optional `bot` ('idle' does nothing, 'greedy' builds "
+            "whenever it can). Returns {outcome, time, counters, events} where "
+            "events is a count."
+        ),
+        {
+            "type": "object",
+            "properties": {
+                "pocket_id": _pocket_arg,
+                "seconds": {"type": "number", "exclusiveMinimum": 0, "maximum": 600},
+                "bot": {"type": "string", "enum": ["idle", "greedy"]},
+            },
+            "required": ["pocket_id", "seconds"],
+            "additionalProperties": False,
+        },
+    )
+    async def game_play(args):  # type: ignore[no-untyped-def]
+        return await _game_play_handler(args)
+
+    @tool(
+        "game_describe",
+        (
+            "The game engine's vocabulary: traits, effects, reactions, when, ops, "
+            "verbs, picks and value ranges. A composed world may use only these. "
+            "Call it once before composing."
+        ),
+        {"type": "object", "properties": {}, "additionalProperties": False},
+    )
+    async def game_describe(args):  # type: ignore[no-untyped-def]
+        return await _game_describe_handler(args)
+
     server = create_sdk_mcp_server(
         name=SERVER_NAME,
         version="1.0.0",
-        tools=[create_game_world],
+        tools=[create_game_world, game_world_read, game_world_merge, game_play, game_describe],
     )
     return SERVER_NAME, server
 
 
 __all__ = [
     "CREATE_GAME_WORLD_TOOL_ID",
+    "GAME_DESCRIBE_TOOL_ID",
+    "GAME_PLAY_TOOL_ID",
     "GAME_TOOL_IDS",
+    "GAME_WORLD_MERGE_TOOL_ID",
+    "GAME_WORLD_READ_TOOL_ID",
     "SERVER_NAME",
     "build_game_server",
 ]

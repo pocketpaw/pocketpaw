@@ -181,6 +181,15 @@ class Pocket(TimestampedDocument):
     # template the repo came from and which backend recipes are applied. ``None``
     # on every other pocket.
     site_meta: dict[str, Any] | None = None
+    # A composed game world (paw-engine): the flat or block world JSON the /game
+    # agent merges into, and the engine's check report for it. Written only
+    # through ``pockets.service.set_game_world`` after the engine says ok, so a
+    # stored world always passed its check. Separate from ``rippleSpec``, which
+    # carries the souls world (cast/zones/dials) of a living-world pocket. Kept
+    # off the wire dict: a world can be up to 1 MB; read it via the game API.
+    # ``None`` on every other pocket. Additive, no migration.
+    gameWorld: dict[str, Any] | None = None
+    gameWorldReport: dict[str, Any] | None = None
     # Default "workspace": new pockets are visible to every workspace member.
     # Owner can tighten to "private" (owner-only + explicit shared_with) via
     # the visibility toggle in the pocket UI.

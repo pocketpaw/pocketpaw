@@ -14,7 +14,8 @@ Public API: CRUD (``create`` / ``get`` / ``get_for_wire`` / ``list_pockets`` /
 share, collaborator, team, agent and backend mutators, ``merge_spec``, every
 ``pocket.source`` writer (the per-file edit lane, ``set_project_source``, the
 upgrade pair, Discard's and Revert's restores, the dependency manifest, the
-build-shell migration, imports) and the ``agent_*`` ``rippleSpec.ui`` ops.
+build-shell migration, imports), the ``agent_*`` ``rippleSpec.ui`` ops, and the
+composed game world pair (``get_game_world`` / ``set_game_world``).
 
 INVARIANTS a reader must not break:
 
@@ -69,7 +70,7 @@ from bson.errors import InvalidId
 from pydantic import ValidationError as PydanticValidationError
 
 from pocketpaw.bundled_templates.schema import RippleSpec
-from pocketpaw_ee.cloud._core.errors import ConflictError, PocketLimitError
+from pocketpaw_ee.cloud._core.errors import BadRequest, ConflictError, PocketLimitError
 from pocketpaw_ee.cloud._core.realtime.emit import emit
 from pocketpaw_ee.cloud._core.realtime.events import (
     PocketCreated,
@@ -3609,6 +3610,85 @@ async def merge_spec(
     }
 
 
+#: The pattern a pocket carrying only a composed game world is recorded as. A
+#: living-world pocket keeps ``"living-world"``: its souls world is untouched.
+COMPOSED_WORLD_PATTERN = "composed-world"
+
+
+async def _fetch_game_pocket(workspace_id: str, pocket_id: str) -> _PocketDoc:
+    """A game pocket in ``workspace_id``. Another workspace's pocket is the same
+    404 a missing one is; a non-game pocket is a 400."""
+    doc = await _fetch_pocket(pocket_id)
+    if doc.workspace != workspace_id:
+        raise NotFound("pocket", pocket_id)
+    if (doc.type or "") != "game":
+        raise BadRequest(
+            "game.not_a_game_pocket",
+            f"pocket '{pocket_id}' is not a game pocket (type={doc.type!r})",
+        )
+    return doc
+
+
+async def get_game_world(workspace_id: str, user_id: str, pocket_id: str) -> dict:
+    """``{world, report}`` of a game pocket's composed world (both ``None`` when it
+    has none yet). Read access as for any pocket read."""
+    doc = await _fetch_game_pocket(workspace_id, pocket_id)
+    _check_read_access(doc, user_id)
+    return {
+        "world": getattr(doc, "gameWorld", None),
+        "report": getattr(doc, "gameWorldReport", None),
+    }
+
+
+async def set_game_world(
+    workspace_id: str,
+    user_id: str,
+    pocket_id: str,
+    *,
+    base: dict[str, Any] | None,
+    world: dict[str, Any],
+    report: dict[str, Any] | None,
+) -> None:
+    """Save a composed world the engine has already checked ok.
+
+    Compare-and-set on ``base`` (the world the caller read before running the
+    engine): when another write landed meanwhile nothing is saved and a 409 tells
+    the caller to read again. Emits ``PocketUpdated`` and records a draft version
+    under its own ``scope_type="game_world"`` timeline, never the pocket's, whose
+    revert writes ``rippleSpec`` / ``source`` back."""
+    doc = await _fetch_game_pocket(workspace_id, pocket_id)
+    _check_domain_edit_access(_pocket_to_domain(doc), user_id)
+    if getattr(doc, "gameWorld", None) != base:
+        raise ConflictError(
+            "game.world_conflict", "The world changed since it was read. Read it again and retry."
+        )
+    changes: dict[str, Any] = {"gameWorld": world, "gameWorldReport": report}
+    if not doc.pattern:
+        changes["pattern"] = COMPOSED_WORLD_PATTERN
+    try:
+        await _commit_fields(doc, changes, guard_field="gameWorld")
+    except _SourceRaced as exc:
+        raise ConflictError(
+            "game.world_conflict", "The world changed since it was read. Read it again and retry."
+        ) from exc
+    await emit(PocketUpdated(data=await _pocket_event_payload(doc)))
+    try:
+        from pocketpaw_ee.versions import service as versions_service
+
+        await versions_service.write_draft(
+            scope_type="game_world",
+            scope_id=str(doc.id),
+            workspace_id=doc.workspace,
+            content=world,
+            author=user_id,
+            label="Changed the world",
+        )
+    except Exception:  # noqa: BLE001 — versioning must not break the write
+        logger.warning(
+            "versions: failed to record game world version for pocket %s", doc.id, exc_info=True
+        )
+
+
 def _edit_label(path: str) -> str:
     """The version-timeline line for an edit to one source file.
 
@@ -7076,6 +7156,7 @@ async def list_workspace_pocket_connector_permissions(
 
 
 __all__ = [
+    "COMPOSED_WORLD_PATTERN",
     "access_via_share_link",
     "add_agent",
     "add_collaborator",
@@ -7109,6 +7190,7 @@ __all__ = [
     "dispatch_bulk_action",
     "generate_share_link",
     "get",
+    "get_game_world",
     "get_pocket_backend",
     "get_pocket_backend_for_executor",
     "get_pocket_connector_permissions",
@@ -7134,6 +7216,7 @@ __all__ = [
     "revoke_pocket_connector",
     "revoke_share_link",
     "rotate_webhook_secret",
+    "set_game_world",
     "set_pocket_approval_route",
     "set_pocket_backend",
     "set_pocket_connector_permissions",
