@@ -1,6 +1,7 @@
-# create_site: starts our site agent on a description and answers within a few
-# seconds with the new site's id (once the agent has minted it) and "building".
-# The run, its gates and its metering are ``agent_run.start_site_run``'s.
+# create_site: starts our site agent on a description and answers at once with a
+# ``build_id`` (and the site id if the agent already made the site) and "building".
+# ``get_site`` takes the build_id until the site exists. The run, its gates and its
+# metering are ``agent_run.start_site_run``'s.
 
 from mcp.server.fastmcp import Context
 from mcp.types import CallToolResult, ToolAnnotations
@@ -27,20 +28,19 @@ async def run(pctx, description: str, name: str | None) -> CallToolResult:
     if not description.strip():
         return error_result("Describe the site to build.")
     try:
-        site_id = await agent_run.start_site_run(pctx, prompt_for(description, name))
+        started = await agent_run.start_site_run(pctx, prompt_for(description, name))
     except Exception as exc:
         message = agent_run.refusal_message(exc)
         if message is None:
             raise
         return error_result(message)
-    if site_id is None:
-        summary = (
-            "The site build has started. It shows up in list_sites as building within a "
-            "minute; then get_site follows its progress."
-        )
-    else:
-        summary = f"The site build has started. Call get_site with {site_id} to follow it."
-    return tool_result(summary, {"site_id": site_id, "status": "building"})
+    summary = (
+        f"The site build has started. Call get_site with build_id {started.build_id} to follow it."
+    )
+    return tool_result(
+        summary,
+        {"build_id": started.build_id, "site_id": started.site_id, "status": "building"},
+    )
 
 
 def register(mcp, call) -> None:

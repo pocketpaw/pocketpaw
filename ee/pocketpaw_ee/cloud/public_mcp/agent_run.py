@@ -3,19 +3,19 @@
 # ``start_site_run`` starts a chat turn on the sites surface through
 # ``agent_router.start_agent_turn``, the same chokepoint Paw OS chat uses, so the
 # credit, plan, guest and daily-turn gates and the metering all apply unchanged. Each
-# call opens a fresh chat session for the turn. With a ``site_id`` the turn runs on
-# the sites edit surface for that site's pocket. Without one it runs on the create
-# surface, where the agent's own create tool mints the draft Site stamped with the
-# session (``sites.generation``); the seam waits up to ``MINT_WAIT_S`` for that row
-# and returns its id, or None when the agent has not minted it yet.
+# call opens a fresh chat session for the turn; that session's id is the ``build_id``.
+# With a ``site_id`` the turn runs on the sites edit surface for that site's pocket.
+# Without one it runs on the create surface, where the agent's own create tool mints
+# the draft Site mid-run, stamped with the session (``Site.generation_session_id``,
+# see ``sites.generation``). ``site_for_build`` follows that stamp back: it checks
+# the session belongs to the token's workspace, then finds the site carrying it.
 #
 # ``refusal_message`` turns a refused run or publish into a plain sentence plus a
 # billing link. Raw error text never leaves here.
 
 from __future__ import annotations
 
-import asyncio
-import time
+from dataclasses import dataclass
 from typing import Any
 
 from pocketpaw_ee.cloud._core.errors import CloudError, DailyTurnLimitError
@@ -28,27 +28,42 @@ from pocketpaw_ee.cloud.public_mcp.tools.sites_view import (
 
 
 class SiteNotFound(Exception):
-    """``site_id`` is not a site of the token's workspace."""
+    """The site or build is not one of the token's workspace."""
 
 
-# Stays under the 5 s the create tool promises, including the run start itself.
-MINT_WAIT_S = 3.5
-MINT_POLL_S = 0.5
+@dataclass(frozen=True)
+class SiteRun:
+    build_id: str
+    site_id: str | None
 
 
-async def _minted_site(workspace_id: str, session_id: str) -> str | None:
+async def _site_for_session(workspace_id: str, session_id: str) -> Any | None:
     for site in await workspace_sites(workspace_id):
         if getattr(site, "generation_session_id", None) == session_id:
-            return site.id
+            return site
     return None
 
 
-async def start_site_run(
-    ctx: PublicMcpContext, prompt: str, site_id: str | None = None
-) -> str | None:
-    """Start the site agent on ``prompt``. Returns the site id, or None when a new
-    site has not been minted within ``MINT_WAIT_S``. Raises ``SiteNotFound`` when
-    ``site_id`` is not a site of the token's workspace."""
+async def site_for_build(ctx: PublicMcpContext, build_id: str) -> Any | None:
+    """The site a ``create_site`` build made, or None while the agent has not made
+    it yet. Raises ``SiteNotFound`` when the build is not this workspace's."""
+    from pocketpaw_ee.cloud.sessions import service as sessions_service
+
+    try:
+        session = await sessions_service.get(
+            sessions_service.legacy_ctx(ctx.user_id, ctx.workspace_id), build_id
+        )
+    except CloudError:
+        raise SiteNotFound(build_id) from None
+    if session.workspace != ctx.workspace_id:
+        raise SiteNotFound(build_id)
+    return await _site_for_session(ctx.workspace_id, session.id)
+
+
+async def start_site_run(ctx: PublicMcpContext, prompt: str, site_id: str | None = None) -> SiteRun:
+    """Start the site agent on ``prompt`` and return at once. For a new site
+    ``site_id`` is None unless the agent already minted it. Raises ``SiteNotFound``
+    when ``site_id`` is not a site of the token's workspace."""
     from pocketpaw_ee.cloud.chat import agent_router
     from pocketpaw_ee.cloud.chat.agent_schemas import CloudAgentChatRequest
     from pocketpaw_ee.cloud.sessions import service as sessions_service
@@ -71,14 +86,10 @@ async def start_site_run(
         surface_meta={"pocket_id": pocket_id} if pocket_id else {},
     )
     await agent_router.start_agent_turn("session", session.id, body, ctx.user_id, ctx.workspace_id)
-    if site_id:
-        return site_id
-    deadline = time.monotonic() + MINT_WAIT_S
-    while True:
-        found = await _minted_site(ctx.workspace_id, session.id)
-        if found or time.monotonic() >= deadline:
-            return found
-        await asyncio.sleep(MINT_POLL_S)
+    if not site_id:
+        minted = await _site_for_session(ctx.workspace_id, session.id)
+        site_id = minted.id if minted is not None else None
+    return SiteRun(build_id=session.id, site_id=site_id)
 
 
 def refusal_message(exc: BaseException) -> str | None:

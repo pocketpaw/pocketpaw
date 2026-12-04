@@ -99,19 +99,73 @@
     ]
   },
   {
-    "label": "create_site drops the minted site id, so the caller has nothing to follow",
-    "file": "ee/pocketpaw_ee/cloud/public_mcp/agent_run.py",
-    "find": "            return site.id\n    return None",
-    "replace": "            return None\n    return None",
+    "label": "a publish whose build is still queued is reported as live",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/tools/publish_site.py",
+    "find": "url = safe_url(getattr(doc, \"url\", None)) if getattr(doc, \"deployed\", False) else None",
+    "replace": "url = safe_url(getattr(doc, \"url\", None))",
     "tests": [
       "tests/cloud/public_mcp/test_write_tools.py"
     ]
   },
   {
-    "label": "a publish whose build is still queued is reported as live",
-    "file": "ee/pocketpaw_ee/cloud/public_mcp/tools/publish_site.py",
-    "find": "url = safe_url(getattr(doc, \"url\", None)) if getattr(doc, \"deployed\", False) else None",
-    "replace": "url = safe_url(getattr(doc, \"url\", None))",
+    "label": "a build_id from another workspace resolves instead of answering not found",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/agent_run.py",
+    "find": "    if session.workspace != ctx.workspace_id:\n        raise SiteNotFound(build_id)",
+    "replace": "    if False:\n        raise SiteNotFound(build_id)",
+    "tests": [
+      "tests/cloud/public_mcp/test_write_tools.py"
+    ]
+  },
+  {
+    "label": "an unknown build_id reads as still starting instead of not found",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/agent_run.py",
+    "find": "    except CloudError:\n        raise SiteNotFound(build_id) from None",
+    "replace": "    except CloudError:\n        return None",
+    "tests": [
+      "tests/cloud/public_mcp/test_write_tools.py"
+    ]
+  },
+  {
+    "label": "a build_id never resolves to the site its run made",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/agent_run.py",
+    "find": "        if getattr(site, \"generation_session_id\", None) == session_id:",
+    "replace": "        if False:",
+    "tests": [
+      "tests/cloud/public_mcp/test_write_tools.py"
+    ]
+  },
+  {
+    "label": "create_site returns no build_id to follow",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/tools/create_site.py",
+    "find": "{\"build_id\": started.build_id, \"site_id\": started.site_id, \"status\": \"building\"}",
+    "replace": "{\"build_id\": None, \"site_id\": started.site_id, \"status\": \"building\"}",
+    "tests": [
+      "tests/cloud/public_mcp/test_write_tools.py"
+    ]
+  },
+  {
+    "label": "site builds are not budgeted per token",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/server.py",
+    "find": "        if any(n in METERED_WRITES for n in names) and not _writes_ok(token_key):",
+    "replace": "        if False:",
+    "tests": [
+      "tests/cloud/public_mcp/test_write_tools.py"
+    ]
+  },
+  {
+    "label": "edit_site escapes the write budget",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/server.py",
+    "find": "METERED_WRITES = frozenset({\"create_site\", \"edit_site\"})",
+    "replace": "METERED_WRITES = frozenset({\"create_site\"})",
+    "tests": [
+      "tests/cloud/public_mcp/test_write_tools.py"
+    ]
+  },
+  {
+    "label": "the write budget shares the read budget's store, so reads eat site builds",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/server.py",
+    "find": "    return _window_ok(_write_hits, token_key, limit, 3600)",
+    "replace": "    return _window_ok(_hits, token_key, limit, 3600)",
     "tests": [
       "tests/cloud/public_mcp/test_write_tools.py"
     ]

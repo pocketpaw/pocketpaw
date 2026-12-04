@@ -3,7 +3,8 @@ only, never production.
 
 Connects with the MCP SDK client over streamable HTTP, lists the tools and calls
 ``list_sites``. With ``SMOKE_CREATE`` set it also creates a site from that
-description, polls ``get_site`` until the site leaves ``building`` (or
+description, polls ``get_site`` by the returned ``build_id`` until the site leaves
+``building`` (or
 ``SMOKE_TIMEOUT_S``, default 900, passes) and prints how long that took. With
 ``SMOKE_PUBLISH=1`` it then publishes the site. Exits non-zero on any failure.
 
@@ -32,16 +33,6 @@ async def _call(session: ClientSession, name: str, args: dict) -> dict:
     return result.structuredContent or {}
 
 
-async def _find_new_site(session: ClientSession, before: set[str], deadline: float) -> str:
-    while time.monotonic() < deadline:
-        sites = (await _call(session, "list_sites", {})).get("sites", [])
-        new = [s["id"] for s in sites if s["id"] not in before]
-        if new:
-            return new[0]
-        await asyncio.sleep(10)
-    raise SystemExit("the new site never appeared in list_sites")
-
-
 async def main() -> int:
     url = os.environ.get("MCP_URL", "http://localhost:8888/mcp")
     token = os.environ.get("MCP_TOKEN")
@@ -68,13 +59,12 @@ async def main() -> int:
             deadline = started + timeout
             created = await _call(session, "create_site", {"description": description})
             print(f"create_site answered in {time.monotonic() - started:.1f}s")
-            site_id = created.get("site_id") or await _find_new_site(
-                session, {s["id"] for s in listed.get("sites", [])}, deadline
-            )
-            status = "building"
+            ref = {"build_id": created["build_id"]}
+            status, site_id = "building", None
             while status == "building" and time.monotonic() < deadline:
                 await asyncio.sleep(15)
-                status = (await _call(session, "get_site", {"site_id": site_id}))["status"]
+                site = await _call(session, "get_site", ref)
+                status, site_id = site["status"], site.get("id")
             print(f"build ended as {status} after {time.monotonic() - started:.0f}s")
             if status == "building" or status == "failed":
                 return 1

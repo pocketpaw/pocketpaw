@@ -12436,6 +12436,9 @@ without the field, is refused.
 - More than `POCKETPAW_PUBLIC_MCP_RATE_PER_MIN` requests a minute on one token
   (default `60`, per web process): `429` with `Retry-After: 60`.
 - A body over `POCKETPAW_PUBLIC_MCP_MAX_BODY_BYTES` (default `1000000`): `413`.
+- More than `POCKETPAW_PUBLIC_MCP_WRITES_PER_HOUR` calls of `create_site` and
+  `edit_site` combined in an hour on one token (default `5`, per web process):
+  `429` with `Retry-After: 3600` and a plain message. Reads are not counted.
 
 The endpoint sends no CORS headers: it is for server-side MCP clients.
 
@@ -12450,7 +12453,7 @@ summary followed by structured content. No tool returns a site's page content.
 | Tool | Arguments | Structured content |
 |------|-----------|--------------------|
 | `list_sites` | none | `{"sites": [{id, name, status, preview_url, live_url}]}`, newest first |
-| `get_site` | `site_id` | `{id, name, status, preview_url, live_url, build_error}` |
+| `get_site` | `site_id`, or `build_id` from `create_site` | `{id, name, status, preview_url, live_url, build_error}`, plus `build_id` when asked by build |
 | `open_in_paw_os` | `site_id` (optional) | `{"url": ...}`, the Paw OS sites page or that site's page |
 
 `status` is one of `building`, `ready`, `failed`, `published`. `preview_url` is
@@ -12465,7 +12468,7 @@ agent is still writing (`generation` `generating` or `waiting`) reads as
 
 | Tool | Scope | Annotations | Arguments | Structured content |
 |------|-------|-------------|-----------|--------------------|
-| `create_site` | `sites:write` | not read-only, not destructive, closed world | `description`, `name` (optional) | `{"site_id": ..., "status": "building"}` |
+| `create_site` | `sites:write` | not read-only, not destructive, closed world | `description`, `name` (optional) | `{"build_id": ..., "site_id": ..., "status": "building"}` |
 | `edit_site` | `sites:write` | not read-only, not destructive, closed world | `site_id`, `instruction` | `{"site_id": ..., "status": "building"}` |
 | `publish_site` | `sites:publish` | destructive, open world | `site_id` | `{"site_id": ..., "live_url": ..., "status": ...}` |
 
@@ -12475,10 +12478,12 @@ the turn on the sites surface through `agent_router.start_agent_turn`, the same
 function `POST /cloud/chat/{scope}/{scope_id}/agent` uses. The credit, plan, guest
 and daily-turn gates and the run's metering are therefore the chat path's. A new
 site is minted by the agent's own create tool during the run, so `create_site`
-waits up to 3.5 s for it. A real agent rarely mints the site that fast, so expect
-`site_id: null` with a pointer to `list_sites`; the id is returned only when the
-site appeared in time. Follow
-progress with `get_site`. `edit_site` runs the agent on the site's pocket (the
+returns at once with a `build_id` (the run's chat session id) and `site_id: null`
+unless the site already exists. `get_site` takes that `build_id`: it checks the
+session belongs to the token's workspace, then finds the site the agent stamped
+with it (`Site.generation_session_id`). Until that site exists it answers
+`status: building` with no links and "still starting; call get_site again". A
+build in another workspace answers "Site not found.". `edit_site` runs the agent on the site's pocket (the
 sites edit surface).
 
 `publish_site` calls `sites.service.publish_pocket` without

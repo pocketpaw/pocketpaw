@@ -71,6 +71,7 @@ def oauth(monkeypatch, tmp_path):
     )
     AUDIT.clear()
     mcp_server._hits.clear()
+    mcp_server._write_hits.clear()
 
     def mint(
         token="ppat_" + "a" * 30,
@@ -387,7 +388,7 @@ async def test_every_read_tool_is_read_only_with_title():
         assert tool.description and "you must" not in tool.description.lower()
         a = tool.annotations
         assert (a.readOnlyHint, a.destructiveHint, a.openWorldHint) == (True, False, False)
-    assert tools["get_site"].inputSchema["required"] == ["site_id"]
+    assert "required" not in tools["get_site"].inputSchema  # site_id or build_id
     assert "required" not in tools["open_in_paw_os"].inputSchema
     assert "ctx" not in json.dumps([t.inputSchema for t in tools.values()])
 

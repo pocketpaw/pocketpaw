@@ -13,7 +13,9 @@
 #   * a request body cap, ``POCKETPAW_PUBLIC_MCP_MAX_BODY_BYTES`` (default 1 MB) -> 413,
 #     enforced while reading, before the SDK sees the body;
 #   * per-tool scopes: a ``tools/call`` of a write tool (``TOOL_SCOPES``) without
-#     ``sites:write`` / ``sites:publish`` -> 403 naming the scope.
+#     ``sites:write`` / ``sites:publish`` -> 403 naming the scope;
+#   * a per-token hourly budget for calls that start an agent run
+#     (``METERED_WRITES``), ``POCKETPAW_PUBLIC_MCP_WRITES_PER_HOUR`` (default 5) -> 429.
 # No CORS: callers are server-side MCP clients, so ``OPTIONS /mcp`` gets no
 # ``Access-Control-*`` headers (a browser-based client cannot connect; deliberate).
 #
@@ -149,42 +151,62 @@ def build_mcp() -> FastMCP:
     return mcp
 
 
-# ponytail: in-process sliding window per token, so the real ceiling is this
-# limit x web processes; move it to Redis (like paw_bar/admit.py) for one
-# cluster-wide budget.
+# ponytail: in-process sliding windows per token, so the real ceiling is each
+# limit x web processes; move them to Redis (like paw_bar/admit.py) or, for writes,
+# the canonical metering service (PM-5) for one cluster-wide budget.
 _hits: dict[str, deque[float]] = {}
+_write_hits: dict[str, deque[float]] = {}
+# Tools that start an agent run, budgeted per token per hour on top of the
+# per-minute request limit.
+METERED_WRITES = frozenset({"create_site", "edit_site"})
 
 
-def _rate_ok(token_key: str) -> bool:
-    limit = _env_int("POCKETPAW_PUBLIC_MCP_RATE_PER_MIN", 60)
+def _window_ok(store: dict[str, deque[float]], key: str, limit: int, window_s: float) -> bool:
     if limit <= 0:
         return True
     now = time.monotonic()
-    if len(_hits) > 10_000:
-        for key in [k for k, q in _hits.items() if not q or now - q[-1] >= 60]:
-            del _hits[key]
-    window = _hits.setdefault(token_key, deque())
-    while window and now - window[0] >= 60:
-        window.popleft()
-    if len(window) >= limit:
+    if len(store) > 10_000:
+        for k in [k for k, q in store.items() if not q or now - q[-1] >= window_s]:
+            del store[k]
+    hits = store.setdefault(key, deque())
+    while hits and now - hits[0] >= window_s:
+        hits.popleft()
+    if len(hits) >= limit:
         return False
-    window.append(now)
+    hits.append(now)
     return True
 
 
-def _missing_tool_scope(body: bytes, scopes: frozenset[str]) -> str | None:
-    """The scope a ``tools/call`` in ``body`` needs and the token lacks, if any.
-    A batch is checked message by message; unparseable bodies are left to the SDK."""
+def _rate_ok(token_key: str) -> bool:
+    return _window_ok(_hits, token_key, _env_int("POCKETPAW_PUBLIC_MCP_RATE_PER_MIN", 60), 60)
+
+
+def _writes_ok(token_key: str) -> bool:
+    limit = _env_int("POCKETPAW_PUBLIC_MCP_WRITES_PER_HOUR", 5)
+    return _window_ok(_write_hits, token_key, limit, 3600)
+
+
+def _tool_calls(body: bytes) -> list[str]:
+    """Names of the ``tools/call`` messages in a JSON-RPC body (or batch).
+    Unparseable bodies yield none and are left to the SDK."""
     try:
         parsed = json.loads(body)
     except ValueError:
-        return None
+        return []
+    names = []
     for msg in parsed if isinstance(parsed, list) else [parsed]:
-        if not isinstance(msg, dict) or msg.get("method") != "tools/call":
-            continue
-        params = msg.get("params")
-        name = params.get("name") if isinstance(params, dict) else None
-        needed = TOOL_SCOPES.get(name) if isinstance(name, str) else None
+        if isinstance(msg, dict) and msg.get("method") == "tools/call":
+            params = msg.get("params")
+            name = params.get("name") if isinstance(params, dict) else None
+            if isinstance(name, str):
+                names.append(name)
+    return names
+
+
+def _missing_tool_scope(names: list[str], scopes: frozenset[str]) -> str | None:
+    """The scope one of the called tools needs and the token lacks, if any."""
+    for name in names:
+        needed = TOOL_SCOPES.get(name)
         if needed and needed not in scopes:
             return needed
     return None
@@ -223,7 +245,8 @@ def build_app() -> ASGIApp:
             refuse(405, "get_not_supported", result.client_id)
             await _plain(405, "This endpoint takes POST only.", Allow="POST")(scope, receive, send)
             return
-        if not _rate_ok(hashlib.sha256((authorization or "").encode()).hexdigest()):
+        token_key = hashlib.sha256((authorization or "").encode()).hexdigest()
+        if not _rate_ok(token_key):
             refuse(429, "rate_limited", result.client_id)
             await _plain(
                 429, "Too many requests. Wait a minute and try again.", **{"Retry-After": "60"}
@@ -242,10 +265,19 @@ def build_app() -> ASGIApp:
             await _plain(413, "The request body is too large.")(scope, receive, send)
             return
 
-        needed = _missing_tool_scope(body, result.scopes)
+        names = _tool_calls(body)
+        needed = _missing_tool_scope(names, result.scopes)
         if needed:
             refuse(403, "missing_scope", result.client_id)
             await forbidden(needed)(scope, receive, send)
+            return
+        if any(n in METERED_WRITES for n in names) and not _writes_ok(token_key):
+            refuse(429, "write_budget", result.client_id)
+            await _plain(
+                429,
+                "Too many site builds from this connection. Try again in an hour.",
+                **{"Retry-After": "3600"},
+            )(scope, receive, send)
             return
 
         replayed = False

@@ -13,8 +13,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
-from pocketpaw_ee.cloud._core.errors import CloudError, DailyTurnLimitError
-from pocketpaw_ee.cloud.public_mcp import agent_run
+from pocketpaw_ee.cloud._core.errors import CloudError, DailyTurnLimitError, NotFound
 from pocketpaw_ee.cloud.public_mcp.server import build_mcp
 from pocketpaw_ee.sites.publish_gate import PublishBlocked
 
@@ -29,13 +28,24 @@ ALL = ("sites:read", "sites:write", "sites:publish")
 
 @pytest.fixture
 def turns(monkeypatch):
-    """Records every started turn. The first create mints a draft site in the
-    turn's session, the way the agent's create tool does mid-run."""
+    """Records every started turn and the sessions opened for them. With
+    ``state["mint"]`` the turn mints a draft site stamped with its session, the
+    way the agent's create tool does mid-run."""
     calls: list[dict] = []
-    state = {"mint": True, "raise": None}
+    sessions: dict[str, SimpleNamespace] = {
+        "sess-other": SimpleNamespace(id="sess-other", workspace="ws-b", owner="u7")
+    }
+    state = {"mint": False, "raise": None}
 
-    async def fake_session(ctx, workspace_id, body):
-        return SimpleNamespace(id=f"sess-{len(calls) + 1}")
+    async def fake_create(ctx, workspace_id, body):
+        sid = f"sess-{len(sessions)}"
+        sessions[sid] = SimpleNamespace(id=sid, workspace=workspace_id, owner=ctx.user_id)
+        return sessions[sid]
+
+    async def fake_get(ctx, session_id):
+        if session_id not in sessions:
+            raise NotFound("session", session_id)
+        return sessions[session_id]
 
     async def fake_turn(scope, scope_id, body, user_id, workspace_id):
         calls.append(
@@ -50,39 +60,52 @@ def turns(monkeypatch):
         if state["raise"] is not None:
             raise state["raise"]
         if state["mint"] and not body.surface_meta:
-            SITES[workspace_id].insert(
-                0,
-                _site(
-                    "s-new",
-                    "Bakery v2",
-                    generation="generating",
-                    generation_session_id=scope_id,
-                ),
-            )
+            mint(scope_id, workspace_id)
 
-    monkeypatch.setattr("pocketpaw_ee.cloud.sessions.service.create", fake_session)
+    def mint(session_id, workspace_id="ws-a"):
+        SITES[workspace_id].insert(
+            0,
+            _site(
+                "s-new",
+                "Bakery v2",
+                generation="generating",
+                generation_session_id=session_id,
+            ),
+        )
+
+    monkeypatch.setattr("pocketpaw_ee.cloud.sessions.service.create", fake_create)
+    monkeypatch.setattr("pocketpaw_ee.cloud.sessions.service.get", fake_get)
     monkeypatch.setattr("pocketpaw_ee.cloud.chat.agent_router.start_agent_turn", fake_turn)
-    monkeypatch.setattr(agent_run, "MINT_POLL_S", 0.01)
-    saved = list(SITES["ws-a"])
-    yield SimpleNamespace(calls=calls, state=state)
-    SITES["ws-a"][:] = saved
+    saved = {ws: list(rows) for ws, rows in SITES.items()}
+    yield SimpleNamespace(calls=calls, state=state, mint=mint)
+    for ws, rows in saved.items():
+        SITES[ws][:] = rows
 
 
 # --- create_site -------------------------------------------------------------------
 
 
-async def test_create_returns_building_quickly_with_site_id(oauth, turns):
+async def test_create_returns_build_id_at_once(oauth, turns):
     started = time.monotonic()
     res = await _call(oauth(scopes=WRITE), "create_site", {"description": "A bakery site"})
     assert time.monotonic() - started < 5
-    data = res["structuredContent"]
-    assert data == {"site_id": "s-new", "status": "building"}
-    assert "get_site" in res["content"][0]["text"]
     call = turns.calls[0]
-    assert call["scope"] == "session" and call["scope_id"] == "sess-1"
+    assert res["structuredContent"] == {
+        "build_id": call["scope_id"],
+        "site_id": None,
+        "status": "building",
+    }
+    assert "get_site" in res["content"][0]["text"]
+    assert call["scope"] == "session" and call["scope_id"].startswith("sess-")
     assert call["body"].content.endswith("A bakery site")
     assert call["body"].surface == "sites" and call["body"].surface_meta == {}
     assert (call["user"], call["ws"]) == ("u1", "ws-a")
+
+
+async def test_create_includes_site_id_when_already_minted(oauth, turns):
+    turns.state["mint"] = True
+    res = await _call(oauth(scopes=WRITE), "create_site", {"description": "A bakery"})
+    assert res["structuredContent"]["site_id"] == "s-new"
 
 
 async def test_create_with_name_puts_it_in_the_prompt(oauth, turns):
@@ -90,20 +113,62 @@ async def test_create_with_name_puts_it_in_the_prompt(oauth, turns):
     assert "Crumb" in turns.calls[0]["body"].content
 
 
-async def test_create_reports_building_when_site_not_minted_yet(oauth, turns, monkeypatch):
-    turns.state["mint"] = False
-    monkeypatch.setattr(agent_run, "MINT_WAIT_S", 0.05)
-    res = await _call(oauth(scopes=WRITE), "create_site", {"description": "A bakery"})
-    assert not res.get("isError")
-    assert res["structuredContent"] == {"site_id": None, "status": "building"}
-    assert "list_sites" in res["content"][0]["text"]
+# --- get_site by build_id ----------------------------------------------------------
 
 
-async def test_get_site_reads_generating_draft_as_building(oauth, turns):
+async def test_get_site_by_build_id_before_and_after_the_site_exists(oauth, turns):
     token = oauth(scopes=WRITE)
-    await _call(token, "create_site", {"description": "A bakery"})
-    res = await _call(token, "get_site", {"site_id": "s-new"})
-    assert res["structuredContent"]["status"] == "building"
+    created = await _call(token, "create_site", {"description": "A bakery"})
+    build_id = created["structuredContent"]["build_id"]
+
+    res = await _call(token, "get_site", {"build_id": build_id})
+    assert not res.get("isError")
+    assert res["structuredContent"] == {
+        "build_id": build_id,
+        "site_id": None,
+        "status": "building",
+        "preview_url": None,
+        "live_url": None,
+    }
+    assert "still starting" in res["content"][0]["text"]
+    assert "call get_site again" in res["content"][0]["text"]
+
+    turns.mint(build_id)
+    res = await _call(token, "get_site", {"build_id": build_id})
+    data = res["structuredContent"]
+    assert data["id"] == "s-new" and data["build_id"] == build_id
+    assert data["status"] == "building"  # the agent is still writing it
+
+
+async def test_get_site_other_workspace_build_id_is_not_found(oauth, turns):
+    turns.mint("sess-other", "ws-b")
+    res = await _call(oauth(), "get_site", {"build_id": "sess-other"})
+    assert res["isError"] is True and res["content"][0]["text"] == "Site not found."
+    res = await _call(oauth(), "get_site", {"build_id": "sess-nope"})
+    assert res["isError"] is True and res["content"][0]["text"] == "Site not found."
+
+
+async def test_get_site_needs_an_id(oauth):
+    res = await _call(oauth(), "get_site", {})
+    assert res["isError"] is True
+
+
+# --- write budget ------------------------------------------------------------------
+
+
+async def test_writes_have_their_own_hourly_budget(oauth, turns, monkeypatch):
+    monkeypatch.setenv("POCKETPAW_PUBLIC_MCP_WRITES_PER_HOUR", "2")
+    token = oauth(scopes=WRITE)
+    create = _rpc("create_site", {"description": "x"})
+    edit = _rpc("edit_site", {"site_id": "s2", "instruction": "x"})
+    codes = [(await _post(token, body)).status_code for body in (create, edit, create)]
+    assert codes == [200, 200, 429]
+    r = await _post(token, edit)
+    assert r.status_code == 429 and "site builds" in r.json()["error"]
+    assert len(turns.calls) == 2
+    assert (await _post(token, _rpc("list_sites"))).status_code == 200  # reads unaffected
+    other = oauth("ppat_" + "c" * 30, scopes=WRITE)
+    assert (await _post(other, create)).status_code == 200
 
 
 @pytest.mark.parametrize(
