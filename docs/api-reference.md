@@ -8927,9 +8927,9 @@ one of two ways. The discovery document advertises both
 Both kinds are untrusted, whoever consents (the owner included): `resource` is
 required and must be `<issuer>/mcp`, only `sites:*` scopes are allowed, a
 missing `scope` means `sites:read sites:write sites:publish`, and the consent
-page marks the app as unverified. The form-encoded token endpoint answers
-401 `invalid_client` for a `client_id` that is neither stored nor a valid
-metadata document URL.
+page marks the app as unverified. The token endpoint does not look the client
+up again: codes and refresh tokens are bound to the client they were issued to,
+and an unknown client gets the same generic `invalid_grant`.
 
 **Request and error formats.** Both endpoints take a JSON body (what the desktop
 app sends) or `application/x-www-form-urlencoded` (what RFC 6749 clients such as

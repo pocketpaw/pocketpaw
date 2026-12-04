@@ -456,6 +456,8 @@ class TestDiscoveryAndResource:
             "authorization_endpoint": f"{ISSUER}/api/v1/oauth/authorize",
             "token_endpoint": f"{ISSUER}/api/v1/oauth/token",
             "revocation_endpoint": f"{ISSUER}/api/v1/oauth/revoke",
+            "registration_endpoint": f"{ISSUER}/api/v1/oauth/register",
+            "client_id_metadata_document_supported": True,
             "response_types_supported": ["code"],
             "grant_types_supported": ["authorization_code", "refresh_token"],
             "code_challenge_methods_supported": ["S256"],

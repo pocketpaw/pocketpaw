@@ -294,12 +294,17 @@ class TestUntrustedGates:
         assert 'name="scope" value="chat sessions"' in page.text
         assert "Unverified" not in page.text
 
-    def test_rfc_token_unknown_client(self, owner):
+    def test_rfc_token_unknown_client_is_generic(self, owner):
         r = owner.post(
             "/api/v1/oauth/token",
-            data={"grant_type": "authorization_code", "code": "x", "client_id": "nope"},
+            data={
+                "grant_type": "authorization_code",
+                "code": "x",
+                "client_id": "nope",
+                "code_verifier": "v",
+            },
         )
-        assert r.status_code == 401 and r.json()["error"] == "invalid_client"
+        assert r.status_code == 400 and r.json()["error"] == "invalid_grant"
 
 
 # ----------------------------- CIMD -----------------------------

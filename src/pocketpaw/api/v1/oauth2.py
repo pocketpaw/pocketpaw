@@ -18,8 +18,8 @@
 # an error page, never a redirect. Every reflected value is HTML-escaped.
 #
 # /oauth/token and /oauth/revoke take JSON (desktop) or form-encoded RFC 6749
-# requests; form or ``resource``-carrying requests get RFC errors, and the RFC
-# token path refuses a client ``resolve_client`` does not know.
+# requests; form or ``resource``-carrying requests get RFC errors. Grant failures
+# share one generic ``invalid_grant``; codes and tokens are bound to their client.
 
 from __future__ import annotations
 
@@ -452,9 +452,6 @@ async def token_exchange(request: Request):
     except _DuplicateParam:
         return _oauth_error("invalid_request", "duplicate parameter")
     if is_form or data.get("resource") is not None:
-        client_id = data.get("client_id")
-        if client_id and await resolve_client(str(client_id)) is None:
-            return _oauth_error("invalid_client", "unknown client")
         return _oauth_token(data)
     body = _validate(TokenRequest, data)
 
