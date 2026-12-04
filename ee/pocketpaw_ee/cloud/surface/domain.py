@@ -68,6 +68,7 @@ class SurfaceKind(StrEnum):
     CODE = "code"  # /code — agent edits + runs code in the workspace
     BELT = "belt"  # /belt — the develop station (orient→develop→propose via gate)
     SHIP = "ship"  # /ship — the managed-deploy control plane (drive deploys via ship MCP verbs)
+    GAME = "game"  # /game — describe a living world; the agent composes it as a Pocket type="game"
     # Otherhand (/other-hand) — a notebook page the user handwrites on. The agent
     # READS the page as an image (the snapshot path arrives on ``SurfaceMeta``)
     # and writes/draws back onto it as vector primitives in a ``page-ops`` block.

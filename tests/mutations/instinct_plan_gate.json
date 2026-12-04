@@ -9,8 +9,8 @@
   {
     "label": "go loses the approval gate, stranding every proposal it can still create",
     "file": "ee/pocketpaw_ee/guards/abac.py",
-    "find": "        \"studio\",\n        \"sites\",\n        \"instinct\",\n    },",
-    "replace": "        \"studio\",\n        \"sites\",\n    },",
+    "find": "        \"studio\",\n        \"game\",\n        \"sites\",\n        \"instinct\",\n    },",
+    "replace": "        \"studio\",\n        \"game\",\n        \"sites\",\n    },",
     "tests": ["tests/cloud/test_plan_feature_gate.py"]
   }
 ]

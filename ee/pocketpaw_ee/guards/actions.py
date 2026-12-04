@@ -228,6 +228,11 @@ ACTIONS: dict[str, ActionRule] = {
     "fabric.read": ActionRule(WorkspaceRole.MEMBER, "workspace.insufficient_role"),
     "fabric.write": ActionRule(WorkspaceRole.MEMBER, "workspace.insufficient_role"),
     "fabric.admin": ActionRule(WorkspaceRole.ADMIN, "workspace.insufficient_role"),
+    # Game worlds — start / beat / poll a living world and seed the example
+    # pocket. MEMBER: playing is an everyday action; the ``game`` plan feature
+    # is the tier gate, not the role.
+    "game.read": ActionRule(WorkspaceRole.MEMBER, "workspace.insufficient_role"),
+    "game.write": ActionRule(WorkspaceRole.MEMBER, "workspace.insufficient_role"),
     # Sites — buying a PAID per-site plan commits the workspace to a recurring
     # charge, so it is not the same question as publishing.
     #

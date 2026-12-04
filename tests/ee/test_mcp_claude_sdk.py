@@ -36,6 +36,7 @@ from pocketpaw_ee.agent.mcp_servers.figma import SERVER_NAME as _FIGMA_MCP_SERVE
 from pocketpaw_ee.agent.mcp_servers.files import SERVER_NAME as _FILES_MCP_SERVER_NAME
 from pocketpaw_ee.agent.mcp_servers.foresight import SERVER_NAME as _FORESIGHT_MCP_SERVER_NAME
 from pocketpaw_ee.agent.mcp_servers.fx import SERVER_NAME as _FX_MCP_SERVER_NAME
+from pocketpaw_ee.agent.mcp_servers.game import SERVER_NAME as _GAME_MCP_SERVER_NAME
 from pocketpaw_ee.agent.mcp_servers.growth import SERVER_NAME as _GROWTH_MCP_SERVER_NAME
 from pocketpaw_ee.agent.mcp_servers.icons import SERVER_NAME as _ICONS_MCP_SERVER_NAME
 from pocketpaw_ee.agent.mcp_servers.inspo import SERVER_NAME as _INSPO_MCP_SERVER_NAME
@@ -111,6 +112,9 @@ def _strip_builtin_servers(result: dict) -> dict:
     # ``pocketpaw_media`` is always-on too — the bundled `studio` skill calls
     # image_generate / video_generate without an explicit opt-in.
     out.pop(_MEDIA_MCP_SERVER_NAME, None)
+    # ``pocketpaw_game`` is always-on too — the bundled `game` skill calls
+    # create_game_world without an explicit opt-in; /game scopes it by allow-list.
+    out.pop(_GAME_MCP_SERVER_NAME, None)
     # ``pocketpaw_stock`` is always-on too — the svelte-site authoring skills
     # call search_stock_images for site imagery without an explicit opt-in.
     # Pure read (free Pexels + Unsplash photo search), no identity.

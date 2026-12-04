@@ -1031,6 +1031,30 @@ class CloudMediaMcpProvider:
         return list(MEDIA_TOOL_IDS)
 
 
+class CloudGameMcpProvider:
+    """`pocketpaw.mcp_servers` — the GAME world-composition in-process server
+    (``pocketpaw_game``). Hosts ``create_game_world`` only.
+
+    Ambient (NOT in ``OPT_IN_MCP_SERVERS``), like media: the cloud chat agent
+    only sees in-process MCP servers, so the bundled ``game`` skill needs it
+    here. The /game surface profile allow-lists the tool id.
+    """
+
+    def build_server(self) -> tuple[str, Any] | None:
+        try:
+            from pocketpaw_ee.agent.mcp_servers.game import build_game_server
+
+            return build_game_server()
+        except ImportError:
+            # claude_agent_sdk not installed — no in-process servers at all.
+            return None
+
+    def tool_ids(self) -> list[str]:
+        from pocketpaw_ee.agent.mcp_servers.game import GAME_TOOL_IDS
+
+        return list(GAME_TOOL_IDS)
+
+
 class CloudSiteMediaMcpProvider:
     """`pocketpaw.mcp_servers` — the SITE-authoring media server
     (``pocketpaw_site_media``). Hosts ``generate_site_image`` and

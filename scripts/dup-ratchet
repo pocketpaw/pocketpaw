@@ -145,7 +145,7 @@ ROWS: list[tuple[str, str, tuple[str, ...], tuple[str, ...], int, str]] = [
     ),
     (
         "direct Soul.awaken/Soul.birth",
-        r"Soul\.(awaken|birth)\(",
+        r"\bSoul\.(awaken|birth)\(",
         ("*",),
         ("src/pocketpaw/soul/*",),
         4,

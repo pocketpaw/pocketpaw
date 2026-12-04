@@ -52,6 +52,7 @@ from pocketpaw_ee.cloud.surface.handlers import (
     code,
     concierge,
     files,
+    game,
     generic,
     home,
     knowledge,
@@ -391,6 +392,8 @@ class _McpToolIds(NamedTuple):
     timeline_allow: frozenset[str] | None = None
     # /studio/vector|photo|design — that app's edit_<app> verb, keyed by app.
     craft_allow: dict[str, frozenset[str]] | None = None
+    # /game — the deterministic create_game_world tool.
+    game_allow: frozenset[str] | None = None
 
 
 # Built lazily + memoized: pulling the EE mcp-server tool-id constants at module
@@ -449,6 +452,7 @@ def _load_mcp_tool_ids() -> _McpToolIds:
         from pocketpaw_ee.agent.mcp_servers.files import FILES_TOOL_IDS
         from pocketpaw_ee.agent.mcp_servers.foresight import FORESIGHT_TOOL_IDS
         from pocketpaw_ee.agent.mcp_servers.fx import FX_TOOL_IDS
+        from pocketpaw_ee.agent.mcp_servers.game import GAME_TOOL_IDS
         from pocketpaw_ee.agent.mcp_servers.icons import ICON_TOOL_IDS
         from pocketpaw_ee.agent.mcp_servers.inspo import INSPO_TOOL_IDS
         from pocketpaw_ee.agent.mcp_servers.loom import LOOM_TOOL_IDS
@@ -539,6 +543,7 @@ def _load_mcp_tool_ids() -> _McpToolIds:
             # would be filtered out here.
             timeline_allow=frozenset(TIMELINE_TOOL_IDS) | frozenset(SURFACES_TOOL_IDS),
             craft_allow={app: frozenset({tid}) for app, tid in CRAFT_TOOL_IDS.items()},
+            game_allow=frozenset(GAME_TOOL_IDS),
         )
     except Exception:  # noqa: BLE001 — degrade to no restriction, never break chat
         logger.warning(
@@ -641,6 +646,17 @@ def _studio_profile(_meta: SurfaceMeta) -> SurfaceProfile:
         ripple_mode="off",
         allow_mcp_tool_ids=_mcp_tool_ids().studio_allow,
         skill_names=frozenset({"studio"}),
+    )
+
+
+def _game_profile(_meta: SurfaceMeta) -> SurfaceProfile:
+    # Game: describe a living world, get a Pocket type="game". Ripple OFF so the
+    # agent calls create_game_world instead of drawing a ui-spec dashboard;
+    # scoped to the game MCP tool; the `game` skill carries vibe -> dials -> world.
+    return SurfaceProfile(
+        ripple_mode="off",
+        allow_mcp_tool_ids=_mcp_tool_ids().game_allow,
+        skill_names=frozenset({"game"}),
     )
 
 
@@ -1137,6 +1153,12 @@ SURFACES: list[SurfaceSpec] = [
         _route_for(SurfaceKind.SHIP),
         ship.build_preamble,
         profile_resolver=_ship_profile,
+    ),
+    SurfaceSpec(
+        SurfaceKind.GAME,
+        _route_for(SurfaceKind.GAME),
+        game.build_preamble,
+        profile_resolver=_game_profile,
     ),
     SurfaceSpec(
         SurfaceKind.OTHER_HAND,

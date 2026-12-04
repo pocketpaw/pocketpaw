@@ -361,6 +361,7 @@ class SetMemberRoutePermissionsRequest(BaseModel):
             "foresight",
             "sites",
             "belt",
+            "game",
             "decisions",
             "audit",
             "settings",
