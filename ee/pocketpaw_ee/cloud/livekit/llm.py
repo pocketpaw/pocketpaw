@@ -34,12 +34,13 @@ from collections.abc import AsyncIterator
 
 logger = logging.getLogger(__name__)
 
-_DEEPSEEK_URL = "https://api.deepseek.com/v1/chat/completions"
+_CHAT_PATH = "/v1/chat/completions"  # OpenAI-compatible; every non-Anthropic provider here
+_DEEPSEEK_URL = "https://api.deepseek.com" + _CHAT_PATH
 _ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
-_OPENAI_URL = "https://api.openai.com/v1/chat/completions"
+_OPENAI_URL = "https://api.openai.com" + _CHAT_PATH
 
 _DEEPGRAM_AGENT_URL = "wss://agent.deepgram.com/v1/agent/converse"
-_CLOUDFLARE_URL = "https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1/chat/completions"
+_CLOUDFLARE_URL = "https://api.cloudflare.com/client/v4/accounts/{account}/ai" + _CHAT_PATH
 
 _STREAM_PROVIDERS: tuple[tuple[str, str, str], ...] = (
     ("deepgram_agent", "DEEPGRAM_API_KEY", ""),
