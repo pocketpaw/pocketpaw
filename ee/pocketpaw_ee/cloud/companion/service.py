@@ -20,14 +20,11 @@
 
 from __future__ import annotations
 
-from typing import Literal
-
-from pydantic import BaseModel, Field
-
 from pocketpaw_ee.cloud._core.errors import ConflictError, NotFound, ValidationError
 from pocketpaw_ee.cloud.agents import service as agents_service
 from pocketpaw_ee.cloud.agents.domain import Agent
 from pocketpaw_ee.cloud.agents.dto import CreateAgentRequest
+from pocketpaw_ee.cloud.companion.dto import OnboardingAnswers
 from pocketpaw_ee.cloud.livekit.agent import _TTS_MODEL as DEFAULT_VOICE
 
 # Aura-2 English voices offered at onboarding. The bot's own default
@@ -50,16 +47,6 @@ _PERSONA = (
     "they tell you, check in on how they are doing, keep replies short and kind, and "
     "never pretend to be human."
 )
-
-
-class OnboardingAnswers(BaseModel):
-    """The three onboarding questions plus a name and a voice pick."""
-
-    name: str = Field(default="Paw", min_length=1, max_length=40)
-    energy: Literal["calm", "playful"]
-    tone: Literal["gentle", "straight"]
-    curiosity: Literal["steady", "curious"]
-    voice: str | None = None
 
 
 def ocean_from_answers(a: OnboardingAnswers) -> dict[str, float]:
@@ -107,6 +94,7 @@ async def ensure_companion_agent(
     Returns ``(agent, created)``. Answers on a repeat call are ignored: the soul
     already holds the pet's identity and onboarding is not an edit path.
     """
+    answers = OnboardingAnswers.model_validate(answers)
     existing = await companion_agent(workspace_id, user_id)
     if existing is not None:
         return existing, False

@@ -17,20 +17,21 @@ from fastapi import APIRouter, Depends
 from pocketpaw_ee.cloud._core.deps import current_user_id, current_workspace_id
 from pocketpaw_ee.cloud._core.errors import NotFound
 from pocketpaw_ee.cloud.companion import service
+from pocketpaw_ee.cloud.companion.dto import CompanionAgentResponse, OnboardingAnswers
 from pocketpaw_ee.cloud.license import require_license
 
 router = APIRouter(prefix="/companion", tags=["Companion"], dependencies=[Depends(require_license)])
 
 
-def _wire(agent: Any, created: bool) -> dict[str, Any]:
-    return {"agent_id": agent.id, "created": created, "voice": service.voice_of(agent)}
+def _wire(agent: Any, created: bool) -> CompanionAgentResponse:
+    return CompanionAgentResponse(agent_id=agent.id, created=created, voice=service.voice_of(agent))
 
 
 @router.get("/agent")
 async def get_companion_agent(
     workspace_id: str = Depends(current_workspace_id),
     user_id: str = Depends(current_user_id),
-) -> dict[str, Any]:
+) -> CompanionAgentResponse:
     agent = await service.companion_agent(workspace_id, user_id)
     if agent is None:
         raise NotFound("companion_agent")
@@ -39,10 +40,10 @@ async def get_companion_agent(
 
 @router.post("/agent")
 async def create_companion_agent(
-    body: service.OnboardingAnswers,
+    body: OnboardingAnswers,
     workspace_id: str = Depends(current_workspace_id),
     user_id: str = Depends(current_user_id),
-) -> dict[str, Any]:
+) -> CompanionAgentResponse:
     agent, created = await service.ensure_companion_agent(workspace_id, user_id, body)
     return _wire(agent, created)
 

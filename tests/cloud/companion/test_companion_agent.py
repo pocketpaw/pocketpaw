@@ -12,6 +12,7 @@ import pytest
 from pocketpaw_ee.cloud._core.errors import ValidationError
 from pocketpaw_ee.cloud.chat import agent_service
 from pocketpaw_ee.cloud.companion import service
+from pocketpaw_ee.cloud.companion.dto import OnboardingAnswers
 
 pytestmark = pytest.mark.usefixtures("mongo_db")
 
@@ -19,9 +20,9 @@ U1 = "a" * 24
 U2 = "b" * 24
 
 
-def _answers(**kw) -> service.OnboardingAnswers:
+def _answers(**kw) -> OnboardingAnswers:
     base = {"energy": "playful", "tone": "gentle", "curiosity": "curious"}
-    return service.OnboardingAnswers(**{**base, **kw})
+    return OnboardingAnswers(**{**base, **kw})
 
 
 @pytest.fixture
