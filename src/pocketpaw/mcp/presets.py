@@ -873,6 +873,18 @@ _PRESETS: list[MCPPreset] = [
         ],
         docs_url="https://github.com/PagerDuty/pagerduty-mcp-server",
     ),
+    MCPPreset(
+        id="logbrew",
+        name="LogBrew",
+        description="Errors, logs, traces, and releases from LogBrew (OAuth)",
+        icon="bug",
+        category="monitoring",
+        package="",
+        transport="http",
+        url="https://logbrew.co/mcp",
+        docs_url="https://docs.logbrew.co/guides/mcp",
+        oauth=True,
+    ),
     # ── Security / Identity ───────────────────────────────────────────────
     MCPPreset(
         id="auth0",
