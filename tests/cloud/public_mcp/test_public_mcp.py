@@ -27,6 +27,8 @@ from pocketpaw.api.oauth2.storage import OAuthStorage
 BASE = "https://api.example.test"
 RESOURCE = f"{BASE}/mcp"
 HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+METER: dict = {}
+POCKETS: dict = {}
 AUDIT_LOGGER = "pocketpaw_ee.cloud.public_mcp.audit"
 
 
@@ -71,7 +73,28 @@ def oauth(monkeypatch, tmp_path):
     )
     AUDIT.clear()
     mcp_server._hits.clear()
-    mcp_server._write_hits.clear()
+    METER.clear()
+
+    async def fake_try_spend(*, subject_type, subject_id, meter, amount=1, cap, day=None, **_):
+        key = (subject_type, subject_id, str(meter), day or "today")
+        if cap is None:
+            return True
+        if METER.get(key, 0) + amount > cap:
+            return False
+        METER[key] = METER.get(key, 0) + amount
+        return True
+
+    async def fake_refund(*, subject_type, subject_id, meter, amount, day):
+        key = (subject_type, subject_id, str(meter), day)
+        METER[key] = METER.get(key, 0) - amount
+
+    async def fake_pocket(pocket_id, user_id):
+        return POCKETS.get(pocket_id, {"engine": "html", "source": {"index.html": "<p>hi</p>"}})
+
+    monkeypatch.setattr("pocketpaw_ee.cloud.metering.service.try_spend", fake_try_spend)
+    monkeypatch.setattr("pocketpaw_ee.cloud.metering.service.refund", fake_refund)
+    monkeypatch.setattr("pocketpaw_ee.cloud.pockets.service.get", fake_pocket)
+    POCKETS.clear()
 
     def mint(
         token="ppat_" + "a" * 30,

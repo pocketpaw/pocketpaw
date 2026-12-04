@@ -1,7 +1,9 @@
 # publish_site: puts a site live through ``sites.service.publish_pocket`` and
 # returns its live URL, or "building" (with the previous live URL on a re-publish)
 # while the publish's build is still in flight, per ``sites_view.site_status``.
-# It never passes ``purchase_authorized``, so the publish cannot start a recurring
+# Before publishing it runs ``publish_safety.check`` (no password or card fields,
+# no well-known brand in the name, slug, host or page title) and refuses with the
+# reasons. It never passes ``purchase_authorized``, so the publish cannot start a recurring
 # charge. Another workspace's site is "not found".
 
 from mcp.server.fastmcp import Context
@@ -28,8 +30,14 @@ async def run(pctx, site_id: str) -> CallToolResult:
     site = await find_site(pctx.workspace_id, site_id)
     if site is None:
         return error_result("Site not found.")
+    from pocketpaw_ee.cloud.pockets import service as pockets_service
+    from pocketpaw_ee.cloud.public_mcp import publish_safety
     from pocketpaw_ee.sites import service as sites_service
 
+    pocket = await pockets_service.get(site.pocket_id, pctx.user_id)
+    reasons = publish_safety.check(site, pocket)
+    if reasons:
+        return error_result("This site can't be published from here. " + " ".join(reasons))
     try:
         doc = await sites_service.publish_pocket(
             workspace_id=pctx.workspace_id, user_id=pctx.user_id, pocket_id=site.pocket_id

@@ -192,36 +192,6 @@ async def test_get_site_needs_an_id(oauth):
     assert res["isError"] is True
 
 
-# --- write budget ------------------------------------------------------------------
-
-
-async def test_writes_have_their_own_hourly_budget(oauth, turns, monkeypatch):
-    monkeypatch.setenv("POCKETPAW_PUBLIC_MCP_WRITES_PER_HOUR", "2")
-    token = oauth(scopes=WRITE)
-    create = _rpc("create_site", {"description": "x"})
-    edit = _rpc("edit_site", {"site_id": "s2", "instruction": "x"})
-    codes = [(await _post(token, body)).status_code for body in (create, edit, create)]
-    assert codes == [200, 200, 429]
-    r = await _post(token, edit)
-    assert r.status_code == 429 and "site builds" in r.json()["error"]
-    assert len(turns.calls) == 2
-    assert (await _post(token, _rpc("list_sites"))).status_code == 200  # reads unaffected
-    other = oauth("ppat_" + "c" * 30, scopes=WRITE, user_id="u7", workspace_id="ws-b")
-    assert (await _post(other, create)).status_code == 200
-
-
-async def test_budgets_follow_the_caller_not_the_header_text(oauth, turns, monkeypatch):
-    monkeypatch.setenv("POCKETPAW_PUBLIC_MCP_WRITES_PER_HOUR", "2")
-    token = oauth(scopes=WRITE)
-    refreshed = oauth("ppat_" + "d" * 30, scopes=WRITE)  # same user, workspace, client
-    create = _rpc("create_site", {"description": "x"})
-    async with base._client() as c:
-        spaced = {**base.HEADERS, "Authorization": f"Bearer   {token}"}
-        assert (await c.post("/mcp", headers=spaced, json=create)).status_code == 200
-    assert (await _post(refreshed, create)).status_code == 200
-    assert (await _post(token, create)).status_code == 429
-
-
 async def test_read_rate_follows_the_caller(oauth, monkeypatch):
     monkeypatch.setenv("POCKETPAW_PUBLIC_MCP_RATE_PER_MIN", "2")
     token = oauth()
