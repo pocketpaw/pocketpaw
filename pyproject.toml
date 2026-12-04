@@ -94,7 +94,7 @@ dependencies = [
     # soul_protocol.engine.journal for fleet installer event emission (#947).
     # Promoted from optional extra to base dep in v0.3.1 integration work;
     # the runtime now takes a hard dependency on the journal primitives.
-    "soul-protocol[engine]>=0.3.1",
+    "soul-protocol[engine]>=0.5.0",
     # NOTE: livekit-agents / livekit-plugins-deepgram moved to ee/pyproject.toml
     # in the OSS-EE split (Phase 4) — only ee/pocketpaw_ee/cloud/livekit imports them.
     "cel-python>=0.5.0",
@@ -268,7 +268,7 @@ memory = [
     "ollama>=0.6.1",
 ]
 soul = [
-    "soul-protocol[engine]>=0.3.0",
+    "soul-protocol[engine]>=0.5.0",
 ]
 
 # --- Channel extras ---
@@ -383,7 +383,7 @@ all-tools = [
     # graph
     "networkx>=3.0",
     # soul
-    "soul-protocol[engine]>=0.3.0",
+    "soul-protocol[engine]>=0.5.0",
 ]
 all-backends = [
     "pocketpaw[openai-agents,google-adk,copilot-sdk,deep-agents,litellm,pydantic-ai]",
@@ -419,7 +419,7 @@ all = [
     "sarvamai>=0.1.25",
     "mcp>=1.0.0",
     # soul
-    "soul-protocol[engine]>=0.3.0",
+    "soul-protocol[engine]>=0.5.0",
     # backends
     "openai-agents>=0.2.0",
     "google-adk>=1.0.0",
@@ -669,7 +669,9 @@ exclude-newer = "2026-08-10T00:00:00Z"
 # above left us ~65 releases behind. This still enforces the 7-day minimum
 # release age for the SDK alone; bump it with the SDK, keep it 7+ days back.
 # Both pyproject files carry the same value so the two locks agree.
-exclude-newer-package = { claude-agent-sdk = "2026-09-20T00:00:00Z" }
+# soul-protocol gets its own floor for the same reason: 0.5.0 (game profiles)
+# shipped 2026-10-28, after the global date. Keep it 7+ days back.
+exclude-newer-package = { claude-agent-sdk = "2026-09-20T00:00:00Z", soul-protocol = "2026-10-29T00:00:00Z" }
 
 [tool.uv.sources]
 pocketpaw-ee = { path = "ee", editable = true }

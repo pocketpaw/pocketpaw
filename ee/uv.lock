@@ -12,6 +12,7 @@ exclude-newer = "2026-08-10T00:00:00Z"
 
 [options.exclude-newer-package]
 claude-agent-sdk = "2026-09-20T00:00:00Z"
+soul-protocol = "2026-10-29T00:00:00Z"
 
 [[package]]
 name = "aiofiles"
@@ -4715,7 +4716,7 @@ wheels = [
 
 [[package]]
 name = "soul-protocol"
-version = "0.4.0"
+version = "0.5.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
@@ -4724,9 +4725,9 @@ dependencies = [
     { name = "pyyaml" },
     { name = "rich" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/22/b4/95da7a0390760ffabaf283f6466208078196743bdfa1eddae500ea301c9d/soul_protocol-0.4.0.tar.gz", hash = "sha256:8fce98358b87a19a1a1ac09263e2ed72d3c2c8063820660a43072b912227e699", size = 2387198, upload-time = "2026-04-29T18:18:10.917Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/75/a5/04847091f6cce90b3e9e32bbcfb460f3f7d4abaa92138bb5b64511f08263/soul_protocol-0.5.0.tar.gz", hash = "sha256:ebf1d09ca4fa9910aced3e4e33713889c0e7b984939fd4356692246f0c53035a", size = 2786403, upload-time = "2026-10-28T07:23:42.942Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/7b/9f/55f611207116979e11edef6eb9726626e25b825b57e2c3cf7c84b67479f7/soul_protocol-0.4.0-py3-none-any.whl", hash = "sha256:36afcc38f96cf2269e08e8e3c2dc699b03b5e2dacecaa01360f1e6e14bbf6e13", size = 385175, upload-time = "2026-04-29T18:18:09.622Z" },
+    { url = "https://files.pythonhosted.org/packages/c5/fb/2b9091cfa37ad6e9d516bd4604908de8341d03c87d69fecc6dab220ec289/soul_protocol-0.5.0-py3-none-any.whl", hash = "sha256:001d5b8d8ff7c6264585f37ebccc370a4ad07caf806043ea72e241364573b8fe", size = 556681, upload-time = "2026-10-28T07:23:40.995Z" },
 ]
 
 [[package]]
