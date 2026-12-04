@@ -227,7 +227,7 @@
   {
     "label": "DCR per-IP registration limit removed",
     "file": "src/pocketpaw/api/v1/oauth2.py",
-    "find": "    if not _dcr_allow(_client_ip(request)):",
+    "find": "    if not _dcr_allow(bucket):",
     "replace": "    if False:",
     "tests": [
       "tests/test_oauth_dcr.py"
