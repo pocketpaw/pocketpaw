@@ -218,7 +218,8 @@ async def run_turn(
     ``on_reply(text, interrupted)`` runs at the end with what the user heard: the
     whole reply after playback, or the bot's ``heard`` text when ``wait_barge`` fired
     first (the stream is then cancelled and playback is not waited for). Callback
-    errors are logged, never raised.
+    errors are logged, never raised. A turn cancelled mid-reply (the room ending) still
+    hands what it said to ``on_reply`` as interrupted, in the background.
     """
     turn_id, t_final = utt["turn_id"], float(utt["t_final"])
     await publish({"type": "turn_start", "ask_id": turn_id})
@@ -254,14 +255,23 @@ async def run_turn(
             )
         await start_card()
         if spoken:
-            await wait_done(turn_id)
+            try:
+                await wait_done(turn_id)
+            except Exception:  # a Redis blip: count the reply as played, never lose it
+                logger.warning("companion: playback wait failed for %s", turn_id, exc_info=True)
 
-    barge = await _unless(answer(), wait_barge(turn_id) if wait_barge else None)
+    try:
+        barge = await _unless(answer(), wait_barge(turn_id) if wait_barge else None)
+    except asyncio.CancelledError:
+        # The room is ending mid-reply (hang-up, time limit): keep what was said.
+        if spoken and on_reply is not None:
+            _spawn(on_reply(" ".join(spoken), True))
+        raise
     await start_card()  # after a cut: a marker that fully streamed before it still counts
     reply = " ".join(spoken) if barge is None else str(barge.get("heard") or "")
+    await emit_state("listening")  # before the persist, so the UI flips with the voice
     if on_reply is not None:
         await _quietly(on_reply(reply, barge is not None), "on_reply", turn_id)
-    await emit_state("listening")
     metrics = {
         "turn_id": turn_id,
         "agent_first_token_ms": first_token_ms,
@@ -369,14 +379,14 @@ class _VoiceBrain:
                 logger.warning("companion: soul recall failed", exc_info=True)
         return inst.agent_name or "", persona, list(memories or [])
 
-    async def deltas(self, text: str) -> AsyncIterator[str]:
+    async def _prepare(self, text: str) -> tuple[dict[str, Any], str, str]:
+        """Persist the user message and build the prompt: ``(turn, system, user)``."""
         from pocketpaw_ee.cloud.chat import message_service
         from pocketpaw_ee.cloud.chat.agent_service import (
             load_history_for_scope,
             resolve_scope_context,
             session_key_for,
         )
-        from pocketpaw_ee.cloud.livekit.llm import stream_text
 
         ctx = await resolve_scope_context(
             scope="session",
@@ -398,7 +408,7 @@ class _VoiceBrain:
             ),
             self._soul_context(ctx.target_agent_id, text),
         )
-        self._turn = {
+        turn = {
             "ctx": ctx,
             "session_key": session_key,
             "history": history,
@@ -408,6 +418,16 @@ class _VoiceBrain:
         system, user = build_voice_prompt(
             agent_name=name, persona=persona, memories=memories, history=history, text=text
         )
+        return turn, system, user
+
+    async def deltas(self, text: str) -> AsyncIterator[str]:
+        from pocketpaw_ee.cloud.livekit.llm import stream_text
+
+        # Shielded: a barge-in during the prelude must not lose the user's words.
+        prep = asyncio.ensure_future(self._prepare(text))
+        prep.add_done_callback(_log_task_error)
+        turn, system, user = await asyncio.shield(prep)
+        self._turn = turn  # only once this turn is still live; a cut prelude sets nothing
         async for delta in stream_text(
             system, user, max_tokens=_VOICE_MAX_TOKENS, prefer="cloudflare"
         ):

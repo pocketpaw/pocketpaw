@@ -513,6 +513,91 @@ class TestBargeIn:
             await task
 
 
+class TestReplyNeverLost:
+    async def test_room_ending_mid_playback_still_keeps_what_was_said(self):
+        playing = asyncio.Event()
+
+        async def wait_done(_turn_id):
+            playing.set()
+            await asyncio.Event().wait()
+
+        t = _Turn(_aiter(["Bye for now."]), wait_done=wait_done)
+        task = t.start()
+        await asyncio.wait_for(playing.wait(), 1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        for _ in range(3):
+            await asyncio.sleep(0)
+        assert t.replies == [("Bye for now.", True)]
+
+    async def test_a_failed_playback_wait_still_persists_the_whole_reply(self):
+        t = _Turn(_aiter(["All done."]), wait_done=AsyncMock(side_effect=TimeoutError("socket")))
+        await asyncio.wait_for(t.start(), 1)
+        assert t.replies == [("All done.", False)]
+        assert t.states[-1] == "listening"
+
+    async def test_barge_during_the_prelude_still_persists_the_user_message(self):
+        from pocketpaw_ee.cloud.chat import agent_service, message_service
+
+        persisting, release = asyncio.Event(), asyncio.Event()
+        persisted: list[str] = []
+
+        async def slow_persist(**kw):
+            persisting.set()
+            await release.wait()
+            persisted.append(kw["content"])
+            return "m1"
+
+        brain = companion._VoiceBrain("ws1", "u1", "sess1")
+        with (
+            patch.object(
+                agent_service, "resolve_scope_context", new=AsyncMock(return_value=_ctx())
+            ),
+            patch.object(agent_service, "load_history_for_scope", new=AsyncMock(return_value=[])),
+            patch.object(agent_service, "session_key_for", return_value="sk"),
+            patch.object(message_service, "persist_user_message_for_scope", new=slow_persist),
+            patch.object(brain, "_soul_context", new=AsyncMock(return_value=("", "", []))),
+        ):
+            t = _Turn(brain.deltas("I'm tired"))
+            task = t.start()
+            await asyncio.wait_for(persisting.wait(), 1)
+            t.barge.set_result({"text": "any advice", "heard": ""})
+            await asyncio.wait_for(task, 1)
+            release.set()
+            for _ in range(5):
+                await asyncio.sleep(0)
+        assert persisted == ["I'm tired"]
+        assert brain._turn == {}  # the cut turn never claims the next turn's context
+
+
+class _Synth:
+    def __init__(self, frames):
+        self.frames = frames
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_exc):
+        return False
+
+    async def __aiter__(self):
+        for f in self.frames:
+            yield SimpleNamespace(frame=f)
+
+
+async def test_speak_records_each_sentence_heard_once():
+    bot = _bot(None)
+    bot._turns["t1"] = {"turn_id": "t1", "tts_chars": 0}
+    bot._speaking_ask_id = "t1"
+    bot._tts = SimpleNamespace(synthesize=lambda _text: _Synth(["f1", "f2"]))
+    bot._audio_source = SimpleNamespace(capture_frame=AsyncMock())
+    await bot._speak("Hello.")
+    await bot._speak("How are you?")
+    assert bot._turns["t1"]["heard"] == ["Hello.", "How are you?"]
+    assert bot._audio_source.capture_frame.await_count == 4
+
+
 @pytest.mark.parametrize(
     ("text", "barges"),
     [
