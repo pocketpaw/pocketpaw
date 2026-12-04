@@ -100,6 +100,11 @@ _GOODBYE_LEAD_SECONDS = 6  # the goodbye starts this long before the budget runs
 MIN_SESSION_SECONDS = 15  # with less than this left, a new room is refused
 
 
+def _usable(left: int) -> int:
+    """Seconds a new room could actually get: 0 under ``MIN_SESSION_SECONDS``."""
+    return left if left >= MIN_SESSION_SECONDS else 0
+
+
 def _voice_limit() -> CloudError:
     return CloudError(402, "billing.voice_limit", "Voice limit: daily voice minutes used up")
 
@@ -719,12 +724,13 @@ async def _refund_unused(room: str, seconds: int, day: str, created: float, ende
 
     try:
         raw = await get_redis().get(REDIS_JOINED_KEY.format(room=room))
+        joined = float(raw) if raw else None
     except Exception:
         logger.warning(
             "companion: join time unreadable for %s, keeping it all", room, exc_info=True
         )
         return
-    used = 0 if not raw else min(seconds, max(0, round(ended - max(float(raw), created))))
+    used = 0 if joined is None else min(seconds, max(0, round(ended - max(joined, created))))
     try:
         await metering_service.refund(
             subject_type="user",
@@ -957,7 +963,8 @@ async def get_companion_voice_budget(
     return {
         "seconds_per_day": cap,
         "seconds_used": used,
-        "seconds_left": None if cap is None else max(0, cap - used),
+        # Under the minimum a room is refused, so report 0 and the UI disables Talk.
+        "seconds_left": None if cap is None else _usable(cap - used),
         "resets_at": midnight + timedelta(days=1),
     }
 

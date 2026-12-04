@@ -18,20 +18,20 @@ played out the inherited ``_signal_done`` pushes ``livekit:ask:done:{turn_id}``,
 and the bot RPUSHes one metrics JSON line onto ``livekit:companion:metrics:{room}``
 (also logged).
 
-Barge-in: while a turn is live (thinking or talking), an interim or final
-transcript that ``is_barge_in`` accepts stops the voice here at once
-(``_stop_speaking``), then RPUSHes ``{text, heard}`` onto
-``livekit:companion:barge:{turn_id}``; ``heard`` is the turn's sentences whose
-audio had started, the half-spoken one included. It also pushes the done key with
-``{interrupted, heard}`` instead of ``1``, so an API whose barge watch failed (or
-that never got the notice) still ends the turn as cut, within its playback wait.
-Later ``say`` / ``say_end`` for that turn are dropped. When the first human joins the
-bot sets ``livekit:companion:joined:{room}`` (wall-clock seconds, ``SET NX``); the API
-meters the user's voice time from it. The bot exits once the room
-has emptied, or when nobody joined within ``JOIN_TIMEOUT_SECONDS``. While speaking, the heard
-text so far is kept in ``livekit:companion:heard:{turn_id}`` for a turn the room
-ends mid-reply. An interim made only of backchannel words or phrases ("uh huh",
-"I see", "got it") or under ``BARGE_IN_MIN_CHARS`` letters never barges in.
+Barge-in: while a turn is live (thinking or talking), an interim or final transcript
+that ``is_barge_in`` accepts stops the voice here at once (``_stop_speaking``), then
+RPUSHes ``{text, heard}`` onto ``livekit:companion:barge:{turn_id}``; ``heard`` is the
+turn's sentences whose audio had started, the half-spoken one included. It also pushes
+the done key with ``{interrupted, heard}`` instead of ``1``, so an API whose barge watch
+failed (or that never got the notice) still ends the turn as cut, within its playback
+wait. Later ``say`` / ``say_end`` for that turn are dropped. When the first human joins
+the bot sets ``livekit:companion:joined:{room}`` (wall-clock seconds, ``SET NX``,
+retried each second until it lands); the API meters the user's voice time from it. The
+bot exits once the room has emptied, or when nobody joined within
+``JOIN_TIMEOUT_SECONDS``. While speaking, the heard text so far is kept in
+``livekit:companion:heard:{turn_id}`` for a turn the room ends mid-reply. An interim
+made only of backchannel words or phrases ("uh huh", "I see", "got it") or under
+``BARGE_IN_MIN_CHARS`` letters never barges in.
 
 The subprocess has no Mongo and no realtime bus; state events are the API's job.
 Timestamps are wall-clock ``time.time()`` on the same host, so cross-process
@@ -130,7 +130,8 @@ class CompanionVoiceAgent(CallMeetingAgent):
     async def _monitor_room(self) -> None:
         """End once the room has had a human and then none for ``_EMPTY_GRACE_SECONDS``,
         or never had one within ``JOIN_TIMEOUT_SECONDS``."""
-        had_human = False
+        had_human = marked = False
+        joined_at: float | None = None
         empty_since: float | None = None
         started = time.time()
         while self._running:
@@ -139,8 +140,11 @@ class CompanionVoiceAgent(CallMeetingAgent):
             if room is not None:
                 humans = sum(1 for pid in room.remote_participants if pid != BOT_IDENTITY)
             if humans:
-                if not had_human:
-                    await self._record_joined()
+                # The mark keeps the first join time and is retried every tick until it
+                # lands: without it the API refunds the whole session.
+                joined_at = joined_at or time.time()
+                if not marked:
+                    marked = await self._record_joined(joined_at)
                 had_human, empty_since = True, None
             elif had_human:
                 empty_since = empty_since or time.time()
@@ -156,16 +160,21 @@ class CompanionVoiceAgent(CallMeetingAgent):
                 return
             await asyncio.sleep(1)
 
-    async def _record_joined(self) -> None:
-        """Note when the human joined (once, ``SET NX``): voice time is metered from it."""
+    async def _record_joined(self, joined_at: float | None = None) -> bool:
+        """Note when the human joined (``SET NX``): voice time is metered from it.
+
+        True once the mark is stored (or was already there); False to retry later.
+        """
         redis = await self._get_redis()
         if redis is None:
-            return
+            return False
         try:
             key = REDIS_JOINED_KEY.format(room=self.room_name)
-            await redis.set(key, str(time.time()), nx=True, ex=_REDIS_TTL)
+            await redis.set(key, str(joined_at or time.time()), nx=True, ex=_REDIS_TTL)
         except Exception as exc:
-            logger.warning("Companion: could not record the join time: %s", exc)
+            logger.warning("Companion: could not record the join time, will retry: %s", exc)
+            return False
+        return True
 
     # -- STT -> utterance hand-off -----------------------------------------
 

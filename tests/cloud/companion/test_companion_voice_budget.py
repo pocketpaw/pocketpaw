@@ -400,6 +400,61 @@ async def test_a_failed_open_hands_the_reservation_back(cap, redis):
     assert await _used(U1) == 0
 
 
+async def test_a_failed_join_mark_is_retried_and_the_session_is_charged(cap, redis):
+    """A Redis blip at join must not make the session free: the bot retries the SET."""
+    room = f"companion-{U1}-retry"
+    bot = CompanionVoiceAgent(room, "tok")
+    real_set = redis.set
+    calls = {"n": 0}
+
+    async def flaky_set(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise ConnectionError("redis blip")
+        return await real_set(*args, **kwargs)
+
+    redis.set = flaky_set
+    bot._get_redis = AsyncMock(return_value=redis)
+    bot._running = True
+    bot._rtc_room = SimpleNamespace(remote_participants={"human": object()})
+    bot._disconnect_rtc = AsyncMock()
+    task = asyncio.ensure_future(bot._monitor_room())  # ticks every 1 s
+    for _ in range(300):
+        await asyncio.sleep(0.01)
+        if calls["n"] >= 2:
+            break
+    await asyncio.sleep(0.05)
+    bot._running = False
+    await asyncio.wait_for(task, 3)
+    assert calls["n"] == 2  # failed once, retried once, then stopped
+    mark = await redis.get(REDIS_JOINED_KEY.format(room=room))
+    assert mark is not None
+
+    # The API sees the mark and keeps the used part charged (not a free session).
+    redis.set = real_set
+    now = time.time()
+    companion._rooms[room] = (
+        SimpleNamespace(returncode=0),
+        asyncio.ensure_future(asyncio.sleep(60)),
+    )
+    companion._reserved[room] = (RESERVED, metering.today(), now - 40)
+    await _charge(U1, RESERVED)
+    await redis.set(REDIS_JOINED_KEY.format(room=room), str(now - 30))  # as if joined 30 s ago
+    with patch("livekit.api.LiveKitAPI", side_effect=RuntimeError("no livekit here")):
+        await companion.end_room(room)
+    assert 29 <= await _used(U1) <= 31
+
+
+async def test_a_malformed_join_mark_keeps_the_charge_and_still_tears_down(cap, redis):
+    room = f"companion-{U1}-badmark"
+    await _register(redis, room, joined_ago=None)
+    await redis.set(REDIS_JOINED_KEY.format(room=room), "not-a-time")
+    with patch("livekit.api.LiveKitAPI", side_effect=RuntimeError("no livekit here")):
+        await companion.end_room(room)
+    assert room not in companion._rooms
+    assert await _used(U1) == RESERVED
+
+
 async def test_bot_marks_the_first_join_once(redis):
     bot = CompanionVoiceAgent(f"companion-{U1}-mark", "tok")
     bot._get_redis = AsyncMock(return_value=redis)
@@ -457,3 +512,22 @@ def test_budget_route_is_owner_scoped_through_the_session_user():
     assert route.methods == {"GET"}
     deps = {d.call for d in route.dependant.dependencies}
     assert companion.current_user in deps and companion.current_workspace_id in deps
+
+
+async def test_budget_reports_zero_under_the_minimum_session(cap, redis):
+    await _charge(U1, 600 - companion.MIN_SESSION_SECONDS + 1)  # 14 s left: a room is refused
+    out = await companion.get_companion_voice_budget(
+        user=SimpleNamespace(id=U1), workspace_id="ws1"
+    )
+    assert out["seconds_left"] == 0
+    await metering.refund(
+        subject_type="user",
+        subject_id=U1,
+        meter=companion.VOICE_METER,
+        amount=1,
+        day=metering.today(),
+    )
+    out = await companion.get_companion_voice_budget(
+        user=SimpleNamespace(id=U1), workspace_id="ws1"
+    )
+    assert out["seconds_left"] == companion.MIN_SESSION_SECONDS
