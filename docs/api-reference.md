@@ -12433,11 +12433,13 @@ without the field, is refused.
 - The token's user is inactive or no longer a member of the workspace: `401`.
 - `GET /mcp`: `405` (`Allow: POST`). Responses are stateless JSON; there is no
   SSE stream.
-- More than `POCKETPAW_PUBLIC_MCP_RATE_PER_MIN` requests a minute on one token
-  (default `60`, per web process): `429` with `Retry-After: 60`.
+- More than `POCKETPAW_PUBLIC_MCP_RATE_PER_MIN` requests a minute from one caller
+  (default `60`, per web process): `429` with `Retry-After: 60`. A caller is the
+  token's user, workspace and client, so a refreshed token or a re-spaced header
+  shares the same budget.
 - A body over `POCKETPAW_PUBLIC_MCP_MAX_BODY_BYTES` (default `1000000`): `413`.
 - More than `POCKETPAW_PUBLIC_MCP_WRITES_PER_HOUR` calls of `create_site` and
-  `edit_site` combined in an hour on one token (default `5`, per web process):
+  `edit_site` combined in an hour from one caller (default `5`, per web process):
   `429` with `Retry-After: 3600` and a plain message. Reads are not counted.
 
 The endpoint sends no CORS headers: it is for server-side MCP clients.
@@ -12456,7 +12458,9 @@ summary followed by structured content. No tool returns a site's page content.
 | `get_site` | `site_id`, or `build_id` from `create_site` | `{id, name, status, preview_url, live_url, build_error}`, plus `build_id` when asked by build |
 | `open_in_paw_os` | `site_id` (optional) | `{"url": ...}`, the Paw OS sites page or that site's page |
 
-`status` is one of `building`, `ready`, `failed`, `published`. `preview_url` is
+`status` is one of `building`, `waiting`, `ready`, `failed`, `published`.
+`waiting` means the agent's run stopped on a question; the summary says to
+finish it in Paw OS and gives the link. `preview_url` is
 the site's page in Paw OS (`POCKETPAW_FRONTEND_BASE_URL/sites/<id>`). Names are
 one line, capped at 120 characters. A URL is returned only when it is `https`
 (or `http` on a loopback host); otherwise the field is `null`. A site in
@@ -12469,8 +12473,8 @@ agent is still writing (`generation` `generating` or `waiting`) reads as
 | Tool | Scope | Annotations | Arguments | Structured content |
 |------|-------|-------------|-----------|--------------------|
 | `create_site` | `sites:write` | not read-only, not destructive, closed world | `description`, `name` (optional) | `{"build_id": ..., "site_id": ..., "status": "building"}` |
-| `edit_site` | `sites:write` | not read-only, not destructive, closed world | `site_id`, `instruction` | `{"site_id": ..., "status": "building"}` |
-| `publish_site` | `sites:publish` | destructive, open world | `site_id` | `{"site_id": ..., "live_url": ..., "status": ...}` |
+| `edit_site` | `sites:write` | destructive (it rewrites the draft), closed world | `site_id`, `instruction` | `{"site_id": ..., "status": "building"}` |
+| `publish_site` | `sites:publish` | destructive, open world | `site_id` | `{"site_id": ..., "live_url": ..., "status": ...}`, plus `previous_live_url` while building |
 
 `create_site` and `edit_site` start our site agent through
 `public_mcp.agent_run.start_site_run`, which opens a fresh chat session and starts
@@ -12482,17 +12486,33 @@ returns at once with a `build_id` (the run's chat session id) and `site_id: null
 unless the site already exists. `get_site` takes that `build_id`: it checks the
 session belongs to the token's workspace, then finds the site the agent stamped
 with it (`Site.generation_session_id`). Until that site exists it answers
-`status: building` with no links and "still starting; call get_site again". A
-build in another workspace answers "Site not found.". `edit_site` runs the agent on the site's pocket (the
+`status: building` with no links and "still starting; call get_site again", or
+`waiting` / `failed` once the run stopped on a question or ended without a site
+(`sites.generation.session_state`). A build in another workspace answers "Site
+not found.".
+
+`description` and `instruction` are capped at 10,000 characters. The run-start
+gates are checked before the session is opened, and a session whose turn is
+refused is deleted again.
+
+Runs started here carry `origin: "public_mcp"` on the run spec. The tools set
+that in code; no request field can. The executor resolves those runs headless.
+The sites preamble never asks the user, never proposes styles and never
+publishes. The run's tool set also loses the agent's publish tool, `ask_user`
+and `propose_styles` (`surface.service.HEADLESS_DENY_TOOL_IDS`). So
+`create_site("... and make it live")` builds a draft, and only `publish_site`
+with `sites:publish` can put it live. `edit_site` runs the agent on the site's pocket (the
 sites edit surface).
 
 `publish_site` calls `sites.service.publish_pocket` without
 `purchase_authorized`, so it never starts a recurring charge, and returns the
-live URL with `status: "published"`. When the publish's build is still queued it
-returns `live_url: null` and `status: "building"`; `get_site` shows the URL later. The pre-publish checks still apply.
+live URL with `status: "published"`. While the publish's build is still in flight
+(the same status rule `get_site` uses) it returns `live_url: null`,
+`status: "building"` and, on a re-publish, `previous_live_url`, the address that
+keeps serving the old version until the build finishes. The pre-publish checks still apply.
 
 A refused run or publish (out of credits, plan without Paw Sites, the daily run
-limit, the pre-publish checks) answers one plain sentence with `isError: true`
+limit, a build already running, the pre-publish checks) answers one plain sentence with `isError: true`
 and, for the first three, the Paw OS billing link
 (`POCKETPAW_FRONTEND_BASE_URL/settings/billing`). Error codes, raw messages and
 stack text are never returned. Image and video generation is not exposed.
