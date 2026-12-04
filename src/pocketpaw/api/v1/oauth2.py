@@ -7,7 +7,13 @@
 # The same ``_issuer()`` feeds the metadata ``issuer`` and the RFC 9207 ``iss`` on every
 # authorize redirect, so the two always match. ``resource`` (RFC 8707) rides the
 # consent form into the auth code; its hidden input only renders when set, so the
-# desktop consent page is unchanged.
+# desktop consent page is unchanged. Every reflected value on the consent page is
+# HTML-escaped.
+#
+# /oauth/token and /oauth/revoke take JSON (the desktop client) or
+# application/x-www-form-urlencoded (RFC 6749 clients such as MCP hosts). A
+# request that is form-encoded or carries ``resource`` gets RFC 6749 errors
+# (``{"error", "error_description"}``); plain JSON keeps ``{"detail": ...}``.
 
 from __future__ import annotations
 
@@ -17,7 +23,9 @@ import os
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from pydantic import ValidationError
 
 from pocketpaw.api.oauth2.models import SITES_SCOPES
 from pocketpaw.api.v1.schemas.oauth2 import RevokeRequest, TokenRequest
@@ -107,21 +115,22 @@ async def authorize(
     if client is None or not client.matches_redirect_uri(redirect_uri):
         raise HTTPException(status_code=400, detail="Invalid authorization request")
 
-    scope_badges = " ".join(f'<span class="scope">{s}</span>' for s in scope.split())
+    esc = html.escape
+    scope_badges = " ".join(f'<span class="scope">{esc(s)}</span>' for s in scope.split())
 
     page = _CONSENT_HTML.format(
-        client_name=client.client_name,
-        client_id=client_id,
-        redirect_uri=redirect_uri,
-        scope=scope,
+        client_name=esc(client.client_name),
+        client_id=esc(client_id),
+        redirect_uri=esc(redirect_uri),
+        scope=esc(scope),
         scope_badges=scope_badges,
-        code_challenge=code_challenge,
-        code_challenge_method=code_challenge_method,
-        state=state,
+        code_challenge=esc(code_challenge),
+        code_challenge_method=esc(code_challenge_method),
+        state=esc(state),
         resource_input=(
             ""
             if resource is None
-            else f'\n<input type="hidden" name="resource" value="{html.escape(resource)}">'
+            else f'\n<input type="hidden" name="resource" value="{esc(resource)}">'
         ),
     )
     return HTMLResponse(page)
@@ -182,10 +191,80 @@ async def authorize_consent(request: Request):
     return RedirectResponse(f"{redirect_uri}?{urlencode(params)}", status_code=302)
 
 
-@router.post("/oauth/token")
-async def token_exchange(body: TokenRequest):
+_FORM = "application/x-www-form-urlencoded"
+# Internal error strings -> RFC 6749 section 5.2 codes.
+_GRANT_ERRORS = {
+    "invalid_code",
+    "code_already_used",
+    "code_expired",
+    "client_mismatch",
+    "redirect_uri_mismatch",
+    "invalid_code_verifier",
+    "invalid_refresh_token",
+}
+
+
+def _oauth_error(error: str, description: str = "") -> JSONResponse:
+    """RFC 6749 error response. ``invalid_client`` is 401, the rest 400."""
+    if error in _GRANT_ERRORS:
+        error, description = "invalid_grant", description or error
+    content = {"error": error}
+    if description:
+        content["error_description"] = description
+    return JSONResponse(
+        status_code=401 if error == "invalid_client" else 400,
+        content=content,
+        headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+    )
+
+
+async def _read_body(request: Request) -> tuple[dict, bool]:
+    """Return (fields, is_form). JSON parse failures raise FastAPI's usual 422."""
+    if request.headers.get("content-type", "").split(";")[0].strip() == _FORM:
+        form = await request.form()
+        return {k: str(v) for k, v in form.items()}, True
+    try:
+        data = await request.json()
+    except ValueError:
+        raise RequestValidationError(
+            [{"type": "json_invalid", "loc": ("body", 0), "msg": "JSON decode error"}]
+        )
+    if not isinstance(data, dict):
+        raise RequestValidationError(
+            [{"type": "model_type", "loc": ("body",), "msg": "Input should be an object"}]
+        )
+    return data, False
+
+
+def _validate(model, data: dict):
+    try:
+        return model.model_validate(data)
+    except ValidationError as exc:
+        errors = exc.errors(include_url=False)
+        for err in errors:
+            err["loc"] = ("body", *err["loc"])
+        raise RequestValidationError(errors)
+
+
+@router.post(
+    "/oauth/token",
+    openapi_extra={
+        "requestBody": {
+            "content": {
+                "application/json": {"schema": TokenRequest.model_json_schema()},
+                _FORM: {"schema": TokenRequest.model_json_schema()},
+            }
+        }
+    },
+)
+async def token_exchange(request: Request):
     """Exchange authorization code or refresh token for access token."""
     from pocketpaw.api.oauth2.server import get_oauth_server
+
+    data, is_form = await _read_body(request)
+    if is_form or data.get("resource") is not None:
+        return _oauth_token(data)
+    body = _validate(TokenRequest, data)
 
     server = get_oauth_server()
 
@@ -215,11 +294,63 @@ async def token_exchange(body: TokenRequest):
     return result
 
 
-@router.post("/oauth/revoke")
-async def revoke_token(body: RevokeRequest):
-    """Revoke an access or refresh token."""
+def _oauth_token(data: dict) -> JSONResponse:
+    """The token endpoint for RFC 6749 clients: same grants, RFC error shape."""
     from pocketpaw.api.oauth2.server import get_oauth_server
 
     server = get_oauth_server()
-    revoked = server.revoke(body.token)
+    grant_type = data.get("grant_type")
+    resource = data.get("resource")
+    if grant_type == "authorization_code":
+        missing = [k for k in ("code", "code_verifier", "client_id") if not data.get(k)]
+        if missing:
+            return _oauth_error("invalid_request", f"missing {', '.join(missing)}")
+        result, error = server.exchange(
+            code=str(data["code"]),
+            client_id=str(data["client_id"]),
+            code_verifier=str(data["code_verifier"]),
+            redirect_uri=str(data.get("redirect_uri") or ""),
+            resource=None if resource is None else str(resource),
+        )
+    elif grant_type == "refresh_token":
+        if not data.get("refresh_token"):
+            return _oauth_error("invalid_request", "missing refresh_token")
+        result, error = server.refresh(
+            str(data["refresh_token"]), resource=None if resource is None else str(resource)
+        )
+    elif not grant_type:
+        return _oauth_error("invalid_request", "missing grant_type")
+    else:
+        return _oauth_error("unsupported_grant_type")
+
+    if error:
+        return _oauth_error(error)
+    return JSONResponse(result, headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
+
+
+@router.post(
+    "/oauth/revoke",
+    openapi_extra={
+        "requestBody": {
+            "content": {
+                "application/json": {"schema": RevokeRequest.model_json_schema()},
+                _FORM: {"schema": RevokeRequest.model_json_schema()},
+            }
+        }
+    },
+)
+async def revoke_token(request: Request):
+    """Revoke an access or refresh token (RFC 7009 for form-encoded requests)."""
+    from pocketpaw.api.oauth2.server import get_oauth_server
+
+    data, is_form = await _read_body(request)
+    if is_form:
+        if not data.get("token"):
+            return _oauth_error("invalid_request", "missing token")
+        token = data["token"]
+    else:
+        token = _validate(RevokeRequest, data).token
+
+    server = get_oauth_server()
+    revoked = server.revoke(token)
     return {"revoked": revoked}

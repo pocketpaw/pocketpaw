@@ -615,7 +615,7 @@ class TestDiscoveryAndResource:
             },
         )
         assert resp.status_code == 400
-        assert resp.json()["detail"] == "invalid_target"
+        assert resp.json() == {"error": "invalid_target"}
 
     def test_iss_on_deny_redirect(self, client, mcp_client, issuer_env):
         _, q = self._consent(client, action="deny")
@@ -651,3 +651,223 @@ class TestDiscoveryAndResource:
         path.write_text(json.dumps(data))
         legacy = OAuthStorage(persist_path=path)
         assert legacy.get_token(bound["access_token"]).resource is None
+
+
+# ============ Form-encoded token endpoint, RFC 6749 errors, audience, escaping ============
+
+
+@pytest.fixture(autouse=False)
+def _fresh_limiters():
+    from pocketpaw.security.rate_limiter import api_limiter, auth_limiter
+
+    auth_limiter._buckets.clear()
+    api_limiter._buckets.clear()
+
+
+EMPTY_FORM = {"content": b"", "headers": {"content-type": "application/x-www-form-urlencoded"}}
+
+
+@pytest.mark.usefixtures("_fresh_limiters")
+class TestRfcTokenEndpoint:
+    def _code(self, client, resource=MCP_RESOURCE):
+        verifier, challenge = _make_pkce_pair()
+        form = {
+            "action": "allow",
+            "client_id": "test-mcp",
+            "redirect_uri": "https://client.example/cb",
+            "scope": "sites:read",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        }
+        if resource:
+            form["resource"] = resource
+        resp = client.post("/api/v1/oauth/authorize/consent", data=form, follow_redirects=False)
+        return verifier, parse_qs(urlparse(resp.headers["location"]).query)["code"][0]
+
+    def test_form_encoded_exchange_refresh_revoke(self, client, server, mcp_client):
+        verifier, code = self._code(client)
+        resp = client.post(
+            "/api/v1/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "code_verifier": verifier,
+                "client_id": "test-mcp",
+                "redirect_uri": "https://client.example/cb",
+                "resource": MCP_RESOURCE,
+            },
+        )
+        assert resp.status_code == 200
+        assert resp.headers["cache-control"] == "no-store"
+        body = resp.json()
+        assert set(body) == {"access_token", "refresh_token", "token_type", "expires_in", "scope"}
+        assert server.verify_access_token(body["access_token"]).resource == MCP_RESOURCE
+
+        resp = client.post(
+            "/api/v1/oauth/token",
+            data={"grant_type": "refresh_token", "refresh_token": body["refresh_token"]},
+        )
+        assert resp.status_code == 200
+        new = resp.json()
+        assert server.verify_access_token(new["access_token"]).resource == MCP_RESOURCE
+
+        resp = client.post("/api/v1/oauth/revoke", data={"token": new["access_token"]})
+        assert resp.status_code == 200
+        assert resp.json() == {"revoked": True}
+        assert server.verify_access_token(new["access_token"]) is None
+
+    @pytest.mark.parametrize(
+        "form, expected",
+        [
+            (
+                {
+                    "grant_type": "authorization_code",
+                    "code": "x",
+                    "code_verifier": "y",
+                    "client_id": "test-mcp",
+                },
+                {"error": "invalid_grant", "error_description": "invalid_code"},
+            ),
+            (
+                {"grant_type": "refresh_token", "refresh_token": "pprt_nope"},
+                {"error": "invalid_grant", "error_description": "invalid_refresh_token"},
+            ),
+            ({"grant_type": "password"}, {"error": "unsupported_grant_type"}),
+            (
+                {"grant_type": "authorization_code", "code": "x"},
+                {
+                    "error": "invalid_request",
+                    "error_description": "missing code_verifier, client_id",
+                },
+            ),
+            ({}, {"error": "invalid_request", "error_description": "missing grant_type"}),
+        ],
+    )
+    def test_form_errors_use_rfc6749_shape(self, client, form, expected):
+        kwargs = {"data": form} if form else EMPTY_FORM
+        resp = client.post("/api/v1/oauth/token", **kwargs)
+        assert resp.status_code == 400
+        assert resp.json() == expected
+        assert resp.headers["cache-control"] == "no-store"
+
+    def test_form_refresh_with_other_resource_is_invalid_target(self, client, mcp_client):
+        verifier, code = self._code(client)
+        body = client.post(
+            "/api/v1/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "code_verifier": verifier,
+                "client_id": "test-mcp",
+            },
+        ).json()
+        resp = client.post(
+            "/api/v1/oauth/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": body["refresh_token"],
+                "resource": "https://evil.example/mcp",
+            },
+        )
+        assert (resp.status_code, resp.json()) == (400, {"error": "invalid_target"})
+
+    def test_form_revoke_without_token(self, client):
+        resp = client.post("/api/v1/oauth/revoke", **EMPTY_FORM)
+        assert resp.status_code == 400
+        assert resp.json()["error"] == "invalid_request"
+
+    def test_desktop_json_errors_keep_detail_shape(self, client):
+        resp = client.post(
+            "/api/v1/oauth/token",
+            json={
+                "grant_type": "authorization_code",
+                "code": "x",
+                "code_verifier": "y",
+                "client_id": "pocketpaw-desktop",
+            },
+        )
+        assert (resp.status_code, resp.json()) == (400, {"detail": "invalid_code"})
+        assert "cache-control" not in resp.headers
+        resp = client.post("/api/v1/oauth/token", json={"grant_type": "password"})
+        assert resp.status_code == 422
+        assert resp.json()["detail"][0]["loc"] == ["body", "grant_type"]
+        resp = client.post(
+            "/api/v1/oauth/token",
+            content=b"{not json",
+            headers={"content-type": "application/json"},
+        )
+        assert resp.status_code == 422
+        resp = client.post("/api/v1/oauth/revoke", json={})
+        assert resp.status_code == 422
+
+    def test_consent_escapes_every_reflected_value(self, client):
+        _, challenge = _make_pkce_pair()
+        payload = '"><script>alert(1)</script>'
+        resp = client.get(
+            "/api/v1/oauth/authorize",
+            params={
+                "client_id": "pocketpaw-desktop",
+                "redirect_uri": "tauri://oauth-callback",
+                "code_challenge": challenge + payload,
+                "code_challenge_method": payload,
+                "scope": "chat " + payload,
+                "state": payload,
+            },
+        )
+        assert resp.status_code == 200
+        assert "<script>" not in resp.text
+        assert 'name="state" value="&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;"' in resp.text
+
+
+class TestResourceBoundTokensOffMcp:
+    @pytest.fixture
+    def app_client(self, server, monkeypatch):
+        import pocketpaw.api.oauth2.server as mod
+        from pocketpaw.dashboard import app
+        from pocketpaw.security.rate_limiter import api_limiter, auth_limiter
+
+        monkeypatch.setattr(mod, "_server", server)
+        monkeypatch.setattr("pocketpaw.dashboard_auth._is_genuine_localhost", lambda r: False)
+        auth_limiter._buckets.clear()
+        api_limiter._buckets.clear()
+        return TestClient(app, raise_server_exceptions=False)
+
+    def test_unbound_lookup(self, server, mcp_client):
+        bound, _ = _issue(
+            server, "test-mcp", "https://client.example/cb", "sites:read", MCP_RESOURCE
+        )
+        plain, _ = _issue(server, "pocketpaw-desktop", "tauri://oauth-callback", "chat")
+        assert server.verify_access_token(bound["access_token"]) is not None
+        assert server.verify_unbound_access_token(bound["access_token"]) is None
+        assert server.verify_unbound_access_token(plain["access_token"]) is not None
+
+    def test_bound_token_refused_on_api_route_desktop_token_works(
+        self, app_client, server, mcp_client
+    ):
+        bound, _ = _issue(
+            server, "test-mcp", "https://client.example/cb", "sites:read", MCP_RESOURCE
+        )
+        plain, _ = _issue(server, "pocketpaw-desktop", "tauri://oauth-callback", "chat")
+        route = "/api/channels/status"
+        hdr = {"Authorization": f"Bearer {bound['access_token']}"}
+        assert app_client.get(route, headers=hdr).status_code == 401
+        assert app_client.get(route, params={"token": bound["access_token"]}).status_code == 401
+        resp = app_client.get(route, headers={"Authorization": f"Bearer {plain['access_token']}"})
+        assert resp.status_code != 401
+
+    def test_bound_token_refused_at_cookie_login(self, app_client, server, mcp_client):
+        bound, _ = _issue(
+            server, "test-mcp", "https://client.example/cb", "sites:read", MCP_RESOURCE
+        )
+        plain, _ = _issue(server, "pocketpaw-desktop", "tauri://oauth-callback", "chat")
+        # dashboard_auth's login, then v1/auth.py's (shadowed by ee in the full app).
+        from pocketpaw.api.v1.auth import router as v1_auth_router
+
+        v1_app = FastAPI()
+        v1_app.include_router(v1_auth_router, prefix="/api/v1")
+        for c, path in (
+            (app_client, "/api/auth/login"),
+            (TestClient(v1_app), "/api/v1/auth/login"),
+        ):
+            assert c.post(path, json={"token": bound["access_token"]}).status_code == 401
+            assert c.post(path, json={"token": plain["access_token"]}).status_code == 200

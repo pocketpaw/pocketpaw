@@ -241,7 +241,7 @@ def _ws_scope_auth_ok(scope: dict) -> bool:
             try:
                 from pocketpaw.api.oauth2.server import get_oauth_server
 
-                if get_oauth_server().verify_access_token(t) is not None:
+                if get_oauth_server().verify_unbound_access_token(t) is not None:
                     return True
             except Exception:
                 pass
@@ -642,7 +642,7 @@ async def _auth_dispatch(request: Request) -> Response | None:
                 from pocketpaw.api.oauth2.server import get_oauth_server
 
                 server = get_oauth_server()
-                oauth_token = server.verify_access_token(oauth_value)
+                oauth_token = server.verify_unbound_access_token(oauth_value)
                 if oauth_token:
                     is_valid = True
                     request.state.oauth_token = oauth_token
@@ -776,7 +776,7 @@ async def cookie_login(request: Request):
         try:
             from pocketpaw.api.oauth2.server import get_oauth_server
 
-            if get_oauth_server().verify_access_token(submitted) is not None:
+            if get_oauth_server().verify_unbound_access_token(submitted) is not None:
                 is_valid = True
         except Exception:
             logger.warning("OAuth2 token verification error during login", exc_info=True)

@@ -8830,8 +8830,17 @@ third-party MCP clients. Code flow only, public clients only, PKCE `S256` only.
 | `GET /.well-known/oauth-authorization-server` | RFC 8414 metadata. Host root, not `/api/v1`. No auth. |
 | `GET /api/v1/oauth/authorize` | Consent page. |
 | `POST /api/v1/oauth/authorize/consent` | Consent form post. Redirects to `redirect_uri`. |
-| `POST /api/v1/oauth/token` | `authorization_code` or `refresh_token` grant (JSON body). |
-| `POST /api/v1/oauth/revoke` | Revoke an access (`ppat_`) or refresh (`pprt_`) token. |
+| `POST /api/v1/oauth/token` | `authorization_code` or `refresh_token` grant. JSON or form-encoded. |
+| `POST /api/v1/oauth/revoke` | Revoke an access (`ppat_`) or refresh (`pprt_`) token. JSON or form-encoded (RFC 7009). |
+
+**Request and error formats.** Both endpoints take a JSON body (what the desktop
+app sends) or `application/x-www-form-urlencoded` (what RFC 6749 clients such as
+MCP hosts send). A token request that is form-encoded or carries `resource` gets
+RFC 6749 errors: 400 with `{"error": ..., "error_description": ...}` (codes
+`invalid_request`, `invalid_grant`, `unsupported_grant_type`, `invalid_target`,
+`invalid_scope`), and its responses carry `Cache-Control: no-store`. A plain JSON
+request without `resource` keeps the original shape: 400 `{"detail": "<reason>"}`,
+or 422 for a body that fails validation.
 
 **Discovery.** The metadata document carries `issuer`, `authorization_endpoint`,
 `token_endpoint`, `revocation_endpoint`, `response_types_supported: ["code"]`,
@@ -8869,7 +8878,14 @@ for `sites:*`.
 `ppat_` token to its `OAuthToken` record, or `None` when unknown, revoked or
 expired. The record exposes `resource` (`None` for unbound tokens, such as the
 desktop client's), `scopes` (a list), and `user_id` / `workspace_id` (both
-`None` until the consent step binds them; a refresh carries all four over). The auth middleware puts the same
+`None` until the consent step binds them; a refresh carries all four over).
+
+**Resource-bound tokens only work at their resource.** Core API auth (the HTTP
+middleware, the WebSocket handshake and both cookie-login routes) uses
+`verify_unbound_access_token`, which answers `None` for a token whose `resource`
+is set, so such a token gets the same 401 as an invalid one everywhere except
+`/mcp`, which checks the token itself. Desktop tokens (`resource` is `None`) work
+as before. The auth middleware puts the same
 record on `request.state.oauth_token`.
 
 ## Paw Bar — the site concierge and its owner inbox

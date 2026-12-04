@@ -83,7 +83,7 @@ async def cookie_login(request: Request):
         try:
             from pocketpaw.api.oauth2.server import get_oauth_server
 
-            if get_oauth_server().verify_access_token(submitted) is not None:
+            if get_oauth_server().verify_unbound_access_token(submitted) is not None:
                 is_valid = True
         except Exception:
             pass

@@ -6,6 +6,8 @@
 # different resource later is refused with ``invalid_target``.
 # ``verify_access_token`` is the lookup for ``ppat_`` tokens: the returned
 # ``OAuthToken`` exposes ``resource``, ``scopes``, ``user_id`` and ``workspace_id``.
+# Core API auth must use ``verify_unbound_access_token``: a resource-bound token
+# is valid only at its resource (``/mcp``, which checks it itself).
 
 from __future__ import annotations
 
@@ -250,6 +252,13 @@ class AuthorizationServer:
         if token is None or token.revoked:
             return None
         if token.expires_at and datetime.now(UTC) > token.expires_at:
+            return None
+        return token
+
+    def verify_unbound_access_token(self, access_token: str) -> OAuthToken | None:
+        """Like ``verify_access_token`` but refuses resource-bound tokens."""
+        token = self.verify_access_token(access_token)
+        if token is None or token.resource is not None:
             return None
         return token
 
