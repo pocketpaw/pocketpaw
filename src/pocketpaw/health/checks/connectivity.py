@@ -363,7 +363,7 @@ async def _check_google_reachable(settings) -> HealthCheckResult:
                 fix_hint="Set your Google API key first.",
             )
 
-        model = settings.google_adk_model or "gemini-2.5-flash"
+        model = settings.google_adk_model or "gemini-3.5-flash-lite"
         async with httpx.AsyncClient(timeout=5.0) as client:
             resp = await client.get(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{model}",
