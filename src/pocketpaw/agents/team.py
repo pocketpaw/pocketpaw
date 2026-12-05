@@ -19,6 +19,7 @@
 #   = first roster member of another model family, or a backend name), the
 #   reviewer gets the task, the lead's text and the git diff (capped) and is
 #   asked for findings only. A reviewer failure never changes the lead's result.
+#   The reviewer runs read-only: agy in --mode plan with a read-only allow-list.
 # - Message text is joined per block: streamed deltas concatenate, and a block
 #   that follows any non-message event (a tool call) starts on a new line.
 # - run_team (the `pocketpaw team run` driver) exports the roster into
@@ -235,13 +236,18 @@ async def review(
     diff = collect_diff(cwd, base) or "(no git diff available)"
     prompt = (
         "Review another agent's work. Report findings only: bugs, risks, missed "
-        "requirements, each with where it is. Do not edit, create or delete any file "
-        "and do not run commands that change anything.\n\n"
+        "requirements, each with where it is. Do not edit, create or delete any file. "
+        "You are read-only: read files freely, but run shell commands only to read "
+        "(git status/diff/log/show, ls, cat, grep). Some tools refuse any other "
+        "command and end the review with no output.\n\n"
         f"## Task\n{task}\n\n## The agent's final answer\n{lead_text}\n\n"
         f"## Changes in the working tree\n{diff}"
     )
     # The roster gate in run_member would refuse a reviewer that is not a member.
-    reviewer_settings = settings.model_copy(update={"team_members": [reviewer]})
+    # agy's plan mode is read-only (other backends ignore the key).
+    reviewer_settings = settings.model_copy(
+        update={"team_members": [reviewer], "antigravity_cli_mode": "plan"}
+    )
     return await run_member(reviewer, prompt, reviewer_settings, cwd=cwd, as_member_process=False)
 
 
