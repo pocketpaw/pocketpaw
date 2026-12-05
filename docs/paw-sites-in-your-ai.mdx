@@ -1,0 +1,117 @@
+---
+title: Use Paw Sites in your AI app
+description: "Connect Paw Sites to Claude, ChatGPT, Perplexity and other AI apps by URL, then build, edit and publish websites from the chat you already use."
+ogType: website
+keywords: ["paw sites", "mcp server", "claude connector", "chatgpt app", "website builder"]
+---
+
+{/* Public how-to for the Paw Sites MCP server at api.pocketpaw.xyz/mcp: what it does, how to add it to each AI app, access, limits. Facts must match ee/pocketpaw_ee/cloud/public_mcp on dev. */}
+
+# Use Paw Sites in your AI app
+
+Paw Sites builds and publishes websites. You can use it from inside an AI app such as Claude or ChatGPT: you describe the site in your chat, our site builder makes it in your Paw OS workspace, and you can change it and put it live without leaving the conversation. The app connects to Paw Sites through MCP (Model Context Protocol), using one server address and your Paw OS sign-in.
+
+## Server address
+
+```
+https://api.pocketpaw.xyz/mcp
+```
+
+It is a remote MCP server over streamable HTTP. You sign in with OAuth, so there is no API key to copy. The first time the app connects, it sends you to Paw OS to sign in and approve access.
+
+## Add it to your AI app
+
+App menus change often. The steps below follow each company's own help pages. If what you see is different, look for "connectors", "custom connector" or "MCP" in the app's settings.
+
+### Claude
+
+On the Free, Pro, Max and Ultra plans you add the connector to your own account:
+
+1. Go to the Connectors page at [claude.ai/customize/connectors](https://claude.ai/customize/connectors).
+2. Select **Add**, then **Add custom connector**.
+3. Paste the server address and click **Continue**. Keep any sign-in option marked **Detected**.
+4. Click **Add**, then **Connect**, and sign in to Paw OS when asked.
+
+The Free plan allows one custom connector. On Team and Enterprise plans, an Owner adds it under **Organization settings**, then **Connectors**, and each member then clicks **Connect** on it. Anthropic's guide: [Add a connector that isn't in the directory](https://claude.com/docs/connectors/custom/add-unlisted).
+
+### ChatGPT
+
+1. On ChatGPT on the web, open **Plugins**.
+2. Select the plus button, then **Add custom MCP server**.
+3. Enter a name, such as Paw Sites. Under **Connection**, paste the server address.
+4. Choose **OAuth** for authentication.
+5. Read the risk warning, tick **I understand and want to continue**, then select **Create as a plugin**.
+6. Sign in to Paw OS when asked. In a new chat, type @ and pick the plugin.
+
+OpenAI says full custom MCP support, including tools that change things, is on Business and Enterprise/Edu plans. Pro accounts get read and fetch tools only, so on Pro you can list and check your sites but not create, edit or publish them. OpenAI's article does not cover the Free and Plus plans. On a Business or Enterprise workspace, an admin may need to allow custom MCP servers first. OpenAI's guide: [Connecting custom MCP servers in ChatGPT](https://help.openai.com/en/articles/12584461).
+
+### Perplexity
+
+1. Open **Plugins** in the sidebar.
+2. Select **Add custom**, then **Add MCP connector**, then **Remote**.
+3. Enter a name and paste the server address. Under **Advanced**, authentication should be **OAuth** and transport **Streamable HTTP**.
+4. Tick the acknowledgement, select **Add**, then select the connector card to sign in to Paw OS.
+
+In an organization account, an administrator has to turn on "Allow members to add custom connectors" first. Perplexity's guide: [Adding custom remote connectors](https://www.perplexity.ai/help-center/en/articles/13915507-adding-custom-remote-connectors).
+
+### Grok
+
+1. Go to [grok.com/connectors](https://grok.com/connectors).
+2. Click **New Connector**, then **Custom**.
+3. Paste the server address and finish the sign-in.
+
+On Grok Business and Enterprise, an admin adds the connector first. xAI's documentation does not say whether custom connectors support OAuth sign-in. Paw Sites only works with OAuth sign-in, so if Grok never sends you to Paw OS to sign in, it cannot connect yet. xAI's guide: [Connectors](https://docs.grok.com/grok/connectors).
+
+### Manus
+
+Manus lets you add an MCP server by URL from its Connectors settings. Its documentation only describes API keys and bearer tokens for custom servers, not an OAuth sign-in. Paw Sites has no API key to paste, so it will not connect from Manus until Manus supports OAuth sign-in for custom servers. Manus's guide: [Connectors](https://manus.im/features/connectors).
+
+## What the tools do
+
+Once connected, your AI app can use six tools. You can just ask in plain words ("make me a site for my bakery", "publish it") and the app picks the tool.
+
+- `create_site`: Starts building a new site from your description, with an optional name. It answers at once and the build runs in the background.
+- `get_site`: Shows a site's status (building, waiting, ready, failed or published), its link in Paw OS, its live address once published, and what went wrong if a build failed.
+- `list_sites`: Lists the sites in your workspace, newest first.
+- `edit_site`: Changes a site from a plain instruction, such as new text, a new section or a different color. It rewrites the site's draft.
+- `publish_site`: Puts a site live at its public address and returns the link. If the site was live before, the new version replaces it.
+- `open_in_paw_os`: Gives you a link to your sites in Paw OS, or to one site.
+
+A few things to know:
+
+- Builds run on their own. If the builder needs to ask you something, `get_site` shows the site as waiting, with a link to finish it in Paw OS.
+- Before a site goes live from an AI app, it is checked. A page that asks visitors for a password or card details is not published, and neither is a form that sends data elsewhere under a well-known brand's name.
+- Publishing from an AI app never starts a recurring charge.
+
+## Signing in and what the app can do
+
+When you connect, your AI app sends you to Paw OS. You sign in (or create an account), choose the workspace the app should use, and approve. The approval screen lists what the app is asking for:
+
+- `sites:read`: see your sites
+- `sites:write`: build and edit your sites
+- `sites:publish`: publish sites to the web
+
+The app then gets a token that only works for Paw Sites in that one workspace. It can see, build, edit and publish your sites there. It cannot read your chats, files, notes or other Paw OS data, and it cannot see other workspaces. If you leave the workspace, the token stops working. Every tool call an app makes is recorded against your workspace.
+
+What the AI app itself does with your conversation and the results it gets back is covered by that app's own privacy policy, not ours.
+
+### Removing access
+
+Remove the Paw Sites connector in your AI app's settings (for example, in Claude open your connectors, select it, and choose **Remove**). There is no page in Paw OS yet that lists connected apps. To make sure an app's access is cut off, email [team@qbtrix.com](mailto:team@qbtrix.com) from your account's email address and tell us which app to disconnect.
+
+## Limits and credits
+
+Building and editing a site uses your Paw OS credits in the same way as building it inside Paw OS, and your plan's daily limits apply. If you run out, the tool says so and links to billing in Paw OS, where you can see your credits and top up.
+
+On top of that, AI apps have these limits, counted in UTC:
+
+- New sites: 5 an hour and 20 a day from one app, and 20 a day across all your connected apps.
+- Edits: 20 an hour across your connected apps.
+- Publishes: 10 a day per workspace from connected apps.
+- Descriptions and edit instructions: up to 10,000 characters.
+
+If a build is already running in your workspace, a new one is refused until that build finishes. When you hit a limit, the tool tells you when to try again. Very frequent calls from one app are also refused for up to a minute.
+
+## Help
+
+Something not working? See [Support](/support), or email [team@qbtrix.com](mailto:team@qbtrix.com). How we handle your data is in the [Privacy Policy](/privacy), and the rules for using Paw OS are in the [Terms of Service](/terms).
