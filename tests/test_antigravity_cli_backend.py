@@ -319,3 +319,59 @@ class TestRecordedLiveStream:
         assert usage[0].metadata["cached_input_tokens"] == final["usage"]["cache_read_tokens"]
         # init carries no model when --model is unset
         assert usage[0].metadata["model"] == "(agy-default)"
+
+
+class TestRecordedDeniedCommand:
+    """Real agy 1.5.25 output from the team-mode reviewer (``--mode accept-edits``,
+    toy repo, paths scrubbed). Headless agy ends the turn at the first denied
+    action and still reports SUCCESS with an empty response."""
+
+    FIXTURE = Path(__file__).parent / "fixtures" / "agy_stream_json_denied_command.ndjson"
+
+    async def test_denied_action_with_no_text_is_an_error(self, tmp_path):
+        lines = [json.loads(line) for line in self.FIXTURE.read_text().splitlines() if line]
+        backend = _backend(tmp_path, _fake_agy(tmp_path, lines))
+        events = await _collect(backend)
+
+        assert not [e for e in events if e.type == "message"]
+        # The ERROR-state tool step closes with a tool_result carrying the denial.
+        results = [e for e in events if e.type == "tool_result"]
+        assert len(results) == 1 and "denied permission" in results[0].content
+        errors = [e for e in events if e.type == "error"]
+        assert len(errors) == 1
+        assert "denied" in errors[0].content and "command" in errors[0].content
+        assert events[-1].type == "done"
+
+    async def test_denied_action_after_text_keeps_text(self, tmp_path):
+        stream = [
+            _step(0, "agent_response", "DONE", text_delta="Found one bug."),
+            {
+                "event": "result",
+                "result": {
+                    "status": "SUCCESS",
+                    "response": "Found one bug.",
+                    "denied_actions": [{"action": "command", "display_name": "Bash"}],
+                },
+            },
+        ]
+        backend = _backend(tmp_path, _fake_agy(tmp_path, stream))
+        events = await _collect(backend)
+        assert "error" not in [e.type for e in events]
+        assert "".join(e.content for e in events if e.type == "message") == "Found one bug."
+
+
+async def test_plan_mode_allows_read_only_commands(tmp_path):
+    backend = _backend(tmp_path, _fake_agy(tmp_path, HAPPY_STREAM), antigravity_cli_mode="plan")
+    await _collect(backend)
+    argv = _capture(tmp_path)["argv"]
+    assert argv[argv.index("--mode") + 1] == "plan"
+    allow = json.loads(argv[argv.index("--settings") + 1])["permissions"]["allow"]
+    assert "command(git diff)" in allow
+    assert not [r for r in allow if r in ("command(git)", "command(*)")]
+    assert not [r for r in allow if "commit" in r or "push" in r]
+
+
+async def test_accept_edits_mode_passes_no_settings(tmp_path):
+    backend = _backend(tmp_path, _fake_agy(tmp_path, HAPPY_STREAM))
+    await _collect(backend)
+    assert "--settings" not in _capture(tmp_path)["argv"]

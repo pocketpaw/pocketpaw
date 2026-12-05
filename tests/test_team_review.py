@@ -44,9 +44,10 @@ class Reviewer:
     script: list[AgentEvent] = []
     hang = False
     prompts: list[str] = []
+    settings: list[Settings] = []
 
     def __init__(self, settings):
-        pass
+        Reviewer.settings.append(settings)
 
     async def run(self, message, **_kw):
         Reviewer.prompts.append(message)
@@ -70,6 +71,7 @@ def _fake(monkeypatch):
     Reviewer.script = [AgentEvent("message", "looks fine")]
     Reviewer.hang = False
     Reviewer.prompts = []
+    Reviewer.settings = []
     for var in (
         "POCKETPAW_TEAM_MEMBERS",
         "POCKETPAW_TEAM_MEMBER_TIMEOUT_S",
@@ -233,3 +235,12 @@ def test_message_blocks_joined_with_newline(tmp_path, capsys):
     ]
     assert _run(tmp_path, None, as_json=True) == 0
     assert json.loads(capsys.readouterr().out)["output"] == "Asking now.\nThe teammate answered."
+
+
+def test_reviewer_runs_read_only(tmp_path):
+    # agy's lead/teammate default is accept-edits; the reviewer only reads.
+    assert _run(tmp_path, "auto") == 0
+    (settings,) = Reviewer.settings
+    assert settings.antigravity_cli_mode == "plan"
+    (prompt,) = Reviewer.prompts
+    assert "read-only" in prompt

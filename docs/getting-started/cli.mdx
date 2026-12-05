@@ -259,7 +259,11 @@ count as one family); any other value is a backend name, used as given even if
 it is not a teammate. The reviewer gets the task, the lead's final answer and
 the working tree's `git status` and its `git diff` against the commit the run started from (so committed and staged work shows too; capped at 60,000 characters,
 left out when the directory is not a git repo). It is asked for findings only
-and told not to edit anything, though nothing enforces that.
+and told not to edit anything. Only `antigravity_cli` enforces that: it runs
+the reviewer in agy's `--mode plan` with an allow-list of read-only commands
+(git status/diff/log/show and friends, ls, cat, grep). Headless agy ends the
+turn on the first command it refuses, so that case shows up as a review error
+naming the denied action instead of an empty review.
 
 The review prints under its own `## Review` heading and fills the `review`
 field in `--json` (`{"reviewer", "output", "error"}`, or `null` with no
