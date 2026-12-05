@@ -777,3 +777,100 @@ class TestCodexCLIPromptDelivery:
                 pass
 
         assert fake_thread.last_input == "Hello world"
+
+
+class TestCodexCLIWorkingDirectory:
+    """``codex_cli_working_directory``: run in the repo, never delete it."""
+
+    @staticmethod
+    def _run(settings, *, boom=False, system_prompt="You are PocketPaw."):
+        """Run once with a fake Codex; return (events, started_options, input, seen)."""
+        from openai_codex_sdk import StreamedTurn
+
+        from pocketpaw.agents.codex_cli import CodexCLIBackend
+
+        seen: dict = {}
+
+        async def _empty():
+            if False:
+                yield None
+
+        class _Thread:
+            async def run_streamed(self, input_, turn_options=None):
+                seen["input"] = input_
+                cwd = seen["opts"].working_directory
+                seen["agents_md_during_run"] = (
+                    __import__("pathlib").Path(cwd) / "AGENTS.md"
+                ).exists()
+                if boom:
+                    raise RuntimeError("boom")
+                return StreamedTurn(events=_empty())
+
+        class _Codex:
+            def __init__(self, options=None):
+                pass
+
+            def start_thread(self, options=None):
+                seen["opts"] = options
+                return _Thread()
+
+        async def go():
+            backend = CodexCLIBackend(settings)
+            with patch("openai_codex_sdk.Codex", _Codex):
+                return [e async for e in backend.run("do it", system_prompt=system_prompt)]
+
+        return go, seen
+
+    @pytest.mark.asyncio
+    async def test_unset_uses_temp_dir_and_removes_it(self):
+        import os
+
+        go, seen = self._run(Settings(codex_cli_working_directory=None))
+        await go()
+        cwd = seen["opts"].working_directory
+        assert os.path.basename(cwd).startswith("paw_codex_")
+        assert seen["agents_md_during_run"] is True
+        assert not os.path.exists(cwd)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("boom", [False, True])
+    async def test_configured_dir_is_used_and_never_deleted(self, tmp_path, boom):
+        (tmp_path / "sentinel.txt").write_text("keep")
+        go, seen = self._run(Settings(codex_cli_working_directory=str(tmp_path)), boom=boom)
+        await go()
+        assert seen["opts"].working_directory == str(tmp_path)
+        assert (tmp_path / "sentinel.txt").read_text() == "keep"
+        assert tmp_path.is_dir()
+
+    @pytest.mark.asyncio
+    async def test_existing_agents_md_untouched_and_none_created(self, tmp_path):
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        go, seen = self._run(Settings(codex_cli_working_directory=str(repo)))
+        await go()
+        assert seen["agents_md_during_run"] is False
+        assert not (repo / "AGENTS.md").exists()
+
+        (repo / "AGENTS.md").write_text("repo rules")
+        go, seen = self._run(Settings(codex_cli_working_directory=str(repo)))
+        await go()
+        assert (repo / "AGENTS.md").read_text() == "repo rules"
+
+    @pytest.mark.asyncio
+    async def test_system_prompt_prepended_to_message(self, tmp_path):
+        go, seen = self._run(
+            Settings(codex_cli_working_directory=str(tmp_path)),
+            system_prompt="You are the reviewer.",
+        )
+        await go()
+        assert seen["input"].startswith("You are the reviewer.")
+        assert seen["input"].endswith("do it")
+
+    @pytest.mark.asyncio
+    async def test_missing_dir_errors_and_creates_nothing(self, tmp_path):
+        missing = tmp_path / "nope"
+        go, seen = self._run(Settings(codex_cli_working_directory=str(missing)))
+        events = await go()
+        assert [e.type for e in events][0] == "error"
+        assert "opts" not in seen
+        assert not missing.exists()
