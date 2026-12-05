@@ -240,6 +240,10 @@ _KNOWN_ADDRESSABLE_KINDS = frozenset(
         "invite",
         "link",
         "meeting",
+        # ``pin`` — the /game pin tools (``game_pin_replay`` / ``game_pin_resolve``)
+        # take a required ``pin_id``. The /game preamble lists no pins; the agent
+        # gets every id from ``game_pins_list`` output in the same turn.
+        "pin",
         "pocket",
         "project",
         "prospect",
