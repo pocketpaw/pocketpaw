@@ -25,11 +25,14 @@ SAME_FAMILY = "claude_fake_member"
 class Lead:
     script: list[AgentEvent] = []
     instances: list[Lead] = []
+    action = None  # optional callable run mid-lead, e.g. to commit a change
 
     def __init__(self, settings):
         Lead.instances.append(self)
 
     async def run(self, message, **_kw):
+        if Lead.action:
+            Lead.action()
         for ev in Lead.script:
             yield ev
 
@@ -63,6 +66,7 @@ def _fake(monkeypatch):
         registry.register_backend(name, __name__, cls)
     Lead.script = [AgentEvent("message", "lead done")]
     Lead.instances = []
+    Lead.action = None
     Reviewer.script = [AgentEvent("message", "looks fine")]
     Reviewer.hang = False
     Reviewer.prompts = []
@@ -135,6 +139,41 @@ def test_prompt_has_diff_task_and_lead_text(tmp_path, capsys):
     assert "hello world" in prompt and "fix the bug" in prompt and "lead done" in prompt
     data = json.loads(capsys.readouterr().out)
     assert data["review"] == {"reviewer": REVIEWER, "output": "looks fine", "error": ""}
+
+
+def _committed_repo(path):
+    git = ["git", "-C", str(path), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    (path / "hello.py").write_text("print('hi')\n")
+    subprocess.run([*git, "add", "hello.py"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "init"], check=True)
+    return git
+
+
+def test_reviewer_sees_change_the_lead_committed(tmp_path):
+    git = _committed_repo(tmp_path)
+
+    def lead_commits():
+        (tmp_path / "hello.py").write_text("print('committed by lead')\n")
+        subprocess.run([*git, "commit", "-q", "-am", "lead"], check=True)
+
+    Lead.action = lead_commits
+    assert _run(tmp_path, "auto") == 0
+    (prompt,) = Reviewer.prompts
+    assert "committed by lead" in prompt
+
+
+def test_reviewer_sees_change_the_lead_staged(tmp_path):
+    git = _committed_repo(tmp_path)
+
+    def lead_stages():
+        (tmp_path / "hello.py").write_text("print('staged by lead')\n")
+        subprocess.run([*git, "add", "hello.py"], check=True)
+
+    Lead.action = lead_stages
+    assert _run(tmp_path, "auto") == 0
+    (prompt,) = Reviewer.prompts
+    assert "staged by lead" in prompt
 
 
 def test_large_diff_truncated(tmp_path):

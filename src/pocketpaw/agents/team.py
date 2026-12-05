@@ -183,10 +183,27 @@ def pick_reviewer(choice: str, lead: str, members: list[str]) -> str | None:
     return next((m for m in members if backend_family(m) != lead_family), None)
 
 
-def collect_diff(cwd: str | Path) -> str:
-    """git status + diff of cwd, capped at DIFF_CAP; "" outside a git repo."""
+def head_commit(cwd: str | Path) -> str | None:
+    """HEAD sha of cwd, or None outside a git repo or before the first commit."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(cwd), "rev-parse", "--verify", "-q", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return proc.stdout.strip() or None if proc.returncode == 0 else None
+
+
+def collect_diff(cwd: str | Path, base: str | None = None) -> str:
+    """git status + diff of cwd against base (default: the index), capped at
+    DIFF_CAP; "" outside a git repo. A base catches what the lead committed or
+    staged, not just unstaged edits."""
     out = []
-    for args in (["status", "--short"], ["diff", "--no-color", "--no-ext-diff"]):
+    diff_args = ["diff", "--no-color", "--no-ext-diff", *([base] if base else [])]
+    for args in (["status", "--short"], diff_args):
         try:
             proc = subprocess.run(
                 ["git", "-C", str(cwd), "--no-pager", *args],
@@ -207,10 +224,15 @@ def collect_diff(cwd: str | Path) -> str:
 
 
 async def review(
-    reviewer: str, task: str, lead_text: str, settings: Settings, cwd: Path
+    reviewer: str,
+    task: str,
+    lead_text: str,
+    settings: Settings,
+    cwd: Path,
+    base: str | None = None,
 ) -> DelegationResult:
     """Ask the reviewer for findings on the lead's result. Never raises."""
-    diff = collect_diff(cwd) or "(no git diff available)"
+    diff = collect_diff(cwd, base) or "(no git diff available)"
     prompt = (
         "Review another agent's work. Report findings only: bugs, risks, missed "
         "requirements, each with where it is. Do not edit, create or delete any file "
@@ -278,6 +300,7 @@ async def run_team(
             {"BASH_DEFAULT_TIMEOUT_MS": bash_ms, "BASH_MAX_TIMEOUT_MS": bash_ms}
         )
 
+    base = head_commit(work_dir)  # before the lead runs; the reviewer diffs against it
     parts: list[str] = []
     error = ""
     prev = "message"
@@ -313,5 +336,5 @@ async def run_team(
             f"no teammate from a model family other than {lead}'s ({backend_family(lead)})"
         )
         return result
-    result.review = await review(reviewer, task, result.lead.output, settings, work_dir)
+    result.review = await review(reviewer, task, result.lead.output, settings, work_dir, base)
     return result
