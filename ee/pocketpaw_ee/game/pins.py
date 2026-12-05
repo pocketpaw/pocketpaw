@@ -103,7 +103,8 @@ class PinIn(_Strict):
     hex: tuple[StrictInt, StrictInt]
     thing: _Id | None = None
     world_rev: Annotated[StrictInt, Field(ge=0)]
-    engine: Annotated[str, StringConstraints(max_length=80)] = ""
+    #: The vendored paw-engine VERSION: a git SHA, so no player text rides it.
+    engine: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{7,40}$")] = ""
     actions: list[BuildAction | SellAction] = Field(default_factory=list, max_length=MAX_ACTIONS)
     seen: Seen
 

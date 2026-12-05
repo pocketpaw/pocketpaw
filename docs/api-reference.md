@@ -1124,7 +1124,8 @@ no world, is a 422. A client `world` is stored only for a rev the pocket had
 422 `game.invalid_pin_world`; with no engine installed a pin carrying a client
 world is a 503 (a pin without one still saves). `thing`, `seen.near[].id`/`kind`,
 counter names, `build.kind` and `sell` must match `^[A-Za-z0-9_.:,#-]{1,64}$`,
-and `build.tile` must be `q,r` (up to 4 digits each). A person may have 10 open
+and `build.tile` must be `q,r` (up to 4 digits each), and `engine` must be a git SHA
+(`^[0-9a-f]{7,40}$`). A person may have 10 open
 pins per pocket and a pocket 50; past that the answer is 429 `game.pin_limit`.
 Returns 201 with the pin.
 

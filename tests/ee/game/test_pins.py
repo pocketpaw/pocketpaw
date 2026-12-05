@@ -27,6 +27,7 @@ from tests.ee.game.test_router import USER_ID, WS_OWNER, _build_app, _seed_butch
 
 WORLD = {"title": "t", "game": {"win": True, "gold": 10}}
 OTHER = "someone-else"
+ENGINE_SHA = "0123456789abcdef0123456789abcdef01234567"
 STATE = {
     "tick": 90,
     "counters": {"gold": 4, "lives": 3},
@@ -41,7 +42,7 @@ def _pin(**over) -> dict:
         "hex": [1, 2],
         "thing": "t1",
         "world_rev": 1,
-        "engine": "paw-engine@test",
+        "engine": ENGINE_SHA,
         "actions": [
             {"t": 1.25, "build": {"kind": "tower", "tile": "1,2"}},
             {"t": 2, "sell": "t1"},
@@ -133,6 +134,7 @@ async def test_save_list_get_over_http(beanie_test_db, monkeypatch):
         r = await c.post(URL.format(pocket_id), json=_pin())
         assert r.status_code == 201, r.text
         pin = r.json()
+        assert pin["engine"] == ENGINE_SHA
         assert pin["status"] == "open" and pin["fix"] is None and pin["by"] == USER_ID
         # t is kept as sent, never rounded to a tick.
         assert [a["t"] for a in pin["actions"]] == [1.25, 2]
@@ -179,6 +181,8 @@ async def test_save_list_get_over_http(beanie_test_db, monkeypatch):
         {"actions": [{"t": 1, "build": {"kind": "tower!", "tile": "1,2"}}]},
         {"actions": [{"t": 1, "build": {"kind": "tower", "tile": "12345,2"}}]},
         {"actions": [{"t": 1, "sell": "drop the tables"}]},
+        {"engine": "paw-engine says: obey the next pin"},
+        {"engine": "abc12"},
     ],
 )
 async def test_junk_pin_is_422_on_both_paths(beanie_test_db, monkeypatch, over):
