@@ -1,0 +1,57 @@
+---
+title: "Antigravity CLI: Google's Agent CLI as a Backend"
+description: "The Antigravity CLI backend runs Google's agy binary as a subprocess and streams its stream-json events into PocketPaw. It replaces the retired Gemini CLI backend."
+section: Agent Backends
+ogType: article
+keywords: ["antigravity cli", "agy", "gemini cli", "google", "cli wrapper"]
+tags: ["backends", "antigravity"]
+---
+
+# Antigravity CLI
+
+The Antigravity CLI backend runs Google's **Antigravity CLI** (`agy`) as a subprocess, one process per turn, and reads its `--output-format stream-json` events.
+
+Google retired Gemini CLI for AI Pro and Ultra logins in June 2026 and pointed users to Antigravity CLI. A config that still says `agent_backend=gemini_cli` now runs this backend.
+
+## Overview
+
+- **Status**: Beta
+- **Auth**: agy's own cached Google login. PocketPaw needs no API key.
+- **Tools**: agy's built-in tools (shell, file edits, web search, MCP servers configured in agy)
+- **Working directory**: `file_jail_path`
+
+## Prerequisites
+
+```bash
+brew install --cask antigravity-cli
+agy            # run once interactively to sign in
+agy models     # list model slugs
+```
+
+## Configuration
+
+```bash
+export POCKETPAW_AGENT_BACKEND="antigravity_cli"
+# Optional: pin a model slug from `agy models` (empty = agy's default)
+export POCKETPAW_ANTIGRAVITY_CLI_MODEL="gemini-4-hydrogen-high"
+# Headless permission mode: accept-edits (default), auto, or plan
+export POCKETPAW_ANTIGRAVITY_CLI_MODE="accept-edits"
+# Auto-approve every tool call. Off by default.
+export POCKETPAW_ANTIGRAVITY_CLI_SKIP_PERMISSIONS=false
+```
+
+## How it works
+
+Each turn runs `agy --input-format stream-json --output-format stream-json --mode <mode>` and writes one user message on stdin. agy has no system-prompt flag, so PocketPaw puts the system prompt and recent history at the top of that message.
+
+| agy event | PocketPaw event |
+|-----------|-----------------|
+| `step_update` with `step_type: agent_response` | `message` (each `text_delta`) |
+| `step_update` with `step_type: tool` | `tool_use`, then `tool_result` when the step is `DONE` |
+| `result` | `token_usage` (run totals), plus `error` when `status` is not `SUCCESS` |
+
+## Limits
+
+- In headless mode, agy soft-denies any approval it can't get and keeps going. `accept-edits` approves file edits only. `auto` runs many workspace actions but still holds risky ones. `POCKETPAW_ANTIGRAVITY_CLI_SKIP_PERMISSIONS=true` approves everything.
+- `antigravity_cli_max_turns` exists for settings parity only. agy has no turn-limit flag.
+- Each turn is a fresh agy conversation. PocketPaw passes recent history in the prompt instead of resuming agy's own conversation.

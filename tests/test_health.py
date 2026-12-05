@@ -374,8 +374,8 @@ class TestCheckApiKeyPrimary:
             assert r.status == "ok"
 
     def test_subprocess_backend_ok(self):
-        """Subprocess backends (codex_cli, opencode, copilot_sdk) manage own creds."""
-        for backend in ("codex_cli", "opencode", "copilot_sdk"):
+        """Subprocess backends (codex_cli, antigravity_cli, ...) manage own creds."""
+        for backend in ("codex_cli", "antigravity_cli", "opencode", "copilot_sdk"):
             settings = self._mock_settings(agent_backend=backend)
             with patch(_P_SETTINGS, return_value=settings):
                 r = check_api_key_primary()

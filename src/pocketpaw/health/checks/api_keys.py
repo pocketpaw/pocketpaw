@@ -22,7 +22,7 @@ def check_api_key_primary() -> HealthCheckResult:
         return _check_google_adk_key(settings)
     elif backend == "openai_agents":
         return _check_openai_agents_key(settings)
-    elif backend in ("codex_cli", "opencode", "copilot_sdk"):
+    elif backend in ("codex_cli", "antigravity_cli", "opencode", "copilot_sdk"):
         return HealthCheckResult(
             check_id="api_key_primary",
             name="Primary API Key",

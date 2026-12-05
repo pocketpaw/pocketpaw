@@ -18,6 +18,7 @@ class TestListBackends:
         assert "openai_agents" in backends
         assert "google_adk" in backends
         assert "opencode" in backends
+        assert "antigravity_cli" in backends
 
     def test_does_not_include_legacy(self):
         backends = list_backends()
@@ -42,11 +43,11 @@ class TestGetBackendClass:
             cls = get_backend_class(legacy_name)
             assert cls is not None, f"Legacy '{legacy_name}' failed to fall back"
 
-    def test_gemini_cli_legacy_falls_back_to_google_adk(self):
-        """gemini_cli legacy name should resolve to GoogleADKBackend."""
+    def test_gemini_cli_legacy_falls_back_to_antigravity_cli(self):
+        """gemini_cli (Gemini CLI, retired upstream) resolves to Antigravity CLI."""
         cls = get_backend_class("gemini_cli")
         assert cls is not None
-        assert cls.__name__ == "GoogleADKBackend"
+        assert cls.__name__ == "AntigravityCLIBackend"
 
     def test_missing_dep_returns_none(self):
         """If import fails, returns None instead of raising."""
@@ -89,10 +90,10 @@ class TestGetBackendInfo:
         assert "google" in info.supported_providers
 
     def test_gemini_cli_legacy_info(self):
-        """gemini_cli legacy name should resolve to google_adk info."""
+        """gemini_cli legacy name should resolve to antigravity_cli info."""
         info = get_backend_info("gemini_cli")
         assert info is not None
-        assert info.name == "google_adk"
+        assert info.name == "antigravity_cli"
 
     def test_opencode_no_keys(self):
         info = get_backend_info("opencode")

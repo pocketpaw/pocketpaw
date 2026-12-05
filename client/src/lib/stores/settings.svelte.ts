@@ -15,6 +15,7 @@ class SettingsStore {
       case "openai_agents": return s.openai_agents_model ?? s.openai_model ?? "";
       case "google_adk": return s.google_adk_model ?? s.gemini_model ?? "";
       case "codex_cli": return s.codex_cli_model ?? "";
+      case "antigravity_cli": return s.antigravity_cli_model ?? "";
       case "copilot_sdk": return s.copilot_sdk_model ?? "";
       case "opencode": return s.opencode_model ?? "";
       default: return "";

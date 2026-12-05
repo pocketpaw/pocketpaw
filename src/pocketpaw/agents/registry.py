@@ -21,6 +21,7 @@ _BACKEND_REGISTRY: dict[str, tuple[str, str]] = {
     "openai_agents": ("pocketpaw.agents.openai_agents", "OpenAIAgentsBackend"),
     "google_adk": ("pocketpaw.agents.google_adk", "GoogleADKBackend"),
     "codex_cli": ("pocketpaw.agents.codex_cli", "CodexCLIBackend"),
+    "antigravity_cli": ("pocketpaw.agents.antigravity_cli", "AntigravityCLIBackend"),
     "opencode": ("pocketpaw.agents.opencode", "OpenCodeBackend"),
     "copilot_sdk": ("pocketpaw.agents.copilot_sdk", "CopilotSDKBackend"),
     "deep_agents": ("pocketpaw.agents.deep_agents", "DeepAgentsBackend"),
@@ -33,7 +34,8 @@ _LEGACY_BACKENDS: dict[str, str] = {
     "pocketpaw_native": "claude_agent_sdk",
     "open_interpreter": "claude_agent_sdk",
     "claude_code": "claude_agent_sdk",
-    "gemini_cli": "google_adk",
+    # Gemini CLI was retired upstream in favour of Antigravity CLI (agy).
+    "gemini_cli": "antigravity_cli",
 }
 
 

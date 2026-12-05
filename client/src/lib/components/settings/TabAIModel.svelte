@@ -99,6 +99,10 @@
       modelField: "codex_cli_model",
       maxTurnsField: "codex_cli_max_turns",
     },
+    antigravity_cli: {
+      modelField: "antigravity_cli_model",
+      maxTurnsField: "antigravity_cli_max_turns",
+    },
     copilot_sdk: {
       providerField: "copilot_sdk_provider",
       modelField: "copilot_sdk_model",

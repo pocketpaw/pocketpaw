@@ -189,7 +189,7 @@ class Settings(BaseSettings):
         default="claude_agent_sdk",
         description=(
             "Agent backend: 'claude_agent_sdk', 'openai_agents', 'google_adk', "
-            "'codex_cli', 'opencode', 'copilot_sdk', 'deep_agents', or "
+            "'codex_cli', 'antigravity_cli', 'opencode', 'copilot_sdk', 'deep_agents', or "
             "'langchain_react'. All backends support 'litellm' as a provider "
             "for open-source model access."
         ),
@@ -321,12 +321,35 @@ class Settings(BaseSettings):
         default=100, description="Max turns per query in OpenAI Agents backend (0 = unlimited)"
     )
 
-    # Gemini CLI Settings (legacy, kept for config compat)
-    gemini_cli_model: str = Field(
-        default="gemini-3-pro-preview", description="Model for Gemini CLI backend (legacy)"
+    # Antigravity CLI Settings (the ``agy`` binary; legacy ``gemini_cli`` maps here)
+    antigravity_cli_model: str = Field(
+        default="",
+        description=(
+            "Model slug for the Antigravity CLI backend, passed as --model (empty = the "
+            "CLI's own default). List slugs with `agy models`, e.g. "
+            "'gemini-4-hydrogen-high'."
+        ),
     )
-    gemini_cli_max_turns: int = Field(
-        default=100, description="Max turns per query in Gemini CLI backend (legacy, 0 = unlimited)"
+    antigravity_cli_max_turns: int = Field(
+        default=100,
+        description=(
+            "Max turns per query in the Antigravity CLI backend. Kept for settings parity; "
+            "agy has no turn-limit flag, so PocketPaw does not enforce it."
+        ),
+    )
+    antigravity_cli_mode: str = Field(
+        default="accept-edits",
+        description=(
+            "agy --mode for headless runs: 'accept-edits', 'auto', or 'plan'. Approvals "
+            "agy cannot get headless are soft-denied and the run continues."
+        ),
+    )
+    antigravity_cli_skip_permissions: bool = Field(
+        default=False,
+        description=(
+            "Pass --dangerously-skip-permissions to agy (auto-approve every tool call). "
+            "Off by default; enable only in an environment you fully trust."
+        ),
     )
 
     # Google ADK Settings

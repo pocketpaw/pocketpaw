@@ -225,6 +225,7 @@ BACKENDS = {
     "openai_agents": "OpenAI Agents SDK",
     "google_adk": "Google ADK (Gemini)",
     "codex_cli": "Codex CLI (OpenAI)",
+    "antigravity_cli": "Antigravity CLI (Google)",
     "opencode": "OpenCode (External Server)",
     "copilot_sdk": "Copilot SDK",
     "deep_agents": "Deep Agents (LangChain/LangGraph)",
