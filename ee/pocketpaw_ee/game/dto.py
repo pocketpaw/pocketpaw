@@ -98,6 +98,7 @@ class WorldResponse(BaseModel):
 
     world: dict | None
     report: dict | None
+    rev: int = 0
 
 
 class WorldChangeResponse(BaseModel):
@@ -109,6 +110,7 @@ class WorldChangeResponse(BaseModel):
     problems: list[str]
     warnings: list[str]
     report: dict
+    rev: int = 0
 
 
 class SavePinRequest(PinIn):

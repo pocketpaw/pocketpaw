@@ -130,11 +130,13 @@ async def test_replace_then_merge_saves_world_report_and_version(
     async with _client(app) as c:
         empty = await c.get(URL.format(pocket_id))
         assert empty.status_code == 200, empty.text
-        assert empty.json() == {"world": None, "report": None}
+        assert empty.json() == {"world": None, "report": None, "rev": 0}
 
         r = await c.post(URL.format(pocket_id), json={"replace": PLAYABLE})
         assert r.status_code == 200, r.text
         assert r.json()["ok"] is True
+        assert r.json()["rev"] == 1
+        assert (await c.get(URL.format(pocket_id))).json()["rev"] == 1
         assert fake_engine[-1] == ("merge", {"world": {}, "replace": PLAYABLE})
 
         r = await c.post(

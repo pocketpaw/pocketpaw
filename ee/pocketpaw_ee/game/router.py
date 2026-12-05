@@ -18,9 +18,9 @@
 #   GET  /game/worlds/{wid}/snapshot       -> snapshot dict + "engine"
 #   POST /game/worlds/{wid}/reputation     {npc, player} -> {npc, player, line, notoriety}
 #   POST /game/seed_example                {} -> {pocket_id, created}
-#   GET  /game/pockets/{pid}/world         -> {world, report}
+#   GET  /game/pockets/{pid}/world         -> {world, report, rev}
 #   POST /game/pockets/{pid}/world         {replace} | {merge} -> {ok, world, problems,
-#                                          warnings, report}; ok:false saves nothing
+#                                          warnings, report, rev}; ok:false saves nothing
 #   POST  /game/pockets/{pid}/pins         pin (+ world?) -> pin          (read access)
 #   GET   /game/pockets/{pid}/pins         -> {pins} newest first, no actions
 #   GET   /game/pockets/{pid}/pins/{id}    -> pin with actions

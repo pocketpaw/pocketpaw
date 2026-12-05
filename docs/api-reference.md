@@ -1053,9 +1053,11 @@ read still succeeds. The REST `GET` below does not include it.
 
 ### `GET /game/pockets/{pocket_id}/world`
 
-Returns `{world, report}`: the saved world and the engine's last check report
+Returns `{world, report, rev}`: the saved world, the engine's last check report
 (`report.bots.idle` / `report.bots.greedy` with `outcome`, `time`, `counters`,
-plus `report.ms`). Both are `null` before the first change. A pocket in another
+plus `report.ms`) and the world's revision (the count of saved changes; a pin
+sends it back as `world_rev`). World and report are `null` and `rev` is 0 before
+the first change. A pocket in another
 workspace is a 404; a pocket that isn't `type: "game"` is a 400.
 
 ### `POST /game/pockets/{pocket_id}/world`
@@ -1067,7 +1069,8 @@ The engine runs with a minimal environment (`PATH`, `HOME`, `NODE_OPTIONS`) and
 is killed on timeout or when the request is cancelled.
 
 The engine applies the change and runs its full check (two bots play the world).
-The answer is `{ok, world, problems, warnings, report}`:
+The answer is `{ok, world, problems, warnings, report, rev}` (`rev` is the
+world's revision after the call, unchanged when nothing was saved):
 
 - `ok: true` — the world and report are saved, `PocketUpdated` is emitted, and a
   draft version is recorded under `scope_type: "game_world"` (its own timeline,

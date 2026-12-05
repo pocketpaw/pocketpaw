@@ -80,8 +80,8 @@ async def change_world(
     """Apply exactly one of ``merge`` (RFC 7386 merge-patch, null deletes) or
     ``replace`` through the engine and save it only when the check passes.
 
-    Returns ``{ok, world, problems, warnings, report}``; on ``ok:false`` the world
-    is the refused one and nothing was saved."""
+    Returns ``{ok, world, problems, warnings, report, rev}``; on ``ok:false`` the
+    world is the refused one, nothing was saved and ``rev`` is unchanged."""
     if (merge is None) == (replace is None):
         raise ValidationError("game.invalid_world_change", "Send exactly one of merge or replace.")
     change = merge if merge is not None else replace
@@ -111,6 +111,7 @@ async def change_world(
         "problems": problems,
         "warnings": list(result.get("warnings") or []),
         "report": result.get("report") or {},
+        "rev": current["rev"] + 1 if ok else current["rev"],
     }
     if ok:
         await pockets_service.set_game_world(
