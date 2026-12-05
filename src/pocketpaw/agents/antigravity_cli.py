@@ -21,9 +21,13 @@ echoes the prompt and must never surface as assistant text.
 cwd is ``settings.file_jail_path`` (team mode points it at a repo). Auth is
 agy's own cached login (run ``agy`` once interactively). Permissions default
 to ``--mode accept-edits``; ``antigravity_cli_skip_permissions`` opts into
-``--dangerously-skip-permissions``. Headless approvals agy cannot get are
-soft-denied and the run continues. Per-run state stays in locals: AgentPool
-shares one backend instance across concurrent runs.
+``--dangerously-skip-permissions``. ``--mode plan`` (the team reviewer) also
+passes a ``--settings`` allow-list of read-only commands (_READ_ONLY_COMMANDS).
+Headless agy cannot prompt for approval: the first denied action ends the turn
+with ``result`` SUCCESS, an empty ``response`` and ``denied_actions``, so a
+turn that produced no text and denied something is reported as an error.
+Per-run state stays in locals: AgentPool shares one backend instance across
+concurrent runs.
 """
 
 from __future__ import annotations
@@ -54,6 +58,39 @@ _INSTALL_CMD = "brew install --cask antigravity-cli"
 # readline limit would crash the stream on it.
 _STREAM_LIMIT = 16 * 1024 * 1024
 _MAX_TOOL_OUTPUT = 65536
+# Plan mode allow rules. agy matches each segment of a chained command against
+# these prefixes, so list read-only subcommands only (never bare `git`).
+_READ_ONLY_COMMANDS = (
+    "git status",
+    "git diff",
+    "git log",
+    "git show",
+    "git blame",
+    "git grep",
+    "git ls-files",
+    "git rev-parse",
+    "git cat-file",
+    "git describe",
+    "git show-ref",
+    "git branch -a",
+    "git branch -v",
+    "git branch --list",
+    "git branch --show-current",
+    "git tag -l",
+    "git tag --list",
+    "git remote -v",
+    "git stash list",
+    "ls",
+    "cat",
+    "head",
+    "tail",
+    "grep",
+    "wc",
+    "pwd",
+)
+_PLAN_MODE_SETTINGS = json.dumps(
+    {"permissions": {"allow": ["read_file(*)", *(f"command({c})" for c in _READ_ONLY_COMMANDS)]}}
+)
 
 
 class _RunState:
@@ -81,7 +118,7 @@ def _map_event(ev: dict, st: _RunState) -> list[AgentEvent]:
     if kind == "step_update":
         step_type = body.get("step_type")
         idx = body.get("step_index")
-        done = body.get("state") == "DONE"
+        done = body.get("state") in ("DONE", "ERROR")  # ERROR = denied or failed tool
 
         if step_type == "agent_response":
             delta = body.get("text_delta") or ""
@@ -154,6 +191,22 @@ def _map_event(ev: dict, st: _RunState) -> list[AgentEvent]:
                     },
                 )
             )
+        denied = body.get("denied_actions")
+        if status == "SUCCESS" and not st.saw_text and not response and denied:
+            names = ", ".join(
+                str(d.get("display_name") or d.get("action")) if isinstance(d, dict) else str(d)
+                for d in denied
+            )
+            out.append(
+                AgentEvent(
+                    type="error",
+                    content=(
+                        f"Antigravity CLI produced no answer: headless mode denied {names} "
+                        "and agy ends the turn on the first denial. Allow it under "
+                        "permissions.allow in agy's settings.json (e.g. command(<prefix>))."
+                    ),
+                )
+            )
         if status and status != "SUCCESS":
             err = body.get("error") or {}
             msg = err.get("message") if isinstance(err, dict) else str(err)
@@ -219,6 +272,7 @@ class AntigravityCLIBackend(BaseAgentBackend):
         self._extra_env.update(env)
 
     def _command(self) -> list[str]:
+        mode = self.settings.antigravity_cli_mode or "accept-edits"
         cmd = [
             str(self._binary),
             "--input-format",
@@ -226,8 +280,10 @@ class AntigravityCLIBackend(BaseAgentBackend):
             "--output-format",
             "stream-json",
             "--mode",
-            self.settings.antigravity_cli_mode or "accept-edits",
+            mode,
         ]
+        if mode == "plan":
+            cmd += ["--settings", _PLAN_MODE_SETTINGS]
         if self.settings.antigravity_cli_model:
             cmd += ["--model", self.settings.antigravity_cli_model]
         if self.settings.antigravity_cli_skip_permissions:
