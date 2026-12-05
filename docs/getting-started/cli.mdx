@@ -228,6 +228,25 @@ Requires a running PocketPaw dashboard on the same host (the command calls its
 reconcile API over loopback and authenticates with the process-local
 `POCKETPAW_INTERNAL_TOKEN` the dashboard exports on boot).
 
+## Team Mode
+
+Run one local agent as the lead and let it hand tasks to other local agents
+(teammates). Each agent runs through its own official CLI with your own sign-in.
+
+```bash
+# Claude leads; Antigravity and Codex are teammates, all working in ~/code/my-repo
+pocketpaw team run "add input validation to the signup form" \
+    --lead claude_agent_sdk --member antigravity_cli --member codex_cli --cwd ~/code/my-repo
+
+# Print one JSON object: {"lead", "members", "output", "error"}
+pocketpaw team run "..." --member codex_cli --json
+```
+
+Progress goes to stderr, the lead's answer to stdout. Defaults come from the
+`team_members`, `team_lead_backend` (`claude_agent_sdk`) and `team_member_timeout_s`
+(900) settings. Exit codes: `0` done, `1` lead error, `2` bad invocation. Local
+only: refused when `POCKETPAW_REQUIRE_WORKSPACE_SCOPE` is set.
+
 ## Provider Diagnostics
 
 ```bash
@@ -272,6 +291,9 @@ pocketpaw update
 | `--apply` | Write the change (for `pocket reconcile`; default is a dry-run diff) |
 | `--workspace ID` | Workspace id (for `pocket reconcile`; or `POCKETPAW_WORKSPACE_ID`) |
 | `--user ID` | User id (for `pocket reconcile`; or `POCKETPAW_USER_ID`) |
+| `--lead NAME` | Lead backend (for `team run`) |
+| `--member NAME` | Teammate backend, repeatable (for `team run`) |
+| `--cwd DIR` | Working directory (for `team run`; default: current directory) |
 | `--version` | Show version |
 
 ## The `paw` Command

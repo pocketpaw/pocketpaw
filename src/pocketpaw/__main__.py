@@ -135,6 +135,7 @@ _EARLY_COMMANDS = {
     "template",
     "pocket",
     "atlas",
+    "team",
 }
 
 
@@ -257,6 +258,19 @@ def _handle_early_command(args) -> int | None:
             as_json=getattr(args, "json", False),
         )
 
+    if cmd == "team":
+        from pocketpaw.cli.team import run_team_cmd
+
+        return run_team_cmd(
+            getattr(args, "query", None),
+            subaction=getattr(args, "subaction", None),
+            lead=getattr(args, "lead", None),
+            members=getattr(args, "member", None),
+            cwd=getattr(args, "cwd", None),
+            reviewer=getattr(args, "reviewer", None),
+            as_json=getattr(args, "json", False),
+        )
+
     return None
 
 
@@ -297,6 +311,8 @@ Examples:
   pocketpaw config path                Print config file path
 
   pocketpaw update                     Update to latest version
+
+  pocketpaw team run "<task>" --member codex_cli   Lead agent with local teammates
 
   pocketpaw --telegram                 Start Telegram-only mode
   pocketpaw --discord --slack          Run multiple channels headless
@@ -394,6 +410,7 @@ Examples:
             "template",
             "pocket",
             "atlas",
+            "team",
         ],
         help="Subcommand to run",
     )
@@ -502,6 +519,18 @@ Examples:
         default=None,
         help="User id for `pocket reconcile` (or set POCKETPAW_USER_ID)",
     )
+    # ── team run flags ──
+    parser.add_argument("--lead", type=str, default=None, help="Lead backend for `team run`")
+    parser.add_argument(
+        "--member",
+        action="append",
+        default=None,
+        help="Teammate backend for `team run` (repeat for more)",
+    )
+    parser.add_argument("--cwd", type=str, default=None, help="Working directory for `team run`")
+    parser.add_argument(
+        "--reviewer", type=str, default=None, help="Reviewer backend for `team run`"
+    )
 
     return parser
 
@@ -560,6 +589,11 @@ def _resolve_subargs(args) -> None:
     elif cmd == "atlas" and subargs:
         # pocketpaw atlas build [--check]
         args.subaction = subargs[0]
+    elif cmd == "team" and subargs:
+        # pocketpaw team run "<task>"
+        args.subaction = subargs[0]
+        if len(subargs) > 1:
+            args.query = " ".join(subargs[1:])
 
     if args.limit is None:
         defaults = {"errors": 20, "logs": 50, "sessions": 20, "memory": 10}
