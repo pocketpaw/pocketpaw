@@ -12,7 +12,8 @@
 #   * the shape is validated here (not only at the HTTP edge) so the MCP path is
 #     checked too; junk is a 422, a full pocket is a 429;
 #   * a world copy for the pocket's CURRENT rev is always the server's world; a
-#     client-sent world is stored only for an older rev with no copy yet;
+#     client-sent world is stored only for an older rev (> 0) with no copy yet,
+#     and only once the engine's ``validate`` passes (no engine: refused, 503);
 #   * a world copy is dropped when no OPEN pin references it (on resolve).
 
 """Game pins: pause, point at a hex, leave a note; replay it later."""
@@ -37,7 +38,8 @@ from pocketpaw_ee.cloud._core.errors import (
     PayloadTooLarge,
     ValidationError,
 )
-from pocketpaw_ee.game.world_service import MAX_WORLD_BYTES, _size
+from pocketpaw_ee.game import engine
+from pocketpaw_ee.game.world_service import MAX_WORLD_BYTES, _size, to_cloud_error
 
 MAX_ACTIONS = 300
 MAX_NOTE = 500
@@ -52,11 +54,13 @@ MAX_COUNTERS = 50
 MAX_LIST = 200
 
 PinStatus = Literal["open", "fixed", "wontfix"]
-_Id = Annotated[str, StringConstraints(min_length=1, max_length=80)]
-#: Counter names are the world's own; Mongo safety is checked in ``save``.
-_Key = Annotated[str, StringConstraints(min_length=1, max_length=80)]
+#: Ids, kinds and counter names: player-written strings that reach the agent,
+#: so they are id-shaped (no spaces, no prose). ``#`` and ``,`` cover the
+#: engine's layout ids ("q,r#n"). Mongo safety is still checked in ``save``.
+_Id = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.:,#-]{1,64}$")]
+_Key = _Id
 #: The engine's tile key: "q,r".
-_Tile = Annotated[str, StringConstraints(pattern=r"^-?\d{1,6},-?\d{1,6}$")]
+_Tile = Annotated[str, StringConstraints(pattern=r"^-?\d{1,4},-?\d{1,4}$")]
 _Num = Annotated[int | float, Field(allow_inf_nan=False)]
 
 
@@ -99,7 +103,8 @@ class PinIn(_Strict):
     hex: tuple[StrictInt, StrictInt]
     thing: _Id | None = None
     world_rev: Annotated[StrictInt, Field(ge=0)]
-    engine: Annotated[str, StringConstraints(max_length=80)] = ""
+    #: The vendored paw-engine VERSION: a git SHA, so no player text rides it.
+    engine: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{7,40}$")] = ""
     actions: list[BuildAction | SellAction] = Field(default_factory=list, max_length=MAX_ACTIONS)
     seen: Seen
 
@@ -211,6 +216,26 @@ async def _store_world(workspace_id: str, pocket_id: str, rev: int, world: dict)
         pass  # a concurrent first save stored it; that copy is the one
 
 
+async def _check_client_world(world: dict, rev: int) -> None:
+    """A client-sent world must be for a rev the pocket had (``save`` already
+    refused revs past the current one) and pass the engine's ``validate``.
+    Fails closed: no engine, no client world (503 via ``to_cloud_error``)."""
+    if rev <= 0:
+        raise ValidationError(
+            "game.invalid_pin_world", "world_rev is not a saved world of this pocket."
+        )
+    try:
+        result = await engine.run("validate", {"world": world})
+    except engine.EngineError as exc:
+        raise to_cloud_error(exc) from exc
+    if not result.get("ok"):
+        problems = "; ".join(str(p) for p in list(result.get("problems") or [])[:5])
+        raise ValidationError(
+            "game.invalid_pin_world",
+            f"The pin's world is not a valid world: {problems or 'unknown'}.",
+        )
+
+
 async def save(
     workspace_id: str, user_id: str, pocket_id: str, data: dict, *, world: dict | None = None
 ) -> dict:
@@ -258,8 +283,9 @@ async def save(
             problem = pockets_service.game_json_problem(world, "world")
             if problem:
                 raise ValidationError("game.invalid_world", f"The world can't be saved: {problem}.")
-            # ponytail: an older rev's world is the client's word; checking it
-            # against the game_world version timeline is the upgrade.
+            await _check_client_world(world, rev)
+            # ponytail: a valid world at a real past rev is still the client's
+            # word; matching it against the game_world version timeline is the upgrade.
             await _store_world(workspace_id, pocket_id, rev, world)
 
     doc = GamePin(

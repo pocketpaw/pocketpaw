@@ -1119,8 +1119,15 @@ server copies its own world and ignores `world`. When the rev moved on
 mid-game, send `world` (the world the game was played on, capped at 1 MB) unless
 a copy of that rev is already stored; without either the answer is 409
 `game.pin_world_needed`. A `world_rev` past the pocket's rev, or a pocket with
-no world, is a 422. A person may have 10 open pins per pocket and a pocket 50;
-past that the answer is 429 `game.pin_limit`. Returns 201 with the pin.
+no world, is a 422. A client `world` is stored only for a rev the pocket had
+(`0 < world_rev <= current`) and only if the engine's `validate` passes, else
+422 `game.invalid_pin_world`; with no engine installed a pin carrying a client
+world is a 503 (a pin without one still saves). `thing`, `seen.near[].id`/`kind`,
+counter names, `build.kind` and `sell` must match `^[A-Za-z0-9_.:,#-]{1,64}$`,
+and `build.tile` must be `q,r` (up to 4 digits each), and `engine` must be a git SHA
+(`^[0-9a-f]{7,40}$`). A person may have 10 open
+pins per pocket and a pocket 50; past that the answer is 429 `game.pin_limit`.
+Returns 201 with the pin.
 
 ### `GET /game/pockets/{pocket_id}/pins`
 
