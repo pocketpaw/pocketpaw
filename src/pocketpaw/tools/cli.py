@@ -80,6 +80,7 @@ from pocketpaw.tools.builtin import (
     WebSearchTool,
     WidgetSpecTool,
 )
+from pocketpaw.tools.builtin.team import AskTeammateTool
 
 # All tools available via CLI (excluding shell/filesystem — those are SDK built-in)
 _TOOLS = {
@@ -144,6 +145,7 @@ _TOOLS = {
         ConnectorActionsTool(),
         ConnectorConnectTool(),
         ConnectorExecuteTool(),
+        AskTeammateTool(),
     ]
 }
 
