@@ -1771,6 +1771,31 @@ class Settings(BaseSettings):
         ),
     )
 
+    # Team mode (local only): a lead agent asks other local backends for help
+    # through the `ask_teammate` tools-CLI command. An empty roster is the off
+    # switch. Env: POCKETPAW_TEAM_MEMBERS (JSON list), POCKETPAW_TEAM_*.
+    team_members: list[str] = Field(
+        default_factory=list,
+        description="Backend names a lead may ask via ask_teammate. Empty = team mode off.",
+    )
+    team_lead_backend: str = Field(
+        default="claude_agent_sdk", description="Lead backend for `pocketpaw team run`."
+    )
+    team_member_timeout_s: int = Field(
+        default=900, gt=0, description="Wall-clock cap in seconds for one ask_teammate call."
+    )
+    team_reviewer: str = Field(
+        default="",
+        description='"" off, "auto" first member of another model family, or a backend name.',
+    )
+    codex_cli_working_directory: str | None = Field(
+        default=None,
+        description=(
+            "Directory the codex_cli backend works in. None keeps its throwaway temp dir. "
+            "Kept with the team block because team mode sets it per member."
+        ),
+    )
+
     # Shield — the same-box Go security daemon (deny-by-default connector
     # egress + agent-decision control plane). shield serves a control API on a
     # UNIX socket; the cloud ``/api/v1/security/*`` router proxies it,
