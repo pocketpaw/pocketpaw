@@ -435,6 +435,11 @@
             "icon": "lucide:code"
           },
           {
+            "label": "Antigravity CLI",
+            "href": "/backends/antigravity-cli",
+            "icon": "lucide:terminal"
+          },
+          {
             "label": "OpenCode",
             "href": "/backends/opencode",
             "icon": "lucide:server"

@@ -67,6 +67,8 @@ export interface Settings {
   google_adk_max_turns?: number;
   codex_cli_model?: string;
   codex_cli_max_turns?: number;
+  antigravity_cli_model?: string;
+  antigravity_cli_max_turns?: number;
   copilot_sdk_provider?: string;
   copilot_sdk_model?: string;
   copilot_sdk_max_turns?: number;

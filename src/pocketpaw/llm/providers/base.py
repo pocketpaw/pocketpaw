@@ -54,6 +54,7 @@ _BACKEND_MODEL_ATTR: dict[str, str] = {
     "openai_agents": "openai_agents_model",
     "google_adk": "google_adk_model",
     "codex_cli": "codex_cli_model",
+    "antigravity_cli": "antigravity_cli_model",
     "copilot_sdk": "copilot_sdk_model",
     "opencode": "opencode_model",
     "deep_agents": "deep_agents_model",

@@ -115,6 +115,9 @@ The dashboard shows capability badges for each backend so you can compare at a g
   <Card title="Codex CLI" icon="lucide:code" href="/backends/codex-cli">
     OpenAI's Codex CLI for code-focused tasks with MCP support.
   </Card>
+  <Card title="Antigravity CLI" icon="lucide:terminal" href="/backends/antigravity-cli">
+    Google's Antigravity CLI (`agy`) as a subprocess. Replaces the retired Gemini CLI.
+  </Card>
   <Card title="OpenCode" icon="lucide:server" href="/backends/opencode">
     External server-based backend via REST API. Requires separate OpenCode server.
   </Card>
@@ -141,7 +144,7 @@ The following backends have been removed but their config values are automatical
 | `pocketpaw_native` | `claude_agent_sdk` | Feb 2026 |
 | `open_interpreter` | `claude_agent_sdk` | Feb 2026 |
 | `claude_code` | `claude_agent_sdk` | Feb 2026 |
-| `gemini_cli` | `google_adk` | Feb 2026 |
+| `gemini_cli` | `antigravity_cli` | Dec 2026 (was `google_adk`) |
 
 If your config still uses a legacy backend name, PocketPaw will silently redirect to the mapped backend.
 

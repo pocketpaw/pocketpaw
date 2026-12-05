@@ -20,6 +20,7 @@ router = APIRouter(tags=["Backends"])
 
 _CLI_BINARY: dict[str, str] = {
     "codex_cli": "codex",
+    "antigravity_cli": "agy",
     "opencode": "opencode",
     "copilot_sdk": "copilot",
 }

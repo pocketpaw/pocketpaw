@@ -432,6 +432,13 @@ async def websocket_handler(
                         val = data["codex_cli_max_turns"]
                         if isinstance(val, int | float) and 1 <= val <= 200:
                             settings.codex_cli_max_turns = int(val)
+                    # Antigravity CLI
+                    if "antigravity_cli_model" in data:
+                        settings.antigravity_cli_model = data["antigravity_cli_model"]
+                    if "antigravity_cli_max_turns" in data:
+                        val = data["antigravity_cli_max_turns"]
+                        if isinstance(val, int | float) and 1 <= val <= 200:
+                            settings.antigravity_cli_max_turns = int(val)
                     # Copilot SDK
                     if data.get("copilot_sdk_provider"):
                         settings.copilot_sdk_provider = data["copilot_sdk_provider"]
@@ -821,6 +828,8 @@ async def websocket_handler(
                             "googleAdkMaxTurns": settings.google_adk_max_turns,
                             "codexCliModel": settings.codex_cli_model,
                             "codexCliMaxTurns": settings.codex_cli_max_turns,
+                            "antigravityCliModel": settings.antigravity_cli_model,
+                            "antigravityCliMaxTurns": settings.antigravity_cli_max_turns,
                             "copilotSdkProvider": settings.copilot_sdk_provider,
                             "copilotSdkModel": settings.copilot_sdk_model,
                             "copilotSdkMaxTurns": settings.copilot_sdk_max_turns,

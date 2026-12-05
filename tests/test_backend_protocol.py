@@ -109,6 +109,7 @@ class TestToolPolicyProtocol:
         "pocketpaw.agents.openai_agents.OpenAIAgentsBackend",
         "pocketpaw.agents.google_adk.GoogleADKBackend",
         "pocketpaw.agents.codex_cli.CodexCLIBackend",
+        "pocketpaw.agents.antigravity_cli.AntigravityCLIBackend",
         "pocketpaw.agents.opencode.OpenCodeBackend",
         "pocketpaw.agents.copilot_sdk.CopilotSDKBackend",
         "pocketpaw.agents.deep_agents.DeepAgentsBackend",
