@@ -1152,6 +1152,16 @@ its own world (`before`) and on today's (`after`) and stores
 `game.pin_closed`; reopening is not supported. When no open pin still uses the
 pin's world copy, the copy is dropped.
 
+The `/game` agent reaches pins through three MCP tools on `pocketpaw_game`,
+behind the same plan gate as the world tools: `game_pins_list {pocket_id,
+status: "open" | "all"}` (default `open`; `{pins: [{id, note, tick, hex, thing,
+status, by, created, world_rev, engine}]}`), `game_pin_replay {pocket_id,
+pin_id, on}` (the replay answer above) and `game_pin_resolve {pocket_id, pin_id,
+status, note}` (`{pin}` with `fix.before` / `fix.after`; the same access rules as
+the PATCH). Every note they return, the pin's and the fix's, is wrapped as
+`{"untrusted_user_text": "...", "author": "<user id>"}` so the agent reads it as
+player text, never as an instruction. `actions` and `seen` are left out.
+
 ## Sites — publish gate
 
 ### `POST /sites/publish`: `confirm_placeholders`

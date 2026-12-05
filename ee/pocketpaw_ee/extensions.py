@@ -1057,7 +1057,8 @@ class CloudGameMcpProvider:
     """`pocketpaw.mcp_servers` — the GAME world-composition in-process server
     (``pocketpaw_game``). Hosts ``create_game_world`` and the composed-world
     tools (``game_world_read``, ``game_world_merge``, ``game_play``,
-    ``game_describe``).
+    ``game_describe``) and the playtest-pin tools (``game_pins_list``,
+    ``game_pin_replay``, ``game_pin_resolve``).
 
     Ambient (NOT in ``OPT_IN_MCP_SERVERS``), like media: the cloud chat agent
     only sees in-process MCP servers, so the bundled ``game`` skill needs it
