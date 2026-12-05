@@ -16,19 +16,24 @@
 #     is capped too;
 #   * persistence goes through ``pockets.service`` (the only Pocket writer); this
 #     module never touches a Beanie document.
+# Pins (game/pins.py) are replayed here: ``replay_pin`` runs the engine's
+# ``play`` with the pin's world and actions up to its tick, and ``resolve_pin``
+# stores the before/after replays as the pin's fix.
 # Engine failures surface as ``engine.EngineError``; ``to_cloud_error`` maps them
 # to the HTTP envelope (503 engine not installed, 504, 400, 502).
 
-"""Composed game world: read, merge through the engine, play, describe."""
+"""Composed game world: read, merge through the engine, play, describe, replay pins."""
 
 from __future__ import annotations
 
 import json
-from typing import Any
+from datetime import UTC, datetime
+from typing import Any, Literal
 
 from pocketpaw_ee.cloud._core.errors import (
     BadRequest,
     CloudError,
+    ConflictError,
     PayloadTooLarge,
     ValidationError,
 )
@@ -75,8 +80,8 @@ async def change_world(
     """Apply exactly one of ``merge`` (RFC 7386 merge-patch, null deletes) or
     ``replace`` through the engine and save it only when the check passes.
 
-    Returns ``{ok, world, problems, warnings, report}``; on ``ok:false`` the world
-    is the refused one and nothing was saved."""
+    Returns ``{ok, world, problems, warnings, report, rev}``; on ``ok:false`` the
+    world is the refused one, nothing was saved and ``rev`` is unchanged."""
     if (merge is None) == (replace is None):
         raise ValidationError("game.invalid_world_change", "Send exactly one of merge or replace.")
     change = merge if merge is not None else replace
@@ -106,6 +111,7 @@ async def change_world(
         "problems": problems,
         "warnings": list(result.get("warnings") or []),
         "report": result.get("report") or {},
+        "rev": current["rev"] + 1 if ok else current["rev"],
     }
     if ok:
         await pockets_service.set_game_world(
@@ -158,6 +164,112 @@ async def describe() -> dict:
     return await engine.run("describe", {})
 
 
+def _reproduced(seen: dict, state: dict) -> bool:
+    """The replay shows what the player saw: same counters, and every nearby
+    thing they saw is there with the same kind and hp."""
+    if (state.get("counters") or {}) != (seen.get("counters") or {}):
+        return False
+    things = {t.get("id"): t for t in state.get("things") or [] if isinstance(t, dict)}
+    for near in seen.get("near") or []:
+        thing = things.get(near.get("id"))
+        if thing is None or thing.get("kind") != near.get("kind"):
+            return False
+        if thing.get("hp") != near.get("hp"):
+            return False
+    return True
+
+
+async def _replay(workspace_id: str, user_id: str, pocket_id: str, pin: dict, on: str) -> dict:
+    from pocketpaw_ee.game import pins
+
+    if on == "pin":
+        world = await pins.world_for(workspace_id, pocket_id, pin["world_rev"])
+        rev = pin["world_rev"]
+        if world is None:
+            raise ConflictError(
+                "game.pin_world_gone", "This pin's world is no longer kept; replay it on current."
+            )
+    elif on == "current":
+        current = await read_world(workspace_id, user_id, pocket_id)
+        world, rev = current["world"], current["rev"]
+        if not world:
+            raise BadRequest("game.no_world", "This pocket has no composed world yet.")
+    else:
+        raise ValidationError("game.invalid_replay", "on must be pin or current.")
+    result = await engine.run(
+        "play",
+        {
+            "world": world,
+            "actions": pin["actions"],
+            "until": pin["tick"],
+            "focus": {"hex": pin["hex"], "radius": 1},
+        },
+    )
+    state = result.get("state")
+    if not isinstance(state, dict):
+        raise engine.EngineError(
+            "no_state", "The game engine did not return a state; it may predate replay."
+        )
+    return {
+        "state": state,
+        "reproduced": _reproduced(pin["seen"], state) if on == "pin" else None,
+        "world_rev": rev,
+        "on": on,
+    }
+
+
+async def replay_pin(
+    workspace_id: str,
+    user_id: str,
+    pocket_id: str,
+    pin_id: str,
+    *,
+    on: Literal["pin", "current"] = "pin",
+) -> dict:
+    """Rebuild a pin's moment: ``{state, reproduced, world_rev, on}``. ``on="pin"``
+    runs the world the pin was made on and says whether the state matches what
+    the player saw; ``on="current"`` runs today's world (``reproduced`` null)."""
+    from pocketpaw_ee.game import pins
+
+    pin = await pins.get(workspace_id, user_id, pocket_id, pin_id)
+    return await _replay(workspace_id, user_id, pocket_id, pin, on)
+
+
+async def resolve_pin(
+    workspace_id: str,
+    user_id: str,
+    pocket_id: str,
+    pin_id: str,
+    *,
+    status: Literal["fixed", "wontfix"],
+    note: str = "",
+) -> dict:
+    """Close a pin: edit access, or its author marking it ``wontfix``. Stores
+    ``fix = {note, before, after, by, at}``, ``before`` the replay on the pin's
+    world and ``after`` the replay on the current one. Returns the pin."""
+    from pocketpaw_ee.game import pins
+
+    if status not in ("fixed", "wontfix"):
+        raise ValidationError("game.invalid_pin_status", "status must be fixed or wontfix.")
+    if len(note) > pins.MAX_NOTE:
+        raise ValidationError("game.invalid_pin", f"note is over {pins.MAX_NOTE} characters.")
+    pin = await pins.get(workspace_id, user_id, pocket_id, pin_id)
+    if pin["status"] != "open":
+        raise ConflictError("game.pin_closed", "This pin is already resolved.")
+    # Refuse before spending two engine runs.
+    await pins.check_resolve(workspace_id, user_id, pocket_id, pin, status)
+    before = await _replay(workspace_id, user_id, pocket_id, pin, "pin")
+    after = await _replay(workspace_id, user_id, pocket_id, pin, "current")
+    fix = {
+        "note": note,
+        "before": before,
+        "after": after,
+        "by": user_id,
+        "at": datetime.now(UTC).isoformat(),
+    }
+    return await pins.resolve(workspace_id, user_id, pocket_id, pin_id, status=status, fix=fix)
+
+
 __all__ = [
     "MAX_PLAY_SECONDS",
     "MAX_WORLD_BYTES",
@@ -165,6 +277,8 @@ __all__ = [
     "describe",
     "play_world",
     "read_world",
+    "replay_pin",
+    "resolve_pin",
     "to_cloud_error",
     "view_world",
 ]

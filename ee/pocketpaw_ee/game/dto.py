@@ -4,14 +4,20 @@
 # both directions. The beat summary, the world snapshot, the composed world and
 # its check report stay UNMODELED dicts on purpose: their shapes are owned by
 # soul-protocol's GameWorld and by paw-engine, and a Pydantic mirror here would
-# drift the moment either grows a field. Field names are a fixed contract; the
+# drift the moment either grows a field. The pin request reuses pins.PinIn so the
+# HTTP edge and the store validate one shape; the replayed engine state stays a
+# dict for the same reason the world does. Field names are a fixed contract; the
 # /game frontend is built against them.
 
 """DTOs for the game-worlds REST surface."""
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field, model_validator
+
+from pocketpaw_ee.game.pins import MAX_NOTE, PinIn
 
 
 class StartWorldRequest(BaseModel):
@@ -92,6 +98,7 @@ class WorldResponse(BaseModel):
 
     world: dict | None
     report: dict | None
+    rev: int = 0
 
 
 class WorldChangeResponse(BaseModel):
@@ -103,3 +110,57 @@ class WorldChangeResponse(BaseModel):
     problems: list[str]
     warnings: list[str]
     report: dict
+    rev: int = 0
+
+
+class SavePinRequest(PinIn):
+    """POST /game/pockets/{id}/pins — a pin, plus ``world`` only when the
+    pocket's rev moved past ``world_rev`` mid-game."""
+
+    world: dict | None = None
+
+
+class PinResponse(BaseModel):
+    """A pin. ``actions`` is absent from list answers."""
+
+    id: str
+    note: str
+    tick: int
+    hex: list[int]
+    thing: str | None
+    world_rev: int
+    engine: str
+    seen: dict
+    status: str
+    fix: dict | None
+    by: str
+    created: str
+    actions: list[dict] | None = None
+
+
+class PinListResponse(BaseModel):
+    """GET /game/pockets/{id}/pins — newest first, without actions."""
+
+    pins: list[PinResponse]
+
+
+class ReplayPinRequest(BaseModel):
+    """POST /game/pockets/{id}/pins/{pin_id}/replay."""
+
+    on: Literal["pin", "current"] = "pin"
+
+
+class ReplayPinResponse(BaseModel):
+    """The engine's state at the pin's tick; ``reproduced`` is null for current."""
+
+    state: dict
+    reproduced: bool | None
+    world_rev: int
+    on: str
+
+
+class ResolvePinRequest(BaseModel):
+    """PATCH /game/pockets/{id}/pins/{pin_id} — close a pin."""
+
+    status: Literal["fixed", "wontfix"]
+    note: str = Field(default="", max_length=MAX_NOTE)
