@@ -148,6 +148,7 @@ async def test_save_list_get_over_http(beanie_test_db, monkeypatch):
         {"actions": [{"t": -1, "sell": "x"}]},
         {"actions": [{"t": 1, "sell": "x", "build": {"kind": "a", "tile": "1,2"}}]},
         {"seen": {"counters": {"$gt": 1}, "near": []}},
+        {"seen": {"counters": {"a.b": 1}, "near": []}},
         {"seen": {"counters": {}, "near": [{"id": "a", "kind": "b", "hp": 1}] * 51}},
     ],
 )
@@ -234,11 +235,10 @@ async def test_open_pin_caps(beanie_test_db, monkeypatch):
 
 
 def test_caps_match_the_contract():
-    from pocketpaw_ee.game import pins, world_service
+    from pocketpaw_ee.game import pins
 
     assert (pins.MAX_ACTIONS, pins.MAX_NOTE, pins.MAX_TICK) == (300, 500, 18000)
     assert (pins.MAX_OPEN_PER_PERSON, pins.MAX_OPEN_PER_POCKET) == (10, 50)
-    assert pins.MAX_WORLD_BYTES == world_service.MAX_WORLD_BYTES
 
 
 @pytest.mark.asyncio
@@ -292,6 +292,13 @@ async def test_viewer_saves_author_wontfixes_editor_resolves(beanie_test_db, fak
 
     done = await world_service.resolve_pin(WS_OWNER, OTHER, pocket_id, theirs["id"], status="fixed")
     assert done["status"] == "fixed"
+
+    # An editor closes a viewer's pin.
+    viewer_pin = await pins.save(WS_OWNER, USER_ID, pocket_id, _pin())
+    done = await world_service.resolve_pin(
+        WS_OWNER, OTHER, pocket_id, viewer_pin["id"], status="fixed"
+    )
+    assert done["fix"]["by"] == OTHER
 
     # A private pocket's stranger can't even save.
     private_id = await _game_pocket(OTHER, visibility="private")

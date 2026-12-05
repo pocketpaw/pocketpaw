@@ -19,7 +19,6 @@
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
@@ -38,6 +37,7 @@ from pocketpaw_ee.cloud._core.errors import (
     PayloadTooLarge,
     ValidationError,
 )
+from pocketpaw_ee.game.world_service import MAX_WORLD_BYTES, _size
 
 MAX_ACTIONS = 300
 MAX_NOTE = 500
@@ -50,16 +50,14 @@ MAX_NEAR = 50
 MAX_COUNTERS = 50
 #: List answers stop here; resolved pins pile up with no other bound.
 MAX_LIST = 200
-#: Same cap as a stored world (world_service.MAX_WORLD_BYTES; kept here to avoid
-#: an import cycle, test_game_pins asserts they agree).
-MAX_WORLD_BYTES = 1024 * 1024
 
 PinStatus = Literal["open", "fixed", "wontfix"]
 _Id = Annotated[str, StringConstraints(min_length=1, max_length=80)]
-_Key = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_\-]{1,40}$")]
+#: Counter names are the world's own; Mongo safety is checked in ``save``.
+_Key = Annotated[str, StringConstraints(min_length=1, max_length=80)]
 #: The engine's tile key: "q,r".
 _Tile = Annotated[str, StringConstraints(pattern=r"^-?\d{1,6},-?\d{1,6}$")]
-_Num = Annotated[float, Field(allow_inf_nan=False)]
+_Num = Annotated[int | float, Field(allow_inf_nan=False)]
 
 
 class _Strict(BaseModel):
@@ -157,10 +155,6 @@ class GamePinWorld(Document):
         ]
 
 
-def _size(value: Any) -> int:
-    return len(json.dumps(value, separators=(",", ":")).encode("utf-8"))
-
-
 def _out(doc: GamePin, *, actions: bool = True) -> dict:
     out = {
         "id": str(doc.id),
@@ -225,6 +219,11 @@ async def save(
     the pocket's rev and no copy of that rev is stored yet (409 otherwise)."""
     pin = _validate(data)
     current = await _gate(workspace_id, user_id, pocket_id)
+    from pocketpaw_ee.cloud.pockets import service as pockets_service
+
+    problem = pockets_service.game_json_problem(pin.seen.model_dump(), "seen")
+    if problem:
+        raise ValidationError("game.invalid_pin", f"The pin is not valid: {problem}.")
     if not current["world"] or pin.world_rev > current["rev"]:
         raise ValidationError("game.invalid_pin", "world_rev is not a saved world of this pocket.")
 
@@ -250,8 +249,6 @@ async def save(
                 "The world changed since this game started. Send the world the pin was made on.",
             )
         else:
-            from pocketpaw_ee.cloud.pockets import service as pockets_service
-
             if not isinstance(world, dict):
                 raise ValidationError("game.invalid_pin", "world must be an object.")
             if _size(world) > MAX_WORLD_BYTES:
