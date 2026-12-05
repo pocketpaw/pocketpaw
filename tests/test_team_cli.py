@@ -157,7 +157,13 @@ def test_lead_error_exit_1_and_json(tmp_path, capsys):
     FakeLead.script = [AgentEvent("message", "partial"), AgentEvent("error", "boom")]
     assert _run(tmp_path, as_json=True) == 1
     data = json.loads(capsys.readouterr().out)
-    assert data == {"lead": LEAD, "members": [MEMBER], "output": "partial", "error": "boom"}
+    assert data == {
+        "lead": LEAD,
+        "members": [MEMBER],
+        "output": "partial",
+        "review": None,
+        "error": "boom",
+    }
 
 
 def test_workspace_scope_refused(tmp_path, monkeypatch):

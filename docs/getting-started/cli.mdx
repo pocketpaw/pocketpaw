@@ -238,7 +238,10 @@ Run one local agent as the lead and let it hand tasks to other local agents
 pocketpaw team run "add input validation to the signup form" \
     --lead claude_agent_sdk --member antigravity_cli --member codex_cli --cwd ~/code/my-repo
 
-# Print one JSON object: {"lead", "members", "output", "error"}
+# Have a model from another family review the result afterwards
+pocketpaw team run "..." --lead claude_agent_sdk --member antigravity_cli --reviewer auto
+
+# Print one JSON object: {"lead", "members", "output", "review", "error"}
 pocketpaw team run "..." --member codex_cli --json
 ```
 
@@ -246,6 +249,23 @@ Progress goes to stderr, the lead's answer to stdout. Defaults come from the
 `team_members`, `team_lead_backend` (`claude_agent_sdk`) and `team_member_timeout_s`
 (900) settings. Exit codes: `0` done, `1` lead error, `2` bad invocation. Local
 only: refused when `POCKETPAW_REQUIRE_WORKSPACE_SCOPE` is set.
+
+### Reviewer pass
+
+With `--reviewer` (or the `team_reviewer` setting), a second model reviews the
+lead's work once the lead finishes. `auto` picks the first teammate from a
+different model family than the lead (Claude, Google and OpenAI backends each
+count as one family); any other value is a backend name, used as given even if
+it is not a teammate. The reviewer gets the task, the lead's final answer and
+the working tree's `git status` and `git diff` (capped at 60,000 characters,
+left out when the directory is not a git repo). It is asked for findings only
+and told not to edit anything, though nothing enforces that.
+
+The review prints under its own `## Review` heading and fills the `review`
+field in `--json` (`{"reviewer", "output", "error"}`, or `null` with no
+reviewer). If `auto` finds no teammate from another family, the pass is skipped
+with a notice on stderr. The review is skipped when the lead fails, and a
+reviewer error or timeout never changes the exit code.
 
 ## Provider Diagnostics
 
@@ -294,6 +314,7 @@ pocketpaw update
 | `--lead NAME` | Lead backend (for `team run`) |
 | `--member NAME` | Teammate backend, repeatable (for `team run`) |
 | `--cwd DIR` | Working directory (for `team run`; default: current directory) |
+| `--reviewer auto\|NAME` | Review the lead's work with another model (for `team run`) |
 | `--version` | Show version |
 
 ## The `paw` Command
