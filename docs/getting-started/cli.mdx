@@ -257,7 +257,7 @@ lead's work once the lead finishes. `auto` picks the first teammate from a
 different model family than the lead (Claude, Google and OpenAI backends each
 count as one family); any other value is a backend name, used as given even if
 it is not a teammate. The reviewer gets the task, the lead's final answer and
-the working tree's `git status` and `git diff` (capped at 60,000 characters,
+the working tree's `git status` and its `git diff` against the commit the run started from (so committed and staged work shows too; capped at 60,000 characters,
 left out when the directory is not a git repo). It is asked for findings only
 and told not to edit anything, though nothing enforces that.
 
