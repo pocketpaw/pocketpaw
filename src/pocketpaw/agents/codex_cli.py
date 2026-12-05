@@ -419,9 +419,26 @@ class CodexCLIBackend(BaseAgentBackend):
         else:
             instructions_with_history = instructions
 
-        work_dir = Path(tempfile.mkdtemp(prefix="paw_codex_"))
+        # A configured working directory (team mode: the repo) is used as-is and
+        # is never written to or deleted. Identity then rides at the top of the
+        # message, since the repo's own AGENTS.md belongs to the repo.
+        configured_dir = getattr(self.settings, "codex_cli_working_directory", None)
+        if configured_dir:
+            work_dir = Path(configured_dir).expanduser()
+            if not work_dir.is_dir():
+                yield AgentEvent(
+                    type="error",
+                    content=f"codex_cli_working_directory does not exist: {work_dir}",
+                )
+                return
+            owns_work_dir = False
+            message = f"{instructions_with_history}\n\n---\n\n{message}"
+        else:
+            work_dir = Path(tempfile.mkdtemp(prefix="paw_codex_"))
+            owns_work_dir = True
         try:
-            (work_dir / "AGENTS.md").write_text(instructions_with_history, encoding="utf-8")
+            if owns_work_dir:
+                (work_dir / "AGENTS.md").write_text(instructions_with_history, encoding="utf-8")
 
             subprocess_env = _build_subprocess_env(instructions)
             # Per-backend API key + base URL overrides — let the user
@@ -737,10 +754,8 @@ class CodexCLIBackend(BaseAgentBackend):
             yield AgentEvent(type="done", content="")
         finally:
             self._abort_controller = None
-            try:
+            if owns_work_dir:
                 shutil.rmtree(work_dir, ignore_errors=True)
-            except Exception:
-                pass
 
     async def stop(self) -> None:
         self._stop_flag = True
