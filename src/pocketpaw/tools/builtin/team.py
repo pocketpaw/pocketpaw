@@ -53,7 +53,9 @@ class AskTeammateTool(BaseTool):
         from pocketpaw import config
         from pocketpaw.agents.team import run_member
 
-        result = await run_member(member, task, config.get_settings(), cwd=cwd)
+        result = await run_member(
+            member, task, config.get_settings(), cwd=cwd, as_member_process=True
+        )
         if result.error:
             return self._error(result.error)
         return cap_tool_output(result.output, cap=OUTPUT_CAP, tool_name=self.name)

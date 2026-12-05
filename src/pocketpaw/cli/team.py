@@ -1,8 +1,9 @@
 # CLI `pocketpaw team run`: runs a lead backend that can hand tasks to teammate
 # backends through `ask_teammate` (see agents/team.py). Progress streams to
-# stderr, the answer to stdout (or one JSON object under --json). Exit 0 ok,
-# 1 lead error, 2 bad invocation. One-shot process only: run_team mutates
-# os.environ, so never call it from the server.
+# stderr, the answer to stdout (or one JSON object under --json), followed by
+# the reviewer's findings when a reviewer is set. Exit 0 ok, 1 lead error,
+# 2 bad invocation; a reviewer failure never changes the exit code. One-shot
+# process only: run_team mutates os.environ, so never call it from the server.
 
 from __future__ import annotations
 
@@ -13,7 +14,10 @@ import sys
 from pocketpaw.agents.protocol import AgentEvent
 from pocketpaw.config import Settings, get_settings
 
-USAGE = 'Usage: pocketpaw team run "<task>" --member <backend> [--lead X] [--cwd DIR]'
+USAGE = (
+    'Usage: pocketpaw team run "<task>" --member <backend> '
+    "[--lead X] [--cwd DIR] [--reviewer auto|NAME]"
+)
 
 
 def _print_event(event: AgentEvent) -> None:
@@ -50,16 +54,24 @@ def run_team_cmd(
     on_event = None if as_json else _print_event
     try:
         coro = run_team(task, settings, lead=lead, members=members, cwd=cwd, on_event=on_event)
-        result = asyncio.run(coro)
+        team = asyncio.run(coro)
     except ValueError as exc:
         print(f"pocketpaw team: {exc}", file=sys.stderr)
         return 2
 
+    result, rev = team.lead, team.review
+    if team.review_skipped:
+        print(f"pocketpaw team: review skipped: {team.review_skipped}", file=sys.stderr)
     if as_json:
         out = {"lead": result.agent, "members": members, "output": result.output}
-        print(json.dumps({**out, "error": result.error}))
+        review = rev and {"reviewer": rev.agent, "output": rev.output, "error": rev.error}
+        print(json.dumps({**out, "review": review, "error": result.error}))
     else:
         print(f"\n{result.output}")
         if result.error:
             print(f"pocketpaw team: lead error: {result.error}", file=sys.stderr)
+        if rev:
+            print(f"\n## Review ({rev.agent})\n{rev.output}")
+            if rev.error:
+                print(f"pocketpaw team: review error: {rev.error}", file=sys.stderr)
     return result.exit_code

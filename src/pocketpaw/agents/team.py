@@ -9,10 +9,18 @@
 # - The roster (settings.team_members) is the only gate on which backends may
 #   be asked. An empty roster means team mode is off.
 # - run_member never raises; every failure is a DelegationResult with exit_code 1.
-# - run_member sets POCKETPAW_TEAM_MEMBER=1 in os.environ so whatever the member
-#   spawns inherits the depth guard (depth is capped at 1). That mutation is only
-#   safe in a one-shot process such as the tools CLI; never call run_member from
-#   the long-lived server process.
+# - run_member(as_member_process=True), the tools-CLI path, refuses when
+#   POCKETPAW_TEAM_MEMBER is set and then sets it in os.environ so whatever the
+#   member spawns inherits the depth guard (depth is capped at 1). That mutation
+#   is only safe in a one-shot process; never call run_member from the server.
+#   run_team's reviewer call passes False: it runs in the parent process and
+#   neither checks nor sets the guard.
+# - Reviewer pass: after a successful lead run, if team_reviewer is set ("auto"
+#   = first roster member of another model family, or a backend name), the
+#   reviewer gets the task, the lead's text and the git diff (capped) and is
+#   asked for findings only. A reviewer failure never changes the lead's result.
+# - Message text is joined per block: streamed deltas concatenate, and a block
+#   that follows any non-message event (a tool call) starts on a new line.
 # - run_team (the `pocketpaw team run` driver) exports the roster into
 #   os.environ for the lead's shell, so the same one-shot-process rule applies.
 
@@ -21,8 +29,10 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import subprocess
 import sys
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from pocketpaw.agents.delegation import DelegationResult
@@ -32,6 +42,30 @@ from pocketpaw.config import Settings
 from pocketpaw.stores import _require_workspace_scope
 
 TEAM_MEMBER_ENV = "POCKETPAW_TEAM_MEMBER"
+DIFF_CAP = 60_000
+# Name prefix -> model family. Anything unmatched is its own family.
+_FAMILIES = (
+    ("claude", "anthropic"),
+    ("antigravity", "google"),
+    ("gemini", "google"),
+    ("google", "google"),
+    ("codex", "openai"),
+    ("openai", "openai"),
+)
+
+
+@dataclass
+class TeamResult:
+    lead: DelegationResult
+    review: DelegationResult | None = None  # None = no reviewer configured
+    review_skipped: str = ""  # set when a reviewer was asked for but none qualified
+
+
+def _add_text(parts: list[str], text: str, new_block: bool) -> None:
+    """Append a message chunk; a new block starts on its own line."""
+    if new_block and parts and not parts[-1].endswith("\n"):
+        parts.append("\n")
+    parts.append(text)
 
 
 def team_allowed() -> bool:
@@ -55,15 +89,18 @@ async def run_member(
     *,
     cwd: str | Path | None = None,
     timeout: float | None = None,
+    as_member_process: bool = True,
 ) -> DelegationResult:
-    """Run one task on a roster member's backend and return its joined text."""
+    """Run one task on a roster member's backend and return its joined text.
+    as_member_process=False (the parent-process reviewer call) skips the depth
+    guard check and does not set it."""
 
     def fail(msg: str) -> DelegationResult:
         return DelegationResult(agent=member, output="", exit_code=1, error=msg)
 
     if not team_allowed():
         return fail("Team mode is disabled in multi-tenant cloud mode.")
-    if os.environ.get(TEAM_MEMBER_ENV):
+    if as_member_process and os.environ.get(TEAM_MEMBER_ENV):
         return fail("A teammate cannot ask another teammate (team depth is capped at 1).")
     if member not in settings.team_members:
         return fail(f"'{member}' is not on the team roster ({settings.team_members or 'empty'}).")
@@ -74,7 +111,8 @@ async def run_member(
 
     # Set before the backend is built: a backend may snapshot os.environ for
     # its subprocess in __init__, and the member must inherit the depth guard.
-    os.environ[TEAM_MEMBER_ENV] = "1"
+    if as_member_process:
+        os.environ[TEAM_MEMBER_ENV] = "1"
 
     from pocketpaw.agents.router import AgentRouter
 
@@ -93,13 +131,15 @@ async def run_member(
     limit = timeout or settings.team_member_timeout_s
     parts: list[str] = []
     error = ""
+    prev = "message"
     try:
         async with asyncio.timeout(limit):
             async for event in backend.run(f"Working directory: {work_dir}\n\n{task}"):
                 if event.type == "message" and event.content:
-                    parts.append(str(event.content))
+                    _add_text(parts, str(event.content), prev != "message")
                 elif event.type == "error":
                     error = str(event.content) or "member backend reported an error"
+                prev = event.type
     except TimeoutError:
         error = f"'{member}' timed out after {limit}s"
     except Exception as exc:  # noqa: BLE001 - surface any backend crash as a result
@@ -129,6 +169,60 @@ def build_team_prompt(members: list[str], cwd: str | Path) -> str:
     )
 
 
+def backend_family(name: str) -> str:
+    return next((fam for prefix, fam in _FAMILIES if name.startswith(prefix)), name)
+
+
+def pick_reviewer(choice: str, lead: str, members: list[str]) -> str | None:
+    """ "" -> None; "auto" -> first member of another family (or None); else the name."""
+    if not choice:
+        return None
+    if choice != "auto":
+        return choice
+    lead_family = backend_family(lead)
+    return next((m for m in members if backend_family(m) != lead_family), None)
+
+
+def collect_diff(cwd: str | Path) -> str:
+    """git status + diff of cwd, capped at DIFF_CAP; "" outside a git repo."""
+    out = []
+    for args in (["status", "--short"], ["diff", "--no-color", "--no-ext-diff"]):
+        try:
+            proc = subprocess.run(
+                ["git", "-C", str(cwd), "--no-pager", *args],
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=30,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+        if proc.returncode != 0:
+            return ""
+        out.append(proc.stdout)
+    text = "\n".join(out).strip()
+    if len(text) > DIFF_CAP:
+        text = text[:DIFF_CAP] + f"\n[... diff truncated at {DIFF_CAP} characters]"
+    return text
+
+
+async def review(
+    reviewer: str, task: str, lead_text: str, settings: Settings, cwd: Path
+) -> DelegationResult:
+    """Ask the reviewer for findings on the lead's result. Never raises."""
+    diff = collect_diff(cwd) or "(no git diff available)"
+    prompt = (
+        "Review another agent's work. Report findings only: bugs, risks, missed "
+        "requirements, each with where it is. Do not edit, create or delete any file "
+        "and do not run commands that change anything.\n\n"
+        f"## Task\n{task}\n\n## The agent's final answer\n{lead_text}\n\n"
+        f"## Changes in the working tree\n{diff}"
+    )
+    # The roster gate in run_member would refuse a reviewer that is not a member.
+    reviewer_settings = settings.model_copy(update={"team_members": [reviewer]})
+    return await run_member(reviewer, prompt, reviewer_settings, cwd=cwd, as_member_process=False)
+
+
 async def run_team(
     task: str,
     settings: Settings,
@@ -137,17 +231,19 @@ async def run_team(
     members: list[str] | None = None,
     cwd: str | Path | None = None,
     on_event: Callable[[AgentEvent], None] | None = None,
-) -> DelegationResult:
-    """Run the lead with the team prompt. ValueError for bad input; lead failures
-    come back as exit_code 1. lead/members override settings."""
+) -> TeamResult:
+    """Run the lead with the team prompt, then the reviewer pass if one is set.
+    ValueError for bad input; lead failures come back as exit_code 1 (and skip
+    the review). lead/members override settings."""
     if not team_allowed():
         raise ValueError("Team mode is disabled in multi-tenant cloud mode.")
     lead = lead or settings.team_lead_backend
     members = list(members or settings.team_members)
     if not members:
         raise ValueError("No teammates: pass --member <backend> or set team_members.")
+    reviewer = pick_reviewer(settings.team_reviewer, lead, members)
     known = set(list_backends())
-    unknown = [n for n in [lead, *members] if n not in known]
+    unknown = [n for n in [lead, *members, reviewer] if n and n not in known]
     if unknown:
         raise ValueError(f"Unknown backend(s): {', '.join(unknown)}")
     work_dir = Path(cwd or os.getcwd()).expanduser().resolve()
@@ -184,15 +280,18 @@ async def run_team(
 
     parts: list[str] = []
     error = ""
+    prev = "message"
     try:
         async for event in backend.run(
             f"Working directory: {work_dir}\n\n{task}",
             system_prompt=build_team_prompt(members, work_dir),
         ):
+            new_block = prev != "message"
+            prev = event.type
             if event.type == "tool_use" and (event.metadata or {}).get("input_pending"):
                 continue
             if event.type == "message" and event.content:
-                parts.append(str(event.content))
+                _add_text(parts, str(event.content), new_block)
             elif event.type == "error":
                 error = str(event.content) or "lead backend reported an error"
             if on_event:
@@ -202,6 +301,17 @@ async def run_team(
     finally:
         await backend.stop()
 
-    return DelegationResult(
-        agent=lead, output="".join(parts), exit_code=1 if error else 0, error=error
+    result = TeamResult(
+        DelegationResult(
+            agent=lead, output="".join(parts), exit_code=1 if error else 0, error=error
+        )
     )
+    if not settings.team_reviewer or error:
+        return result
+    if reviewer is None:
+        result.review_skipped = (
+            f"no teammate from a model family other than {lead}'s ({backend_family(lead)})"
+        )
+        return result
+    result.review = await review(reviewer, task, result.lead.output, settings, work_dir)
+    return result
