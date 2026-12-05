@@ -3926,7 +3926,7 @@ async def delete(pocket_id: str, user_id: str) -> None:
     await emit(PocketDeleted(data=delete_payload))
     # A game pocket's pins and their world copies live in their own collections.
     # Best effort: a leftover pin is unreachable once its pocket is gone.
-    if (doc.type or "") == "game":
+    if (getattr(doc, "type", None) or "") == "game":
         try:
             from pocketpaw_ee.game import pins as game_pins
 

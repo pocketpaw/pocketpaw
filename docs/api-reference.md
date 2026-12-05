@@ -1088,6 +1088,67 @@ installed") when `PAW_ENGINE_DIR` doesn't point at a built engine
 400 `game.bad_input` when the engine refuses the input; 502
 `game.engine_failed` for any other engine failure.
 
+## Game — pins
+
+A player can pause a composed-world game, point at a hex, and leave a note: a
+pin. The engine is deterministic, so the server rebuilds the moment later by
+running `play` with the pin's world and actions up to the pin's tick. Pins live
+in their own collections (`game_pins`, and `game_pin_worlds` with one world copy
+per pocket and rev, shared by every pin made on that rev), never on the pocket.
+Deleting the pocket deletes its pins and world copies. The routes sit under the
+same `game` plan feature as the world routes; a pocket in another workspace is a
+404, a pocket that isn't `type: "game"` is a 400, and an unknown pin is a 404.
+
+A pin: `{id, note, tick, hex: [q, r], thing, world_rev, engine, actions, seen,
+status, fix, by, created}`. `tick` is a whole tick (30 a second, at most 18000);
+`actions` (at most 300) are `{t, build: {kind, tile: "q,r"}}` or `{t, sell: id}`
+with `t` in seconds, kept as sent; `seen` is `{counters: {name: number},
+near: [{id, kind, hp}]}` (at most 50 counters and 50 near). `note` is 1 to 500
+characters. `status` is `open`, `fixed` or `wontfix`; `fix` is `null` until the
+pin is resolved, then `{note, before, after, by, at}`.
+
+### `POST /game/pockets/{pocket_id}/pins`
+
+Anyone who can read the pocket. Body: the pin fields above except `id`, `status`,
+`fix`, `by` and `created` (sending any of those, or any other junk, is a 422),
+plus an optional `world`. When `world_rev` is the pocket's current rev the
+server copies its own world and ignores `world`. When the rev moved on
+mid-game, send `world` (the world the game was played on, capped at 1 MB) unless
+a copy of that rev is already stored; without either the answer is 409
+`game.pin_world_needed`. A `world_rev` past the pocket's rev, or a pocket with
+no world, is a 422. A person may have 10 open pins per pocket and a pocket 50;
+past that the answer is 429 `game.pin_limit`. Returns 201 with the pin.
+
+### `GET /game/pockets/{pocket_id}/pins`
+
+`{pins: [...]}`, newest first, at most 200, with `actions` left out (`null`).
+
+### `GET /game/pockets/{pocket_id}/pins/{pin_id}`
+
+One pin with its actions.
+
+### `POST /game/pockets/{pocket_id}/pins/{pin_id}/replay`
+
+Body `{on: "pin" | "current"}` (default `pin`). Runs the engine's `play` with
+`{world, actions, until: tick, focus: {hex, radius: 1}}` and returns
+`{state, reproduced, world_rev, on}`, where `state` is the engine's
+`{tick, counters, things: [{id, kind, hex, hp}]}`. On `pin` the world is the
+pin's copy and `reproduced` says whether the state's counters equal
+`seen.counters` and every `seen.near` thing is there with the same kind and hp.
+On `current` the world is today's and `reproduced` is `null`. A resolved pin
+whose world copy was dropped answers 409 `game.pin_world_gone` on `pin`. An
+engine that returns no `state` (one that predates `until`) is a 502
+`game.no_state`; the other engine errors are as for the world routes.
+
+### `PATCH /game/pockets/{pocket_id}/pins/{pin_id}`
+
+Body `{status: "fixed" | "wontfix", note}`. Needs edit access to the pocket,
+except that a pin's author may set `wontfix` on their own pin. Replays the pin on
+its own world (`before`) and on today's (`after`) and stores
+`fix = {note, before, after, by, at}`. A pin that is already resolved is a 409
+`game.pin_closed`; reopening is not supported. When no open pin still uses the
+pin's world copy, the copy is dropped.
+
 ## Sites — publish gate
 
 ### `POST /sites/publish`: `confirm_placeholders`

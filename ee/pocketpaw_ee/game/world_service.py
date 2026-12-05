@@ -168,9 +168,7 @@ def _reproduced(seen: dict, state: dict) -> bool:
     thing they saw is there with the same kind and hp."""
     if (state.get("counters") or {}) != (seen.get("counters") or {}):
         return False
-    things = {
-        t.get("id"): t for t in state.get("things") or [] if isinstance(t, dict)
-    }
+    things = {t.get("id"): t for t in state.get("things") or [] if isinstance(t, dict)}
     for near in seen.get("near") or []:
         thing = things.get(near.get("id"))
         if thing is None or thing.get("kind") != near.get("kind"):
@@ -180,9 +178,7 @@ def _reproduced(seen: dict, state: dict) -> bool:
     return True
 
 
-async def _replay(
-    workspace_id: str, user_id: str, pocket_id: str, pin: dict, on: str
-) -> dict:
+async def _replay(workspace_id: str, user_id: str, pocket_id: str, pin: dict, on: str) -> dict:
     from pocketpaw_ee.game import pins
 
     if on == "pin":

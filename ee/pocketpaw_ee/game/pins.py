@@ -184,9 +184,7 @@ def _out(doc: GamePin, *, actions: bool = True) -> dict:
 async def _gate(workspace_id: str, user_id: str, pocket_id: str, *, for_edit: bool = False) -> dict:
     from pocketpaw_ee.cloud.pockets import service as pockets_service
 
-    return await pockets_service.get_game_world(
-        workspace_id, user_id, pocket_id, for_edit=for_edit
-    )
+    return await pockets_service.get_game_world(workspace_id, user_id, pocket_id, for_edit=for_edit)
 
 
 def _validate(data: dict) -> PinIn:
@@ -242,9 +240,7 @@ async def save(
         )
 
     rev = pin.world_rev
-    copy = await GamePinWorld.find_one(
-        {"workspace": workspace_id, "pocket": pocket_id, "rev": rev}
-    )
+    copy = await GamePinWorld.find_one({"workspace": workspace_id, "pocket": pocket_id, "rev": rev})
     if copy is None:
         if rev == current["rev"]:
             await _store_world(workspace_id, pocket_id, rev, current["world"])
@@ -308,9 +304,7 @@ async def get(workspace_id: str, user_id: str, pocket_id: str, pin_id: str) -> d
 async def world_for(workspace_id: str, pocket_id: str, rev: int) -> dict | None:
     """The stored world copy for ``rev``, or ``None`` once it was dropped.
     No access check: callers have already passed ``get``."""
-    copy = await GamePinWorld.find_one(
-        {"workspace": workspace_id, "pocket": pocket_id, "rev": rev}
-    )
+    copy = await GamePinWorld.find_one({"workspace": workspace_id, "pocket": pocket_id, "rev": rev})
     return copy.world if copy else None
 
 
