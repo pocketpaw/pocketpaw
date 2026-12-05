@@ -21,6 +21,13 @@
 #   GET  /game/pockets/{pid}/world         -> {world, report}
 #   POST /game/pockets/{pid}/world         {replace} | {merge} -> {ok, world, problems,
 #                                          warnings, report}; ok:false saves nothing
+#   POST  /game/pockets/{pid}/pins         pin (+ world?) -> pin          (read access)
+#   GET   /game/pockets/{pid}/pins         -> {pins} newest first, no actions
+#   GET   /game/pockets/{pid}/pins/{id}    -> pin with actions
+#   POST  /game/pockets/{pid}/pins/{id}/replay {on: pin|current} -> {state,
+#                                          reproduced, world_rev, on}
+#   PATCH /game/pockets/{pid}/pins/{id}    {status: fixed|wontfix, note} -> pin
+#                                          (edit access, or the author's wontfix)
 #
 # The composed-world pair runs through game/world_service.py (the same functions
 # the agent's MCP tools call). A body over 1 MB is a 413 before the engine is
@@ -36,10 +43,16 @@ from fastapi import APIRouter, Depends, Query, Request
 from pocketpaw_ee.cloud._core.context import RequestContext, request_context
 from pocketpaw_ee.cloud._core.deps import require_action_any_workspace, require_plan_feature
 from pocketpaw_ee.cloud._core.errors import BadRequest, CloudError, NotFound, PayloadTooLarge
-from pocketpaw_ee.game import engine, runtime, world_service
+from pocketpaw_ee.game import engine, pins, runtime, world_service
 from pocketpaw_ee.game.dto import (
     BeatRequest,
     EventsResponse,
+    PinListResponse,
+    PinResponse,
+    ReplayPinRequest,
+    ReplayPinResponse,
+    ResolvePinRequest,
+    SavePinRequest,
     ReputationRequest,
     ReputationResponse,
     SeedExampleResponse,
@@ -287,3 +300,80 @@ async def change_world(
     except engine.EngineError as exc:
         raise world_service.to_cloud_error(exc) from exc
     return WorldChangeResponse(**result)
+
+
+@router.post(
+    "/pockets/{pocket_id}/pins",
+    response_model=PinResponse,
+    status_code=201,
+    dependencies=[Depends(_world_body_limit)],
+)
+async def save_pin(
+    pocket_id: str,
+    body: SavePinRequest,
+    ctx: RequestContext = Depends(request_context),
+    _: object = Depends(require_action_any_workspace("game.read")),
+) -> PinResponse:
+    """Pin a note on a paused game (anyone who can read the pocket)."""
+    data = body.model_dump(exclude={"world"})
+    pin = await pins.save(ctx.workspace_id, ctx.user_id, pocket_id, data, world=body.world)
+    return PinResponse(**pin)
+
+
+@router.get("/pockets/{pocket_id}/pins", response_model=PinListResponse)
+async def list_pins(
+    pocket_id: str,
+    ctx: RequestContext = Depends(request_context),
+    _: object = Depends(require_action_any_workspace("game.read")),
+) -> PinListResponse:
+    """The pocket's pins, newest first, without their actions."""
+    rows = await pins.list_pins(ctx.workspace_id, ctx.user_id, pocket_id)
+    return PinListResponse(pins=[PinResponse(**r) for r in rows])
+
+
+@router.get("/pockets/{pocket_id}/pins/{pin_id}", response_model=PinResponse)
+async def get_pin(
+    pocket_id: str,
+    pin_id: str,
+    ctx: RequestContext = Depends(request_context),
+    _: object = Depends(require_action_any_workspace("game.read")),
+) -> PinResponse:
+    """One pin with its actions."""
+    return PinResponse(**await pins.get(ctx.workspace_id, ctx.user_id, pocket_id, pin_id))
+
+
+@router.post("/pockets/{pocket_id}/pins/{pin_id}/replay", response_model=ReplayPinResponse)
+async def replay_pin(
+    pocket_id: str,
+    pin_id: str,
+    body: ReplayPinRequest,
+    ctx: RequestContext = Depends(request_context),
+    _: object = Depends(require_action_any_workspace("game.read")),
+) -> ReplayPinResponse:
+    """Rebuild the pin's moment through the engine, on its own world or today's."""
+    try:
+        result = await world_service.replay_pin(
+            ctx.workspace_id, ctx.user_id, pocket_id, pin_id, on=body.on
+        )
+    except engine.EngineError as exc:
+        raise world_service.to_cloud_error(exc) from exc
+    return ReplayPinResponse(**result)
+
+
+@router.patch("/pockets/{pocket_id}/pins/{pin_id}", response_model=PinResponse)
+async def resolve_pin(
+    pocket_id: str,
+    pin_id: str,
+    body: ResolvePinRequest,
+    ctx: RequestContext = Depends(request_context),
+    _: object = Depends(require_action_any_workspace("game.read")),
+) -> PinResponse:
+    """Close a pin with before/after replays. Edit access, or the pin's author
+    marking it wontfix (checked in the service, so the MCP path is gated too)."""
+    try:
+        pin = await world_service.resolve_pin(
+            ctx.workspace_id, ctx.user_id, pocket_id, pin_id, status=body.status, note=body.note
+        )
+    except engine.EngineError as exc:
+        raise world_service.to_cloud_error(exc) from exc
+    return PinResponse(**pin)

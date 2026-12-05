@@ -188,6 +188,10 @@ _SightingDoc: type = None  # type: ignore[assignment]
 # init_beanie registers it without ee.cloud.models taking a hard import on the
 # versions package (same out-of-models discipline as belt/mandates).
 _ArtifactVersionDoc: type = None  # type: ignore[assignment]
+# Game pins and their world copies live in pocketpaw_ee.game.pins (sole
+# importer). Lazy-loaded so ee.cloud.models takes no hard import on game.
+_GamePinDoc: type = None  # type: ignore[assignment]
+_GamePinWorldDoc: type = None  # type: ignore[assignment]
 
 
 def _ensure_file_upload():
@@ -247,6 +251,15 @@ def _ensure_version_docs():
 
         _ArtifactVersionDoc = _AV
     return _ArtifactVersionDoc
+
+
+def _ensure_game_pin_docs():
+    global _GamePinDoc, _GamePinWorldDoc
+    if _GamePinDoc is None:
+        from pocketpaw_ee.game.pins import GamePin, GamePinWorld
+
+        _GamePinDoc, _GamePinWorldDoc = GamePin, GamePinWorld
+    return _GamePinDoc, _GamePinWorldDoc
 
 
 __all__ = [
@@ -383,6 +396,7 @@ def get_all_documents():
     cal_doc, evt_doc = _ensure_calendar_docs()
     mandate_doc, shift_doc, sighting_doc = _ensure_mandate_docs()
     artifact_version_doc = _ensure_version_docs()
+    game_pin_doc, game_pin_world_doc = _ensure_game_pin_docs()
     return [
         User,
         Agent,
@@ -631,6 +645,9 @@ def get_all_documents():
         sighting_doc,
         # Branch primitive — universal artifact version log (BP-1).
         artifact_version_doc,
+        # Game pins + their shared world copies. Only ``pocketpaw_ee.game.pins``.
+        game_pin_doc,
+        game_pin_world_doc,
         # Web Cursor sandbox registry (WC-1) — the (workspace, user, repo) ->
         # sandbox tenancy/auth oracle. Only ``ee.cloud.websandbox.service``
         # imports this doc directly (import-linter "WebSandbox" contract).

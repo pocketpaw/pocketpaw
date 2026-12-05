@@ -3654,6 +3654,12 @@ def _game_json_problem(value: Any, where: str) -> str | None:
     return None
 
 
+def game_json_problem(value: Any, where: str) -> str | None:
+    """Public form of ``_game_json_problem`` for the game package (pins store a
+    client-sent world and counters in their own collections)."""
+    return _game_json_problem(value, where)
+
+
 async def get_game_world(
     workspace_id: str, user_id: str, pocket_id: str, *, for_edit: bool = False
 ) -> dict:
@@ -3918,6 +3924,15 @@ async def delete(pocket_id: str, user_id: str) -> None:
         delete_payload["workspace_id"] = doc.workspace
     await doc.delete()
     await emit(PocketDeleted(data=delete_payload))
+    # A game pocket's pins and their world copies live in their own collections.
+    # Best effort: a leftover pin is unreachable once its pocket is gone.
+    if (doc.type or "") == "game":
+        try:
+            from pocketpaw_ee.game import pins as game_pins
+
+            await game_pins.delete_for_pocket(doc.workspace, pocket_id)
+        except Exception:  # noqa: BLE001 - never fail a delete that already happened
+            logger.warning("pocket %s: could not delete game pins", pocket_id, exc_info=True)
     # Its drafts (draft Worker, draft data, preview tokens) go with it. Best effort:
     # the draft sweeper retries whatever this cannot finish.
     try:
@@ -7245,6 +7260,7 @@ __all__ = [
     "dispatch_bulk_action",
     "generate_share_link",
     "get",
+    "game_json_problem",
     "get_game_world",
     "get_pocket_backend",
     "get_pocket_backend_for_executor",
