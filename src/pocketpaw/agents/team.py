@@ -66,6 +66,10 @@ async def run_member(
     if not work_dir.is_dir():
         return fail(f"Working directory does not exist: {work_dir}")
 
+    # Set before the backend is built: a backend may snapshot os.environ for
+    # its subprocess in __init__, and the member must inherit the depth guard.
+    os.environ[TEAM_MEMBER_ENV] = "1"
+
     from pocketpaw.agents.router import AgentRouter
 
     try:
@@ -80,7 +84,6 @@ async def run_member(
     except Exception as exc:  # noqa: BLE001 - unknown or uninstallable backend
         return fail(f"Cannot start backend '{member}': {exc}")
 
-    os.environ[TEAM_MEMBER_ENV] = "1"
     limit = timeout or settings.team_member_timeout_s
     parts: list[str] = []
     error = ""
