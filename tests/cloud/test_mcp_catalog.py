@@ -231,3 +231,26 @@ async def test_agent_adapter_records_each_call_once(
         ("growth_update_watch_list", "denied", False),
     ]
     assert {r["tool_server"] for r in rows} == {"pocketpaw_growth"}
+
+
+# --- agent door: a malformed card is rejected alone -------------------------------
+
+
+def _card(n: str) -> dict:
+    return {
+        "post_url": f"https://x.com/alice/status/{n}",
+        "author": "@alice",
+        "gist": "Any tips for onboarding emails?",
+        "angle": "We wrote a short guide.",
+    }
+
+
+@pytest.mark.parametrize("bad", ["not a card", {**_card("3"), "author": 5}])
+async def test_one_malformed_card_is_rejected_alone(mongo_db, member_w1, bad):
+    brand = await _new_brand("w1", "Bakery")
+    with _identity("w1", member_w1):
+        res = await _handler("growth_add_reply_cards")(
+            {"brand_id": brand, "cards": [_card("1"), bad, _card("2")]}
+        )
+    body = json.loads(res["content"][0]["text"])
+    assert body["added"] == 2 and len(body["rejected"]) == 1
