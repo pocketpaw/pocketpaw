@@ -11905,7 +11905,7 @@ procedure it follows for "analyze my project" and "audit my growth".
 | `growth_file_icp_preview` | `growth.write` | `POST /icps/{id}/preview/file`: file the last preview's new rows; `{filed, skipped}` |
 | `growth_list_brands` | `growth.read` | The workspace's brands and which one is active this turn |
 | `growth_get_today` | `growth.read` | Brands, and for `brand_id` (or the only brand) its X watch list, today's reply cards and the last 14 days' `recent_target_post_ids`. Same input and result as the public MCP tool of that name; takes an explicit `brand_id`, not the active brand |
-| `growth_add_reply_cards` | `growth.write` | Add reply cards (`origin: agent`, status `new`) to `brand_id`. Same input, result, rejection reasons and caps as the public MCP tool of that name. Never posts |
+| `growth_add_reply_cards` | `growth.write` | Add reply cards (`origin: agent`, status `new`) to `brand_id`. Same input, result, rejection reasons and caps as the public MCP tool of that name, without its hourly rate limit. Never posts |
 | `growth_update_watch_list` | `growth.write` | Add or remove the X handles and saved searches `brand_id` watches for reply cards. Same input, result and caps as the public MCP tool of that name, without its hourly rate limit. Never posts |
 | `growth_create_brand` | `growth.write` | New brand (`company_name`, `website`). Never made active: the result says to switch Growth to it, unless it is the workspace's first brand |
 | `growth_analyze_website` | `growth.write` | Run the website scan on the active brand (optionally setting `website` first) |
@@ -12562,9 +12562,28 @@ check-in; set `max_runtime_s` to have paw-lens time it out.
 
 ## Public MCP endpoint
 
-A remote MCP server that lets outside AI apps (Claude, ChatGPT, Composio,
-Perplexity) read, build, change and publish a workspace's Paw Sites. It is served by the cloud app at the
-host root, not under `/api/v1`.
+Paw OS, a remote MCP server that lets outside AI apps (Claude, ChatGPT,
+Composio, Perplexity) read, build, change and publish a workspace's Paw Sites and
+work its Growth reply cards. It is served by the cloud app at the host root, not
+under `/api/v1`, and names itself "Paw OS" (server info and `resource_name`).
+
+| Tool | Scope | Annotations (readOnly / destructive / openWorld) |
+|------|-------|----------------------------------------------------|
+| `create_site` | `sites:write` | false / false / false |
+| `edit_site` | `sites:write` | false / true / false |
+| `get_site` | `sites:read` | true / false / false |
+| `growth_add_reply_cards` | `growth:write` | false / false / false |
+| `growth_get_today` | `growth:read` | true / false / false |
+| `growth_update_watch_list` | `growth:write` | false / true / false |
+| `list_sites` | `sites:read` | true / false / false |
+| `open_in_paw_os` | `sites:read` | true / false / false |
+| `publish_site` | `sites:publish` | false / true / true |
+
+`tools/list` returns them sorted by name. The three Growth tools are catalog
+commands: each is declared once (`growth/social/commands.py`) and served on this
+door and on the in-process `pocketpaw_growth` server from that one declaration
+(same name, description and input schema). Their scopes and limits come from the
+declaration, and they refuse arguments they do not declare.
 
 | Path | Method | Auth |
 |------|--------|------|
@@ -12584,7 +12603,7 @@ without the field, is refused.
   "authorization_servers": ["https://api.pocketpaw.xyz"],
   "scopes_supported": ["sites:read", "sites:write", "sites:publish", "growth:read", "growth:write"],
   "bearer_methods_supported": ["header"],
-  "resource_name": "Paw Sites"
+  "resource_name": "Paw OS"
 }
 ```
 
@@ -12615,8 +12634,10 @@ without the field, is refused.
   client), plus 20 per UTC day per user and workspace across every client;
   `edit_site` 20 per UTC hour per user and workspace; `publish_site` 10 per UTC
   day per workspace, counted only once the site id is found;
-  `growth_update_watch_list` 10 per UTC hour per caller. The caps are fixed in
-  `public_mcp/limits.py`.
+  `growth_add_reply_cards` and `growth_update_watch_list` each 10 per UTC hour
+  per caller, counted once per call after the arguments validate. The sites caps
+  are fixed in `public_mcp/limits.py`; the Growth ones in each command's
+  declaration.
 
 The endpoint sends no CORS headers: it is for server-side MCP clients.
 
@@ -12781,10 +12802,12 @@ same call) is skipped, not rejected. Rejection reasons:
 | `too_many` | past the first 20 cards in one call |
 | `daily_cap` | the brand already has 40 agent cards today (UTC) |
 
-A brand in another workspace, or an unknown id, answers "Brand not found." with
-`isError: true`; a user without `growth.write` gets a plain permission error.
-PocketPaw's own agents get the same tool, input and result on the in-process
-`pocketpaw_growth` server. Both doors write through
+On the public door a caller (user, workspace, client) gets 10 calls per UTC hour;
+the next answers with a tool error saying when to retry. A brand in another
+workspace, or an unknown id, answers "Brand not found." with `isError: true`; a
+user without `growth.write` gets a plain permission error. PocketPaw's own agents
+get the same tool, input and result on the in-process `pocketpaw_growth` server,
+with no rate limit. Both doors write through
 `growth.social.service.add_agent_reply_cards`, which checks `growth.write` itself.
 
 **`growth_update_watch_list`** loads X handles and saved X searches into a brand's
