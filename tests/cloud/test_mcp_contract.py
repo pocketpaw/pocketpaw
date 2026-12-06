@@ -21,6 +21,13 @@
 #     adapter records every call.
 # KNOWN_TWIN_DRIFT, KNOWN_UNLIMITED and UNAUDITED_MODULES are shrink-only and
 # pinned exactly: fixing an entry without removing it also fails.
+#   * size caps: every agent tool the ``agent/mcp_servers`` builders and the
+#     registry providers build, and every catalog command, keeps its description
+#     <= ``MAX_DESCRIPTION`` (600) and its compact input schema JSON <=
+#     ``MAX_SCHEMA`` (2000); today's offenders sit in OVERSIZE_TOOLS at their
+#     measured size, which may only go down;
+#   * HAND_TOOL_COUNT: the ``@tool(`` decorators in ``agent/mcp_servers`` (tools
+#     not on the catalog), which may only go down.
 # ``public_tools()`` and ``agent_growth_tools()`` are reused by later slices.
 #
 # Audit finding. No generic recorder covers agent-door tool calls: the
@@ -33,16 +40,23 @@
 # tools/call. workspace_admin's denials are audited by guards/audit.py and its
 # write goes through Instinct approval; deliver and refero record into chat
 # state, not the audit log.
-# Mutations: tests/mutations/mcp_contract.json.
+# Mutations: tests/mutations/mcp_contract.json, tests/mutations/mcp_context.json.
 
 from __future__ import annotations
 
 import ast
+import functools
+import importlib
+import inspect
+import json
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
-from pocketpaw_ee.agent.mcp_servers import growth
+import claude_agent_sdk
+from pocketpaw_ee.agent.mcp_servers import growth, pawbar
 from pocketpaw_ee.cloud import catalog
+from pocketpaw_ee.cloud._core.commands import MAX_DESCRIPTION, command_schema
 from pocketpaw_ee.cloud.public_mcp import limits
 from pocketpaw_ee.cloud.public_mcp.auth import SCOPES_SUPPORTED
 from pocketpaw_ee.cloud.public_mcp.server import TOOL_SCOPES, build_mcp
@@ -91,6 +105,85 @@ AUDIT_FUNCS = frozenset(
     {"record_tool_call", "record_decision", "log_runtime_sink", "record_workspace_sink"}
 )
 HINTS = ("readOnlyHint", "destructiveHint", "openWorldHint")
+# The most characters a tool's input schema may take as compact JSON.
+MAX_SCHEMA = 2000
+# ``@tool(`` decorators in agent/mcp_servers: tools not served from the catalog.
+# Down-only: a new agent tool is a catalog command.
+HAND_TOOL_COUNT = 194
+# Tools over a cap: (tool id or ``catalog.<name>``, "description" | "schema") ->
+# measured size. Pinned exactly and down-only: trim one and lower its number,
+# get it under the cap and delete the line. Generated, never hand-typed.
+OVERSIZE_TOOLS: dict[tuple[str, str], int] = {
+    ("mcp__pocketpaw_ask__ask_user", "description"): 899,
+    ("mcp__pocketpaw_belt__belt_propose_change", "description"): 882,
+    ("mcp__pocketpaw_code__editFile", "description"): 754,
+    ("mcp__pocketpaw_code__writeFile", "description"): 655,
+    ("mcp__pocketpaw_connectors__connector_execute", "description"): 1054,
+    ("mcp__pocketpaw_connectors__list_connector_actions", "description"): 684,
+    ("mcp__pocketpaw_connectors__list_senses", "description"): 732,
+    ("mcp__pocketpaw_connectors__sense_execute", "description"): 780,
+    ("mcp__pocketpaw_craft__edit_design", "description"): 1005,
+    ("mcp__pocketpaw_craft__edit_photo", "description"): 892,
+    ("mcp__pocketpaw_craft__edit_vector", "description"): 761,
+    ("mcp__pocketpaw_decisions__decisions_explain", "description"): 763,
+    ("mcp__pocketpaw_deliver__deliver_artifact", "description"): 829,
+    ("mcp__pocketpaw_external_actions__propose_external_action", "description"): 903,
+    ("mcp__pocketpaw_fabric__fabric_query", "description"): 984,
+    ("mcp__pocketpaw_fabric__fabric_type_update", "description"): 790,
+    ("mcp__pocketpaw_figma__figma_inspect", "description"): 622,
+    ("mcp__pocketpaw_files__list_uploads", "description"): 703,
+    ("mcp__pocketpaw_files__read_upload", "description"): 1199,
+    ("mcp__pocketpaw_foresight__get_insights", "description"): 703,
+    ("mcp__pocketpaw_fx__get_effect", "description"): 920,
+    ("mcp__pocketpaw_fx__search_effects", "description"): 613,
+    ("mcp__pocketpaw_game__create_game_world", "description"): 1191,
+    ("mcp__pocketpaw_icons__search_icons", "description"): 759,
+    ("mcp__pocketpaw_inspo__research_page_design", "description"): 791,
+    ("mcp__pocketpaw_media__image_generate", "description"): 654,
+    ("mcp__pocketpaw_media__video_generate", "description"): 632,
+    ("mcp__pocketpaw_meetings__find_meeting_transcript", "description"): 1014,
+    ("mcp__pocketpaw_meetings__read_meeting_transcript", "description"): 652,
+    ("mcp__pocketpaw_palette__extract_palette", "description"): 795,
+    ("mcp__pocketpaw_palette__scale_from_color", "description"): 721,
+    ("mcp__pocketpaw_pocket__add_widget", "description"): 1153,
+    ("mcp__pocketpaw_pocket__update_widget", "description"): 1088,
+    ("mcp__pocketpaw_pocket_planner__plan_pocket", "description"): 642,
+    ("mcp__pocketpaw_pocket_specialist__create", "schema"): 3379,
+    ("mcp__pocketpaw_pocket_specialist__edit", "description"): 857,
+    ("mcp__pocketpaw_refero__get_style", "description"): 675,
+    ("mcp__pocketpaw_refero__propose_styles", "description"): 688,
+    ("mcp__pocketpaw_refero__search_screens", "description"): 703,
+    ("mcp__pocketpaw_refero__search_styles", "description"): 963,
+    ("mcp__pocketpaw_site_media__generate_site_image", "description"): 902,
+    ("mcp__pocketpaw_site_media__generate_site_video", "description"): 1433,
+    ("mcp__pocketpaw_sites_manager__apply_site_recipe", "description"): 713,
+    ("mcp__pocketpaw_sites_manager__compare_site_to_reference", "description"): 666,
+    ("mcp__pocketpaw_sites_manager__create_dynamic_site", "description"): 1561,
+    ("mcp__pocketpaw_sites_manager__create_html_site", "description"): 1927,
+    ("mcp__pocketpaw_sites_manager__create_landing_site", "description"): 1238,
+    ("mcp__pocketpaw_sites_manager__create_react_site", "description"): 2793,
+    ("mcp__pocketpaw_sites_manager__create_react_site", "schema"): 2602,
+    ("mcp__pocketpaw_sites_manager__create_svelte_site", "description"): 2547,
+    ("mcp__pocketpaw_sites_manager__create_svelte_site", "schema"): 2058,
+    ("mcp__pocketpaw_sites_manager__edit_html_file", "description"): 4148,
+    ("mcp__pocketpaw_sites_manager__edit_react_component", "description"): 3760,
+    ("mcp__pocketpaw_sites_manager__edit_svelte_component", "description"): 4703,
+    ("mcp__pocketpaw_sites_manager__get_site_build_status", "description"): 1414,
+    ("mcp__pocketpaw_sites_manager__list_site_assets", "description"): 838,
+    ("mcp__pocketpaw_sites_manager__play_test_site", "description"): 1296,
+    ("mcp__pocketpaw_sites_manager__preview_site", "description"): 995,
+    ("mcp__pocketpaw_sites_manager__publish", "description"): 893,
+    ("mcp__pocketpaw_sites_manager__read_site_source", "description"): 2315,
+    ("mcp__pocketpaw_sites_manager__request_site_secret", "description"): 706,
+    ("mcp__pocketpaw_sites_manager__set_site_dependencies", "description"): 1387,
+    ("mcp__pocketpaw_sites_manager__verify_site", "description"): 824,
+    ("mcp__pocketpaw_stock__search_stock_images", "description"): 765,
+    ("mcp__pocketpaw_timeline__add_media", "description"): 756,
+    ("mcp__pocketpaw_timeline__add_motion_graphic", "description"): 4832,
+    ("mcp__pocketpaw_workspace_admin__billing_plan_change", "description"): 614,
+    ("mcp__pocketpaw_workspace_admin__billing_usage_read", "description"): 965,
+    ("mcp__pocketpaw_workspace_admin__workspace_delete", "description"): 625,
+}
 
 
 async def public_tools() -> dict[str, Any]:
@@ -232,3 +325,100 @@ def test_unaudited_modules_pinned():
     unaudited = {name for name, src in tool_modules.items() if not _audits(src)}
     assert unaudited - UNAUDITED_MODULES == set(), "module stopped recording via _audit"
     assert UNAUDITED_MODULES - unaudited == set(), "now audited: remove from UNAUDITED_MODULES"
+
+
+def _tool_decorators(source: str) -> int:
+    return sum(
+        1
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+        for dec in node.decorator_list
+        if isinstance(dec, ast.Call) and isinstance(dec.func, ast.Name) and dec.func.id == "tool"
+    )
+
+
+@functools.cache
+def built_agent_tools() -> dict[str, Any]:
+    """Every agent-door tool by id (``SdkMcpTool``), built for real: each
+    ``build_*_server()`` in agent/mcp_servers plus each registry provider, with
+    the SDK's server factory replaced by a recorder. Gates that would hide a tool
+    in a test process are opened: deliver's multi-tenant check, and pawbar's run
+    context (its per-verb tools come from a widget owner's declared actions, so
+    only the built-in handoff tool is measured)."""
+    found: dict[str, Any] = {}
+
+    def record(name: str, version: str = "1.0.0", tools: Any = None) -> dict:
+        for t in tools or []:
+            found[f"mcp__{name}__{t.name}"] = t
+        return {"type": "sdk", "name": name}
+
+    from pocketpaw._registry import providers
+
+    with (
+        mock.patch.object(claude_agent_sdk, "create_sdk_mcp_server", record),
+        mock.patch("pocketpaw_ee.cloud.shared.db.is_multi_tenant_cloud", return_value=True),
+        mock.patch.object(pawbar, "_run_context", return_value={"handoff": True}),
+    ):
+        for path in sorted(MCP_SERVERS_DIR.glob("*.py")):
+            module = importlib.import_module(f"{growth.__package__}.{path.stem}")
+            for name, fn in vars(module).items():
+                if (
+                    name.startswith("build_")
+                    and name.endswith("_server")
+                    and inspect.isfunction(fn)
+                    and fn.__module__ == module.__name__
+                    and not inspect.signature(fn).parameters
+                ):
+                    fn()
+        for provider in providers("pocketpaw.mcp_servers"):
+            provider.build_server()
+    return found
+
+
+def _compact(schema: dict) -> int:
+    return len(json.dumps(schema, separators=(",", ":"), ensure_ascii=False))
+
+
+def measured_sizes() -> dict[tuple[str, str], int]:
+    """(id, aspect) -> size for every agent tool and every catalog command."""
+    sizes: dict[tuple[str, str], int] = {}
+    for tool_id, t in built_agent_tools().items():
+        sizes[(tool_id, "description")] = len(t.description)
+        sizes[(tool_id, "schema")] = _compact(claude_agent_sdk._build_input_schema(t))
+    for cmd in catalog.all_commands():
+        sizes[(f"catalog.{cmd.name}", "description")] = len(cmd.description)
+        sizes[(f"catalog.{cmd.name}", "schema")] = _compact(command_schema(cmd))
+    return sizes
+
+
+def test_the_size_scan_builds_every_tool_module():
+    """Guards the caps from passing vacuously: every module with an ``@tool(``
+    contributed a built tool, and so did the catalog."""
+    built = built_agent_tools()
+    modules = {t.handler.__module__.rsplit(".", 1)[-1] for t in built.values()}
+    with_tools = {p.stem for p in MCP_SERVERS_DIR.glob("*.py") if _tool_decorators(p.read_text())}
+    assert with_tools - modules == set(), "a tool module built nothing; the caps miss it"
+    assert set(growth.GROWTH_TOOL_IDS) <= set(built)
+    assert len(built) > 200
+
+
+def test_tool_descriptions_and_schemas_stay_under_their_caps():
+    caps = {"description": MAX_DESCRIPTION, "schema": MAX_SCHEMA}
+    over = {key: n for key, n in measured_sizes().items() if n > caps[key[1]]}
+    new = {k: over[k] for k in over.keys() - OVERSIZE_TOOLS.keys()}
+    assert not new, f"over the cap (description {MAX_DESCRIPTION}, schema {MAX_SCHEMA}): {new}"
+    fixed = sorted(OVERSIZE_TOOLS.keys() - over.keys())
+    assert not fixed, f"now under the cap: remove from OVERSIZE_TOOLS: {fixed}"
+    grew = {k: (OVERSIZE_TOOLS[k], n) for k, n in over.items() if n > OVERSIZE_TOOLS[k]}
+    assert not grew, f"grew past its pinned size (pinned, now): {grew}"
+    shrank = {k: n for k, n in over.items() if n < OVERSIZE_TOOLS[k]}
+    assert not shrank, f"shrank: lower these OVERSIZE_TOOLS pins to {shrank}"
+
+
+def test_hand_written_tool_count_only_goes_down():
+    count = sum(_tool_decorators(p.read_text()) for p in MCP_SERVERS_DIR.glob("*.py"))
+    assert count <= HAND_TOOL_COUNT, (
+        f"{count} @tool( decorators, pinned {HAND_TOOL_COUNT}: serve a new agent tool "
+        "from the command catalog (cloud/catalog.py) instead"
+    )
+    assert count == HAND_TOOL_COUNT, f"lower HAND_TOOL_COUNT to {count}"
