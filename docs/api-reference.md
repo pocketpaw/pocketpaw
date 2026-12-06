@@ -9073,8 +9073,9 @@ one of two ways. The discovery document advertises both
 
 Both kinds are untrusted, whoever consents (the owner included): `resource` is
 required and must be `<issuer>/mcp`, only `sites:*` and `growth:*` scopes are
-allowed, a missing `scope` means `sites:read sites:write sites:publish` (the
-Growth scopes are granted only when asked for by name), and the consent
+allowed, a missing `scope` means the read scopes only, `sites:read growth:read`
+(every write, publish and propose scope is granted only when asked for by name;
+the dynamic-registration response names the same read set), and the consent
 page marks the app as unverified and names the redirect host (registered
 clients) or the document's domain (metadata-document clients). The token endpoint does not look the client
 up again: codes and refresh tokens are bound to the client they were issued to,
@@ -9099,7 +9100,7 @@ or 422 for a body that fails validation.
 `grant_types_supported: ["authorization_code", "refresh_token"]`,
 `code_challenge_methods_supported: ["S256"]`,
 `token_endpoint_auth_methods_supported: ["none"]`,
-`scopes_supported: ["sites:read", "sites:write", "sites:publish", "growth:read", "growth:write"]` and
+`scopes_supported: ["sites:read", "sites:write", "sites:publish", "growth:read", "growth:write", "growth:propose"]` and
 `authorization_response_iss_parameter_supported: true`. The issuer is
 `POCKETPAW_PUBLIC_BASE_URL` (trimmed, no trailing slash), falling back to the
 `POCKETPAW_PUBLIC_BASE_URL` default (`http://localhost:8888`), the same value as
@@ -9130,8 +9131,10 @@ do not echo `resource`.
 **Scopes.** `scope` is space-separated. Any scope the client is not registered
 for is refused with `invalid_scope`. `sites:read`, `sites:write` and
 `sites:publish` are the scopes for third-party Paw Sites clients, and
-`growth:read` ("Read your Growth brands and reply cards" on the consent page)
-and `growth:write` ("Add reply cards and edit who you watch") the Growth ones; the
+`growth:read` ("Read your Growth brands, prospects, drafts and reply cards" on
+the consent page), `growth:write` ("Add prospects, drafts and reply cards, and
+edit who you watch") and `growth:propose` ("Queue outreach for you to approve in
+Paw OS (nothing sends until you do)") the Growth ones; the
 `pocketpaw-desktop` client keeps its own list (`chat`, `sessions`,
 `settings:read`, `settings:write`, `channels`, `memory`, `admin`) and cannot ask
 for `sites:*`.
@@ -11886,6 +11889,13 @@ the copy, audit the brand, and put a send in front of a human. It cannot send,
 and it cannot approve anything. The bundled `growth-analyze` skill is the
 procedure it follows for "analyze my project" and "audit my growth".
 
+Every tool is a catalog command declared once in `growth/commands.py` (or
+`growth/social/commands.py` for the reply-card tools), with its logic in
+`growth/service_agent.py`; `HAND_WRITTEN` in the server module lists any tool
+kept out of the catalog (none today). A refused service call comes back as
+`Error: could not run <tool>: <code>: <message>`, an RBAC denial as
+`{"ok": false, "denied": true, ...}`.
+
 | Tool | RBAC | What it does |
 |---|---|---|
 | `growth_list_prospects` | `growth.read` | Compact rows + the filter-scoped `total`; `tier` / `status` / `source` / `q` / `sort` / `cursor` / `limit` |
@@ -11930,7 +11940,8 @@ The agent's surface is deliberately **narrower than the HTTP one**:
 `status` argument (the legal move is exposed as the named verb
 `growth_propose_send`, so there is no shape of argument that could ask for
 `approved`); and `service.gate_transition` — the seam the executor and the
-dispatch worker walk — is not reachable from the MCP module at all. The two
+dispatch worker walk — is not referenced from the MCP module or the command
+modules behind it (`growth/commands.py`, `growth/service_agent.py`). The two
 `status` fields that do appear are read filters on the list tools.
 `growth_update_draft` stops at `draft` for the same reason: from `proposed`
 on, the stored body is what the Tray shows and what goes on the wire, so an
@@ -11938,7 +11949,10 @@ edit past that point would be a send bypass wearing an edit's clothes. Tests
 assert all of this against the tool list and schemas, so a tool added later
 trips them before it ships.
 
-Brand: every tool works on the brand bound for the turn from the Growth page.
+Brand: the list and write tools take an optional `brand_id`; without one they
+work on the brand bound for the turn from the Growth page, and with neither they
+fall back to the workspace's rules (its only brand, or every brand for a list).
+An explicit `brand_id` that is not a live brand of the workspace is "not found".
 Brand-level tools (analyze, Blueprint, audit) need that brand, or the
 workspace's only one, and refuse otherwise. Row-level writes (update or file a
 hunt, research or draft a prospect) refuse a row of another brand. A 409 from a
@@ -12563,8 +12577,9 @@ check-in; set `max_runtime_s` to have paw-lens time it out.
 ## Public MCP endpoint
 
 Paw OS, a remote MCP server that lets outside AI apps (Claude, ChatGPT,
-Composio, Perplexity) read, build, change and publish a workspace's Paw Sites and
-work its Growth reply cards. It is served by the cloud app at the host root, not
+Composio, Perplexity) read, build, change and publish a workspace's Paw Sites,
+work its Growth reply cards, and keep its outreach pipeline (prospects, hunts,
+drafts) up to date, up to proposing a send for a human to approve. It is served by the cloud app at the host root, not
 under `/api/v1`, and names itself "Paw OS" (server info and `resource_name`).
 
 | Tool | Scope | Annotations (readOnly / destructive / openWorld) |
@@ -12573,17 +12588,55 @@ under `/api/v1`, and names itself "Paw OS" (server info and `resource_name`).
 | `edit_site` | `sites:write` | false / true / false |
 | `get_site` | `sites:read` | true / false / false |
 | `growth_add_reply_cards` | `growth:write` | false / false / false |
+| `growth_create_draft` | `growth:write` | false / false / false |
+| `growth_get_icp` | `growth:read` | true / false / false |
+| `growth_get_prospect` | `growth:read` | true / false / false |
 | `growth_get_today` | `growth:read` | true / false / false |
+| `growth_list_drafts` | `growth:read` | true / false / false |
+| `growth_list_icps` | `growth:read` | true / false / false |
+| `growth_list_prospects` | `growth:read` | true / false / false |
+| `growth_propose_send` | `growth:propose` | false / false / true |
+| `growth_update_draft` | `growth:write` | false / true / false |
 | `growth_update_watch_list` | `growth:write` | false / true / false |
+| `growth_upsert_prospect` | `growth:write` | false / true / false |
 | `list_sites` | `sites:read` | true / false / false |
 | `open_in_paw_os` | `sites:read` | true / false / false |
 | `publish_site` | `sites:publish` | false / true / true |
 
-`tools/list` returns them sorted by name. The three Growth tools are catalog
-commands: each is declared once (`growth/social/commands.py`) and served on this
-door and on the in-process `pocketpaw_growth` server from that one declaration
-(same name, description and input schema). Their scopes and limits come from the
-declaration, and they refuse arguments they do not declare.
+`tools/list` returns them sorted by name. The Growth tools are catalog
+commands: each is declared once (`growth/social/commands.py` for reply cards,
+`growth/commands.py` for the rest) and served on this door and on the in-process
+`pocketpaw_growth` server from that one declaration (same name, description and
+input schema). Their scopes and limits come from the declaration, and they
+refuse arguments they do not declare. The other Growth agent tools (hunt runs,
+research, brands, Blueprint, batch propose, the LinkedIn queue, audit) stay
+agent-only. The server's `instructions` tell the client what it can and cannot
+do: nothing on this door sends, posts, emails or messages.
+
+**Growth scopes.** `growth:read` covers every Growth read. `growth:write` adds
+prospects, drafts, reply cards and watch-list edits. `growth:propose` lets
+`growth_propose_send` file a send for approval; it is the only tool with
+`openWorldHint: true` among the Growth ones and is declared with Instinct
+approval. A client that asks for no scope gets the read scopes only, so every
+write is an explicit grant.
+
+**Outreach tools.** The workspace is the token's; there is no `workspace_id`
+argument and no bound brand on this door. The list and write tools take an
+optional `brand_id`: without it a workspace with one brand uses that brand, a
+list covers every brand, and a new row in a workspace with several brands is
+refused with a message asking for a `brand_id` (`growth_get_today` lists them).
+An unknown or foreign `brand_id` answers "Brand not found.". Summaries carry ids
+and counts only; prospect notes and draft copy appear only in the structured
+content. Web-fetched text (a hunt's last preview) is wrapped in
+`untrusted_web_content`. `growth_upsert_prospect` creates or enriches a prospect
+keyed on its normalised `domain`. `growth_create_draft` writes one channel's
+copy, born `draft`; `growth_update_draft` edits it only while it is still
+`draft` (a proposed draft is refused in plain words). `growth_propose_send` files
+one `_growth_send` Instinct proposal and answers `{status: "proposed",
+proposal_id, draft}`; nothing is sent until a human approves it in Paw OS. It
+needs the caller's `growth.manage` workspace permission (admins and up), so a
+member's token gets a plain permission error. Each tool checks the caller's
+`growth.read` / `growth.write` / `growth.manage` permission in the service.
 
 | Path | Method | Auth |
 |------|--------|------|
@@ -12601,7 +12654,7 @@ without the field, is refused.
 {
   "resource": "https://api.pocketpaw.xyz/mcp",
   "authorization_servers": ["https://api.pocketpaw.xyz"],
-  "scopes_supported": ["sites:read", "sites:write", "sites:publish", "growth:read", "growth:write"],
+  "scopes_supported": ["sites:read", "sites:write", "sites:publish", "growth:read", "growth:write", "growth:propose"],
   "bearer_methods_supported": ["header"],
   "resource_name": "Paw OS"
 }
@@ -12610,7 +12663,7 @@ without the field, is refused.
 **Refusals.**
 
 - No token, unknown or expired token, or a token for another resource: `401`
-  with `WWW-Authenticate: Bearer resource_metadata="<base>/.well-known/oauth-protected-resource/mcp", scope="sites:read"`.
+  with `WWW-Authenticate: Bearer resource_metadata="<base>/.well-known/oauth-protected-resource/mcp", scope="sites:read growth:read"`.
 - A valid token without the needed scope: `403`, body
   `{"error": "insufficient_scope", "scope": "sites:read", ...}`. Every request
   needs `sites:read` or `growth:read` (the 403 names `sites:read`); then each
@@ -12618,8 +12671,13 @@ without the field, is refused.
   `open_in_paw_os` need `sites:read`, `create_site` and `edit_site`
   `sites:write`, `publish_site` `sites:publish`, `growth_get_today`
   `growth:read`, and `growth_add_reply_cards` and `growth_update_watch_list`
-  `growth:write` (the 403 names it).
+  `growth:write`; the outreach tools need the scope in the tools table (the
+  403 names it, and its `WWW-Authenticate` carries
+  `error="insufficient_scope", scope="<scope>"` so a client can step up).
   A token with `growth:write` but neither read scope cannot open the endpoint.
+- A scope missing inside a call (a batched request, say) answers a tool error,
+  "This connection is missing the <scope> permission.", with the same
+  challenge in `_meta["mcp/www_authenticate"]`.
 - The token's user is inactive or no longer a member of the workspace: `401`.
 - `GET /mcp`: `405` (`Allow: POST`). Responses are stateless JSON; there is no
   SSE stream.
@@ -12635,7 +12693,10 @@ without the field, is refused.
   `edit_site` 20 per UTC hour per user and workspace; `publish_site` 10 per UTC
   day per workspace, counted only once the site id is found;
   `growth_add_reply_cards` and `growth_update_watch_list` each 10 per UTC hour
-  per caller, counted once per call after the arguments validate. The sites caps
+  per caller, counted once per call after the arguments validate;
+  `growth_upsert_prospect` 30 per UTC hour per caller; `growth_create_draft`
+  and `growth_update_draft` 20 per UTC hour per caller between them (one
+  meter); `growth_propose_send` 20 per UTC day per user and workspace. The sites caps
   are fixed in `public_mcp/limits.py`; the Growth ones in each command's
   declaration.
 
