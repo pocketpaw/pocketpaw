@@ -47,6 +47,8 @@
 # A by-hand task: title 1..80 chars, optional http(s) ``link``, ``weekday`` 0..6 only
 # when weekly (an edit's merged pair is the service's check).
 # An idea's ``based_on`` is the format reference it borrowed from, or null.
+# The reply-card MCP command inputs (``GetTodayRequest`` and friends) take any list
+# item and leave rejects to the service; a non-list list argument reads as empty.
 
 from __future__ import annotations
 
@@ -58,9 +60,11 @@ from urllib.parse import urlsplit
 
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     StringConstraints,
+    WithJsonSchema,
     field_validator,
     model_validator,
 )
@@ -1423,6 +1427,50 @@ class IdeaBasedOn(BaseModel):
 
     label: str
     url: str
+
+
+# --- Reply-card MCP command inputs (``growth.social.commands``) -------------------
+
+
+def _list_or_empty(value: Any) -> Any:
+    return value if value is None or isinstance(value, list) else []
+
+
+# Items stay ``Any`` so a non-string lands in the service's ``invalid`` list; the
+# schema still tells callers to send strings.
+_LooseStrList = Annotated[
+    list[Any] | None,
+    BeforeValidator(_list_or_empty),
+    WithJsonSchema({"anyOf": [{"items": {"type": "string"}, "type": "array"}, {"type": "null"}]}),
+]
+
+
+class GetTodayRequest(BaseModel):
+    brand_id: str | None = None
+
+
+class ReplyCardIn(BaseModel):
+    """One suggested reply card. Every field defaults, so a bad card reaches the
+    service and comes back in ``rejected`` with a reason."""
+
+    post_url: str = Field("", description="https://x.com/<handle>/status/<id>")
+    author: str = Field("", description="The post author's X handle. Required.")
+    gist: str = Field("", description="What the post says, in plain text. Required.")
+    angle: str = Field("", description="Why and how to reply. Required.")
+    draft_text: str | None = Field(None, description="Optional reply draft, 280 chars max.")
+
+
+class AddReplyCardsRequest(BaseModel):
+    brand_id: str
+    cards: Annotated[list[ReplyCardIn], BeforeValidator(_list_or_empty)]
+
+
+class UpdateWatchListRequest(BaseModel):
+    brand_id: str
+    add_handles: _LooseStrList = None
+    remove_handles: _LooseStrList = None
+    add_searches: _LooseStrList = None
+    remove_searches: _LooseStrList = None
 
 
 SocialIdeaResponse.model_rebuild()
