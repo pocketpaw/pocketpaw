@@ -7,9 +7,10 @@
 #
 # Validate-and-reject, never sanitize-and-rewrite: we never serialize a cleaned
 # copy, so a parser/serializer mismatch cannot reintroduce a payload. The parse
-# is stdlib expat, which is what defusedxml wraps: a DOCTYPE is refused at its
-# first byte, before any entity is declared or expanded (no XXE, no billion
-# laughs), and processing instructions (xml-stylesheet) are refused too.
+# is stdlib expat, which is what defusedxml wraps: a DOCTYPE with an internal
+# subset is refused as it opens, before any entity is declared or expanded (no
+# XXE, no billion laughs); entity declarations and processing instructions
+# (xml-stylesheet) are refused too. A bare public DOCTYPE (Illustrator) passes.
 # Encoding is pinned to UTF-8 so expat and the browser read the same characters.
 #
 # This is one layer. The download rails also serve every non-inline type with
@@ -110,22 +111,31 @@ def svg_problem(data: bytes) -> str | None:
         stack.append(local)
 
     def end(_name):
-        if stack.pop() == "style" and _EXTERNAL_CSS.search("".join(style_text)):
-            raise _Unsafe("external url() or @import in <style>")
-        style_text.clear()
+        if stack.pop() == "style":
+            if _EXTERNAL_CSS.search("".join(style_text)):
+                raise _Unsafe("external url() or @import in <style>")
+            style_text.clear()
 
     def chars(text):
-        if stack and stack[-1] == "style":
+        if "style" in stack:
             style_text.append(text)
 
+    def doctype(_name, _sysid, _pubid, has_internal_subset):
+        # Illustrator writes <!DOCTYPE svg PUBLIC ...>. With no internal subset
+        # it declares nothing and neither expat nor a browser fetches the DTD;
+        # an internal subset is where entities (XXE, billion laughs) live.
+        if has_internal_subset:
+            raise _Unsafe("DOCTYPE with an internal subset")
+
     parser.XmlDeclHandler = xml_decl
-    parser.StartDoctypeDeclHandler = refuse("DOCTYPE")
+    parser.StartDoctypeDeclHandler = doctype
     parser.EntityDeclHandler = refuse("entity declaration")
     parser.ProcessingInstructionHandler = refuse("processing instruction")
     parser.StartElementHandler = start
     parser.EndElementHandler = end
     parser.CharacterDataHandler = chars
     parser.ExternalEntityRefHandler = refuse("external entity")
+    parser.SkippedEntityHandler = refuse("undefined entity")
     try:
         parser.Parse(data, True)
     except _Unsafe as exc:

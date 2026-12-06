@@ -50,6 +50,17 @@ UNSAFE = {
     "xml-stylesheet PI": b'<?xml-stylesheet type="text/xsl" href="data:,x"?>' + _svg(""),
     "style @import": _svg("<style>@import url(https://evil.example/a.css);</style>"),
     "style external url": _svg("<style>rect{fill:url(https://evil.example/a)}</style>"),
+    "internal subset, comment only": b"<!DOCTYPE svg [<!-- x -->]>" + _svg(""),
+    "ATTLIST default onload": (
+        b'<!DOCTYPE svg [<!ATTLIST svg onload CDATA "alert(1)">]>' + _svg("")
+    ),
+    "undefined entity via external DTD": (
+        b'<!DOCTYPE svg SYSTEM "file:///etc/passwd">' + _svg("<text>&foo;</text>")
+    ),
+    "style split by child": _svg("<style>@import url(https://evil.example/a.css);<g/></style>"),
+    "external DTD + internal subset": (
+        b'<!DOCTYPE svg SYSTEM "http://evil.example/x.dtd" [<!ENTITY a "b">]>' + _svg("&a;")
+    ),
     "attribute external url": _svg('<rect fill="url(https://evil.example/a#g)"/>'),
     "xml:base": _svg('<use xml:base="https://evil.example/" href="#a"/>'),
     "non-svg root": b"<html><body>hi</body></html>",
@@ -101,7 +112,18 @@ FIGMA = b"""<svg width="120" height="40" viewBox="0 0 120 40" fill="none"
 <style>.a{fill:#fff}</style>
 </svg>"""
 
+ILLUSTRATOR = b"""<?xml version="1.0" encoding="utf-8"?>
+<!-- Generator: Adobe Illustrator 27.0.0, SVG Export Plug-In . SVG Version: 6.00 Build 0)  -->
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg version="1.1" id="Layer_1" xmlns="http://www.w3.org/2000/svg"
+ xmlns:xlink="http://www.w3.org/1999/xlink" x="0px" y="0px" viewBox="0 0 100 100"
+ style="enable-background:new 0 0 100 100;" xml:space="preserve">
+<style type="text/css">.st0{fill:#1877F2;}</style>
+<rect class="st0" width="100" height="100"/>
+</svg>"""
+
 SAFE = {
+    "illustrator export": ILLUSTRATOR,
     "minimal": b'<svg xmlns="http://www.w3.org/2000/svg"/>',
     "no namespace": b"<svg><circle r='4'/></svg>",
     "utf-8 bom + prolog": b'\xef\xbb\xbf<?xml version="1.0" encoding="utf-8"?><svg/>',

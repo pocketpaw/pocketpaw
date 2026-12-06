@@ -434,11 +434,6 @@ async def get(ctx: RequestContext, workspace_id: str) -> Workspace:
     return _workspace_to_domain(doc, member_count=count)
 
 
-_BRANDING_IMAGE_MIMES = frozenset(
-    {"image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"}
-)
-
-
 async def _assert_asset_owned(workspace_id: str, file_id: str) -> None:
     """Reject a branding asset ref that doesn't belong to this workspace.
 
@@ -458,14 +453,13 @@ async def _assert_asset_owned(workspace_id: str, file_id: str) -> None:
             "workspace.branding_asset_not_owned",
             f"Asset '{file_id}' does not belong to this workspace",
         )
-    if owned.mime not in _BRANDING_IMAGE_MIMES:
+    if not (owned.mime or "").startswith("image/"):
         # An SVG that failed the upload validator is stored as an opaque type;
         # say so here rather than saving a logo no browser will draw.
         raise BadRequest(
             "workspace.branding_asset_not_image",
-            f"Asset '{file_id}' is not a usable image ({owned.mime}). Logos must be "
-            "PNG, JPEG, GIF, WebP, or an SVG without scripts, event handlers, "
-            "external links or embedded HTML.",
+            f"Asset '{file_id}' is not a usable image ({owned.mime}). An SVG must "
+            "not contain scripts, event handlers, external links or embedded HTML.",
         )
 
 

@@ -392,3 +392,18 @@ async def test_branding_accepts_validated_svg_logo(owner) -> None:
     )
     read = await workspace_service.get(_ctx(str(owner.id)), ws.id)
     assert read.branding.logo_asset == "svg_logo"
+
+
+async def test_branding_accepts_ico_favicon(owner) -> None:
+    """The settings panel offers .ico for favicons; any image/* type passes."""
+    ws = await workspace_service.create(
+        _ctx(str(owner.id)), CreateWorkspaceRequest(name="Acme", slug="acme")
+    )
+    await _seed_asset(file_id="fav", workspace=ws.id, owner_id=str(owner.id), mime="image/x-icon")
+    await workspace_service.update(
+        _ctx(str(owner.id)),
+        ws.id,
+        UpdateWorkspaceRequest(branding=BrandingPatch(favicon_asset="fav")),
+    )
+    read = await workspace_service.get(_ctx(str(owner.id)), ws.id)
+    assert read.branding.favicon_asset == "fav"
