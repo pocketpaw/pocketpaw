@@ -117,5 +117,97 @@
     "tests": [
       "tests/cloud/growth/social/test_replies.py"
     ]
+  },
+  {
+    "label": "growth_update_watch_list needs only growth:read, so a read-only token edits the watch list",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/server.py",
+    "find": "    \"growth_update_watch_list\": \"growth:write\",",
+    "replace": "    \"growth_update_watch_list\": \"growth:read\",",
+    "tests": [
+      "tests/cloud/public_mcp/test_growth_update_watch_list.py"
+    ]
+  },
+  {
+    "label": "the watch-list service skips the growth.write check",
+    "file": "ee/pocketpaw_ee/cloud/growth/social/service.py",
+    "find": "    workspace_id = await _require_action(ctx, \"growth.write\")\n    if not profile_id:\n        raise NotFound(\"social_profile\")\n    doc = await _require_profile_doc(workspace_id, profile_id)\n    invalid",
+    "replace": "    workspace_id = _require_workspace(ctx)\n    if not profile_id:\n        raise NotFound(\"social_profile\")\n    doc = await _require_profile_doc(workspace_id, profile_id)\n    invalid",
+    "tests": [
+      "tests/cloud/public_mcp/test_growth_update_watch_list.py",
+      "tests/cloud/growth/test_mcp_server.py::TestUpdateWatchList"
+    ]
+  },
+  {
+    "label": "the watch-list handle cap rises past 50",
+    "file": "ee/pocketpaw_ee/cloud/growth/social/domain.py",
+    "find": "MAX_REPLY_WATCH_HANDLES = 50",
+    "replace": "MAX_REPLY_WATCH_HANDLES = 500",
+    "tests": [
+      "tests/cloud/public_mcp/test_growth_update_watch_list.py"
+    ]
+  },
+  {
+    "label": "the saved-search cap rises past 5",
+    "file": "ee/pocketpaw_ee/cloud/growth/social/domain.py",
+    "find": "MAX_REPLY_QUERIES = 5",
+    "replace": "MAX_REPLY_QUERIES = 6",
+    "tests": [
+      "tests/cloud/public_mcp/test_growth_update_watch_list.py"
+    ]
+  },
+  {
+    "label": "the watch-list rate limit rises past 10 an hour",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/limits.py",
+    "find": "WATCH_EDITS_PER_HOUR = 10",
+    "replace": "WATCH_EDITS_PER_HOUR = 100",
+    "tests": [
+      "tests/cloud/public_mcp/test_growth_update_watch_list.py"
+    ]
+  },
+  {
+    "label": "growth_update_watch_list is never rate-checked",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/limits.py",
+    "find": "PRECHECKED = frozenset({\"create_site\", \"edit_site\", \"growth_update_watch_list\"})",
+    "replace": "PRECHECKED = frozenset({\"create_site\", \"edit_site\"})",
+    "tests": [
+      "tests/cloud/public_mcp/test_growth_update_watch_list.py"
+    ]
+  },
+  {
+    "label": "removes apply after adds, so a removed-then-added handle is dropped",
+    "file": "ee/pocketpaw_ee/cloud/growth/social/service.py",
+    "find": "        return out\n\n    handles = edit(",
+    "replace": "        return [v for v in out if key(v) not in drop]\n\n    handles = edit(",
+    "tests": [
+      "tests/cloud/public_mcp/test_growth_update_watch_list.py"
+    ]
+  },
+  {
+    "label": "adds are not deduped against the list",
+    "file": "ee/pocketpaw_ee/cloud/growth/social/service.py",
+    "find": "            if not value or key(value) in {key(v) for v in out}:",
+    "replace": "            if not value:",
+    "tests": [
+      "tests/cloud/public_mcp/test_growth_update_watch_list.py"
+    ]
+  },
+  {
+    "label": "handles keep their case",
+    "file": "ee/pocketpaw_ee/cloud/growth/social/service.py",
+    "find": "        value = raw.strip().lstrip(\"@\").lower() if isinstance(raw, str) else \"\"",
+    "replace": "        value = raw.strip().lstrip(\"@\") if isinstance(raw, str) else \"\"",
+    "tests": [
+      "tests/cloud/public_mcp/test_growth_update_watch_list.py",
+      "tests/cloud/growth/test_mcp_server.py::TestUpdateWatchList"
+    ]
+  },
+  {
+    "label": "an empty brand_id falls back to the default brand",
+    "file": "ee/pocketpaw_ee/cloud/growth/social/service.py",
+    "find": "    if not profile_id:\n        raise NotFound(\"social_profile\")\n    doc = await _require_profile_doc(workspace_id, profile_id)\n    invalid",
+    "replace": "    doc = await _require_profile_doc(workspace_id, profile_id or None)\n    invalid",
+    "tests": [
+      "tests/cloud/public_mcp/test_growth_update_watch_list.py"
+    ]
   }
 ]
