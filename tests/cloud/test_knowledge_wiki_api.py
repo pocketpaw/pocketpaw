@@ -594,7 +594,7 @@ def test_reingest_upload_of_a_file_deleted_mid_ingest_removes_the_article(
     assert response.status_code == 200, response.text
     assert response.json()["article_id"] is None
     assert [c["cmd"][1:] for c in spy.calls if c["cmd"][1] == "delete"] == [
-        ["delete", "art-up", "--scope", WS_SCOPE]
+        ["delete", "art-up", "--scope", WS_SCOPE, "--json"]
     ]
 
 

@@ -1,63 +1,20 @@
-# knowledge_router.py — Workspace-level knowledge browser router.
-# Updated: 2026-08-31 (FX-kb "one document, one row") — GET /articles accepts
-#   ``exclude_upload_derived``. When set, an article that a live workspace
-#   upload row CLAIMS (via the FL-11b ``kb_article_id`` + ``kb_scope`` columns)
-#   is dropped from the listing, so the Files panel — which merges this route's
-#   rows with GET /files client-side — stops rendering an uploaded PDF and the
-#   article compiled out of it as two separate documents.
-#   OPT-IN, deliberately: this same route feeds KnowledgeBrowser, the command
-#   palette and /knowledge-lab, where the compiled article IS the thing being
-#   read and repaired. Suppressing there would make upload-derived knowledge
-#   silently vanish from the wiki — a filter that hides too much reads as
-#   "switched off", not "broken", and nothing logs an error. Callers that want
-#   knowledge-as-knowledge pass nothing and pay nothing (no extra query).
-#   Suppression matches on (article_id, scope), never on the id alone: kb-go
-#   slugs an article off its title, so ``hello`` can exist in workspace: AND
-#   agent: scope at once and an id-only match would drop a standalone article
-#   nobody uploaded.
-# Updated: 2026-08-04 (review follow-up) — security + tracking fixes:
-#   * GET /uploads is WORKSPACE-scoped only: rows with a pocket_id are
-#     excluded (files-service precedent — pocket reads are ACL-gated on
-#     their own surface, and listing pocket-private metadata workspace-wide
-#     was a bleed).
-#   * POST /reingest-upload REFUSES pocket-scoped uploads (403
-#     knowledge.upload_pocket_scoped) — ingesting them into workspace KB
-#     lifted pocket-private content across the pocket ACL boundary.
-#   * FL-11b tracking now actually fires: kb-go's ingest receipt keys the
-#     id as "article" (not "id"); both reingest routes extract via
-#     knowledge.extract_ingest_article_id and return a top-level article_id.
-#   * POST /reingest re-points tracking rows when the recompile lands under
-#     a new slug (MongoFileStore.reassign_kb_article, contained).
-#   * GET /articles/{id} distinguishes kb outage (500
-#     knowledge.kb_unavailable) from a genuine miss (404) instead of
-#     404ing existing articles during a kb timeout.
-#   * has_article: primary signal is the FL-11b column; the filename
-#     fallback only applies to untracked uploads created BEFORE the
-#     matching article was compiled (a fresh same-named re-upload is
-#     pending, not compiled).
-# Updated: 2026-08-04 — Living-wiki API for the /knowledge frontend rebuild:
-#   * GET /articles rows now carry wiki metadata (summary, word_count,
-#     compiled_with, version, categories, concepts, compiled_at) — kb list
-#     output enriched from the scope's wiki frontmatter, since `kb list --json`
-#     doesn't emit categories/concepts/compiled_at. The kb subprocess now runs
-#     off the event loop (asyncio.to_thread) — it used to block the handler.
-#   * NEW GET /articles/{article_id}?scope= — full article via `kb show`
-#     (+ content, backlinks, compiled_at, source_docs); orphan raw docs are
-#     served as synthetic uncompiled articles; 404 on unknown id/scope.
-#   * NEW GET /stats — per-scope `kb stats` rollup across the workspace scope
-#     and every agent scope visible to the caller.
-#   * NEW POST /reingest — re-run an article's linked raw doc through the
-#     hardened KnowledgeService.ingest_text_to_scope funnel.
-#   * NEW POST /reingest-upload — resolve an uploaded file, extract via the
-#     configured extraction chain, funnel through ingest_text_to_scope.
-#   * NEW GET /uploads — the workspace's uploaded files eligible for ingest,
-#     with a cheap has_article marker (FL-11b tracking + source-filename match).
-#   Scope-accepting routes bind the client scope through the kb router's
-#   allowlist pattern (kb.service.validate_scope_override + log_denial).
-# Created: 2026-04-19 (Cluster C / PR1) — Adds GET /api/v1/knowledge/articles,
-# a workspace-level rollup that unions the workspace KB with every per-agent
-# KB inside the workspace. See docs/plans/FEATURE-HARDENING-PLAN.md §Cluster C
-# and docs/plans/cluster-C-reality.md for the Wave 1 reality brief.
+# knowledge_router.py — workspace-level knowledge browser at /api/v1/knowledge/*.
+#
+# GET /articles unions the workspace KB with every agent KB in the workspace,
+# with wiki metadata read from the scope's frontmatter. ``exclude_upload_derived``
+# (opt-in, for the Files panel) drops articles a live upload row claims through
+# its ``kb_article_id`` + ``kb_scope`` pair, matched on (id, scope) because kb-go
+# slugs ids off titles. GET /articles/{id} tells a kb outage (500) from a miss
+# (404) and serves orphan raw docs as uncompiled articles. GET /stats rolls up
+# ``kb stats`` across visible scopes. GET /uploads lists workspace-only uploads
+# (pocket rows excluded) with a ``has_article`` marker.
+#
+# POST /reingest recompiles an article's raw doc and re-points upload tracking
+# when the slug changes. POST /reingest-upload extracts one upload and ingests
+# it; hidden-from-AI and pocket-scoped uploads are refused, the article id is
+# recorded on the row, and if the row was deleted mid-reingest the fresh
+# article is removed instead. kb subprocesses run off the event loop; client
+# scopes bind through ``kb.service.validate_scope_override``.
 """Workspace-level knowledge browser — FastAPI router.
 
 Mounts at ``/api/v1/knowledge/*``. Kept separate from the per-workspace-scope
@@ -820,11 +777,24 @@ async def reingest_upload(
         try:
             # no-event: FL-11b tracking is a bookkeeping column consumed only
             # by the hide-from-AI purge read path; no bus consumer exists.
-            await store.set_kb_article(
+            tracked = await store.set_kb_article(
                 body.upload_id, workspace_id, article_id=article_id, scope=resolved
             )
         except Exception:
+            tracked = True  # store hiccup: the row may well be live, keep the article
             logger.exception("kb-article tracking failed for upload=%s", body.upload_id)
+        if tracked is None:
+            # The file was deleted while it was being reingested, so its
+            # FileDeleted prune ran before this article existed. Remove it.
+            if not await KnowledgeService.remove_article(resolved, article_id):
+                logger.error(
+                    "kb article %s in scope %s could not be removed after upload=%s "
+                    "was deleted mid-reingest; it stays searchable",
+                    article_id,
+                    resolved,
+                    body.upload_id,
+                )
+            article_id = None
 
     # no-event: KB state lives in kb-go's own store, outside the cloud
     # entity/event system; search-index refresh happens inside kb ingest and
