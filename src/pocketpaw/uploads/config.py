@@ -1,20 +1,18 @@
-"""Upload configuration — size limits, mime policy, storage root.
+"""Upload configuration — size limits, mime policy, storage root, download headers.
 
-2026-09-14 (feat/uploads-multipart-adapter): added ``max_large_file_bytes``
-(5 GiB), ``multipart_part_bytes`` (8 MiB), ``multipart_ttl_hours`` (168), and
-the ``part_size_for``/``part_count_for`` sizing math.
+``allowed_mimes`` defaults to ``*/*``; narrow it per deploy with
+``POCKETPAW_UPLOAD_ALLOWED_MIMES``. That is safe because the type list is not
+the control that keeps an uploaded .html or .svg from running on our origin.
+``INLINE_MIMES`` is: every download rail builds its headers with
+``download_headers`` / ``download_disposition``, which serve anything outside
+that short set as ``attachment`` with nosniff and a script-free sandbox CSP.
+SVG stays out of ``INLINE_MIMES``; the upload service additionally only records
+``image/svg+xml`` for bytes that pass ``svg_safety.svg_problem``.
 
-``max_file_bytes`` stays at 25 MiB: ``security/body_limit.py`` derives the
-global ASGI request ceiling from it, and multipart bytes never arrive as one
-request body. Separate number on purpose.
-
-2026-09-11 — ``allowed_mimes`` defaults to ``*/*`` instead of the ~35-type
-``DEFAULT_ALLOWED_MIMES``, which refused .blend/.psd/.fbx and everything else
-nobody listed. Narrow it per deploy with ``POCKETPAW_UPLOAD_ALLOWED_MIMES``.
-
-Safe because the type list never was the control that kept an uploaded .html
-off our origin — ``INLINE_MIMES`` is, and every download rail serves anything
-outside it as ``Content-Disposition: attachment``. That set is unchanged.
+``max_file_bytes`` (25 MiB) bounds one request body; ``security/body_limit.py``
+derives the global ASGI ceiling from it. Large files go through multipart, with
+its own ``max_large_file_bytes`` (5 GiB), ``multipart_part_bytes`` (8 MiB),
+``multipart_ttl_hours`` (168) and the ``part_size_for``/``part_count_for`` math.
 """
 
 from __future__ import annotations
@@ -83,6 +81,42 @@ INLINE_MIMES: frozenset[str] = frozenset(
         "text/csv",
     }
 )
+
+#: CSP for every non-inline download. Even a browser that ignores
+#: ``attachment`` gets a document that cannot run script, fetch, or keep our
+#: origin (``sandbox``). Inline styles and data: rasters keep a valid SVG drawable.
+ATTACHMENT_CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox"
+
+
+def safe_disposition_filename(filename: str | None) -> str:
+    """``filename`` without characters that could break out of a
+    ``Content-Disposition`` value (quotes, backslashes, control chars)."""
+    cleaned = "".join(c for c in (filename or "") if c.isprintable() and c not in '"\\\r\n')
+    return cleaned or "download"
+
+
+def download_disposition(mime: str, filename: str | None) -> str | None:
+    """``Content-Disposition`` to presign a download with: ``None`` (leave the
+    object default) for ``INLINE_MIMES``, ``attachment`` for everything else."""
+    if mime in INLINE_MIMES:
+        return None
+    return f'attachment; filename="{safe_disposition_filename(filename)}"'
+
+
+def download_headers(mime: str, filename: str | None) -> dict[str, str]:
+    """Headers for streaming an upload's original bytes from our own origin."""
+    inline = mime in INLINE_MIMES
+    headers = {
+        "Content-Disposition": (
+            f"{'inline' if inline else 'attachment'}; "
+            f'filename="{safe_disposition_filename(filename)}"'
+        ),
+        "X-Content-Type-Options": "nosniff",
+    }
+    if not inline:
+        headers["Content-Security-Policy"] = ATTACHMENT_CSP
+    return headers
+
 
 # The curated browser-native set. No longer the default policy (see the module
 # docstring) — kept because it still describes "types a browser names correctly

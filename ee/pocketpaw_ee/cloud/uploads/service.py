@@ -1,46 +1,20 @@
 # service.py — EEUploadService: workspace-scoped upload pipeline on top of OSS.
-# Module-level helpers for other entities: ``get_records_scoped`` (metadata only)
-#   and ``read_bytes_scoped`` (server-internal byte read pinned to a workspace,
-#   size-capped, NO per-user ACL; callers must authorise upstream).
-# Updated: 2026-09-27 — fix/chat-attachment-name-backfill. Added module-level
-#   ``get_records_scoped(file_ids, workspace)``, a metadata-only batch lookup
-#   (no blob I/O) other entities call instead of reaching into the store, so
-#   session history can fill names on legacy nameless chat attachments.
-# Updated: 2026-08-29 — T0 "Persist the extracted text". ``delete`` now also
-#   removes the file's DERIVED extraction blob (``uploads.extracted_text``),
-#   which T0 introduced beside the uploaded bytes. Without this, every deleted
-#   file would leave its extracted text at rest forever. It runs after the
-#   tombstone and the primary blob delete, is keyed on ``file_id`` alone (so it
-#   needs no row read and works post-tombstone), and swallows its own failures
-#   — a derived orphan is a cleanup-job problem, never a failed delete.
-# Updated: 2026-06-26 — ART-4 security follow-up. ``presigned_get`` now forwards
-#   a Content-Disposition to the storage adapter: ``attachment; filename="…"``
-#   for any mime NOT in ``INLINE_MIMES`` (mirroring the streaming download
-#   route's policy in uploads/router.py), ``None`` (adapter default → inline)
-#   for inline-safe types (images, pdf, plain text). This closes the gap where
-#   an S3 presigned GET served delivered HTML/SVG/JS INLINE on the storage
-#   origin — the deliver_artifact path relaxes the mime allowlist, so without
-#   this an agent-built .html could render active content from its download URL.
-# Updated: 2026-05-17 — pocketpaw#1118 P1. Added ``write_text_file()`` —
-#   a programmatic text-content write path for callers that have bytes
-#   in memory rather than an inbound HTTP ``UploadFile``. The cloud
-#   planner uses it to land PRD / goal.md / plan.json into the
-#   workspace Files panel without spinning a fake multipart request.
-#   Same MongoFileStore + StorageAdapter + FileReady emit pipeline as
-#   the HTTP path — only the source-of-bytes differs.
-# Updated: 2026-04-30 — Stage 1.B "Files as Knowledge". FileReady now fires
-#   for every successful upload (chat-scoped or workspace-only) and always
-#   carries workspace_id so downstream subscribers (the KB indexer) can route
-#   the file into the right scope without a follow-up Mongo lookup.
-# Updated: 2026-05-03 — Stage 3.E "Files as Knowledge". ``upload_many`` /
-#   ``upload`` now thread ``pocket_id`` from the router through to
-#   ``MongoFileStore.save_scoped`` and into the FileReady event payload.
-#   The KB listener picks up the new key and routes the article into
-#   ``pocket:{id}`` instead of ``workspace:{wid}``. Storage layout is
-#   unchanged — partitioning is metadata-only (Captain Option A).
 #
-# Changes (2026-10-01, CN-4): realtime imports point at _core.realtime; the
-# cloud.realtime re-export shim is deleted.
+# Wraps the OSS ``UploadService`` for validation, type sniffing (including the
+# SVG validator) and adapter writes, and persists metadata to Mongo scoped by
+# workspace. Every successful upload emits FileReady with ``workspace_id`` (and
+# ``pocket_id`` when set) so the KB indexer can route it without a lookup.
+#
+# ``presigned_get`` forwards ``download_disposition`` to the adapter, so a
+# presigned GET of anything outside ``INLINE_MIMES`` (delivered HTML/SVG/JS)
+# downloads instead of rendering on the storage origin. ``delete`` tombstones,
+# removes the blob, then the derived extracted-text blob (failures there are
+# swallowed: a derived orphan is a cleanup problem, never a failed delete).
+#
+# Module-level helpers for other entities: ``write_text_file`` (programmatic
+# writes from in-memory bytes, same pipeline as HTTP), ``get_records_scoped``
+# (metadata-only batch lookup) and ``read_bytes_scoped`` (server-internal byte
+# read pinned to a workspace, size-capped, NO per-user ACL; callers authorise).
 """EEUploadService — workspace-scoped upload pipeline on top of the OSS service."""
 
 from __future__ import annotations
@@ -54,7 +28,8 @@ from uuid import uuid4
 from fastapi import UploadFile
 
 from pocketpaw.uploads.adapter import StorageAdapter
-from pocketpaw.uploads.config import INLINE_MIMES, UploadSettings
+from pocketpaw.uploads.config import UploadSettings
+from pocketpaw.uploads.config import download_disposition as _download_disposition
 from pocketpaw.uploads.errors import NotFound
 from pocketpaw.uploads.factory import build_adapter
 from pocketpaw.uploads.file_store import FileRecord
@@ -71,29 +46,6 @@ from pocketpaw_ee.cloud._core.realtime.emit import emit
 from pocketpaw_ee.cloud._core.realtime.events import FileDeleted, FileReady
 from pocketpaw_ee.cloud.uploads.extracted_text import delete_extracted_text
 from pocketpaw_ee.cloud.uploads.mongo_store import MongoFileStore
-
-
-def _safe_disposition_filename(filename: str) -> str:
-    """Strip characters that could break out of a ``Content-Disposition``
-    header value (quotes, backslashes, control chars). Returns ``"download"``
-    when nothing usable remains."""
-    cleaned = "".join(c for c in (filename or "") if c.isprintable() and c not in '"\\\r\n')
-    return cleaned or "download"
-
-
-def _download_disposition(mime: str, filename: str) -> str | None:
-    """``Content-Disposition`` to serve a presigned download with, or ``None``.
-
-    Mirrors the streaming download route (``uploads/router.py``): mimes in
-    ``INLINE_MIMES`` (images, pdf, plain text) may render inline, so we return
-    ``None`` and leave the adapter/object default untouched (byte-identical to
-    before). Everything else — including the HTML/SVG/JS the deliver_artifact
-    path can now store — is forced to ``attachment`` so a presigned GET
-    downloads it instead of rendering active content on the storage origin.
-    """
-    if mime in INLINE_MIMES:
-        return None
-    return f'attachment; filename="{_safe_disposition_filename(filename)}"'
 
 
 class _NullMeta:

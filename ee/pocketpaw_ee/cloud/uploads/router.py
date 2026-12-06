@@ -1,105 +1,29 @@
 """EE /uploads router — workspace-scoped upload endpoints.
 
-2026-09-27 (feat/bulk-grants-conversations): added ``POST /uploads/grants``,
-the batch form of ``GET /uploads/{file_id}/grant``. The chat sidebar used to
-fire one grant request per attachment and thumbnail; now it sends one list of
-``{id, w, h, q, f}`` items (1..200, same bounds as the GET) and gets back
-``{"grants": [...]}`` in request order, one entry per item. Both routes mint
-through ``_mint_grant``, so a batch item is byte-for-byte what the single GET
-returns; the old ``grant()`` body moved there unchanged. Identical items are
-minted once, at most ``_GRANT_CONCURRENCY`` at a time. A missing or foreign
-file is ``{"error": "not_found"}`` for that item only, never a failed batch.
-The route sits above every ``/{file_id}`` route so no future ``POST
-/{file_id}`` can swallow the literal ``/grants`` segment.
+Routes: ``POST ""`` (upload, optional ``path`` folder chain and ``pocket_id``),
+folders (``POST``/``PATCH``/``DELETE /folders``), the five resumable multipart
+routes, ``GET /{id}/grant`` and its batch form ``POST /grants`` (both mint via
+``_mint_grant``; a missing or foreign item is ``{"error": "not_found"}`` for
+that item only), the ``/{id}/download-url`` alias, ``GET /{id}`` (stream or
+thumbnail), ``PATCH /{id}`` (filename, folder, tags, collections, summary,
+hide_from_ai), ``POST /{id}/agent`` (book co-reader) and ``DELETE /{id}``.
 
-2026-09-14 (feat/uploads-multipart-endpoints): the five resumable-upload routes
-from ``docs/design/drafts/2026-09-14-multipart-upload-contract.md`` — init, the
-relay part PUT, complete, status/resume, and abort. They live on THIS router,
-under the same ``/uploads`` prefix, because they carry the same four gates as
-``POST ""`` — guest refusal, ``uploads.write``, pocket ABAC, folder-chain
-auto-create — and putting them anywhere else would mean maintaining a second
-copy of those gates that drifts from this one.
+Gates: writes need ``uploads.write`` via ``require_action_any_workspace``;
+guests are refused with 403 ``guest_upload_forbidden`` before anything else;
+a ``pocket_id`` needs pocket edit access. Every read is workspace-scoped, and a
+foreign id is a 404, never a 403 that would confirm it exists. Newer routes
+raise ``CloudError`` per the ee/cloud convention; older ones still use
+``HTTPException``.
 
-Every one of them raises ``CloudError`` subclasses, never ``HTTPException``,
-per the ee/cloud error convention; their neighbours here predate the rule and
-``make_book_agent`` is the precedent. The tenant boundary is the same shape too:
-an upload session is read with a workspace filter on every path, and a session
-belonging to another workspace is a 404 — never a 403, which would confirm the
-id exists.
+Serving: ``GET /{id}`` streams with ``config.download_headers``, so anything
+outside ``INLINE_MIMES`` is an ``attachment`` with nosniff and a sandbox CSP.
 
-They are registered BEFORE the ``/{file_id}`` routes below. Path shapes do not
-currently collide (``/multipart/...`` always carries a literal second segment),
-but FastAPI resolves first-match-wins and a future single-segment file route
-would silently swallow ``POST /uploads/multipart``.
+``PATCH`` with ``hide_from_ai`` false->true purges the file's kb-go article
+(best effort); an explicit ``summary=""`` erases a summary and reopens the file
+to the comprehension pass, which never overwrites a non-empty one.
 
-Updated 2026-09-01 (feat/byok-guest-backend): POST "" (the upload route)
-refuses guest accounts with 403 {"code": "guest_upload_forbidden"} before any
-other processing — uploads are the signup hook for BYOK guests.
-
-2026-08-28 (FC-1 "File comprehension"): ``PATCH /uploads/{file_id}`` accepts
-``summary`` (str) so a person can correct or write what a file IS, and the
-response echoes it. This is the half of FC-1 that makes "never overwrite a
-human's edit" mean something — the ingest-time comprehension pass refuses to
-touch a row whose ``summary`` is already non-empty, so without a way for a
-human to SET one, that rule would only ever protect a previous machine
-summary. An explicit ``""`` erases it (and thereby re-opens the file to a
-future comprehension pass); omitting the field leaves it untouched.
-
-2026-08-29 (BA-3 "Make an agent of this book"): added
-``POST /uploads/{file_id}/agent`` — press once, get a dedicated co-reader
-agent that has read this file. All the provisioning logic lives in
-``uploads.book_agent``; the route is the tenant boundary and nothing else.
-PATH NOTE: the feature is pressed from the /files library, but the endpoint
-lives under this router's ``/uploads`` prefix because that is where the
-native ``file_id``, the tenant deps and the write ACL already are — the
-/files surface addresses the same row as ``uploads:<file_id>``. Unlike its
-neighbours here (which predate the rule), this route raises ``CloudError``
-subclasses, never ``HTTPException``, per the ee/cloud error convention;
-``_core.http.cloud_error_handler`` renders them.
-
-2026-07-03 (FL-11b "hide-from-AI purge"): ``PATCH /uploads/{file_id}`` now
-retroactively purges a file's KB content when ``hide_from_ai`` flips false→true
-AND the row tracks a kb-go article (``kb_article_id`` + ``kb_scope`` recorded on
-ingest by the FileReady listener). It calls
-``KnowledgeService.remove_article`` then clears the tracking so a later re-index
-re-tracks. Best-effort: a purge failure logs a warning but the hide flag still
-applies (a sweeper can re-purge); no article tracked → no purge; already-hidden
-or a PATCH that doesn't change the flag → no purge. The file stays
-browsable/downloadable — only the KB copy is removed.
-
-2026-07-03 (FL-1 "Library metadata"): ``PATCH /uploads/{file_id}`` now also
-accepts ``tags`` (list[str]), ``collections`` (list[str]) and ``hide_from_ai``
-(bool) so a file can carry library organization. Only the provided fields are
-touched; the existing ``filename`` / ``folder_path`` behaviour is unchanged.
-The write-side ACL (owner OR workspace admin) already gates the route, and the
-response echoes the current metadata so the FE can round-trip it.
-
-2026-04-19 (Cluster E sub-PR 3): added ``GET /uploads/{id}/download-url``
-as an explicitly-named alias for the existing ``/grant`` endpoint. The
-alias returns the same signed-URL-or-cookie-URL payload plus a
-short-lived ``expires_at`` and a ``filename`` that the FE can use as the
-default save-as name. The underlying service enforces workspace scope +
-per-file adapter auth; nothing extra leaks through the alias.
-
-2026-04-21: folder support on the uploads provider (folders live ONLY
-here). ``POST /uploads/folders``, ``PATCH /uploads/folders/{id}``,
-``DELETE /uploads/folders/{id}``, ``PATCH /uploads/{file_id}``, plus a
-new ``path`` multipart field on ``POST /uploads`` that auto-creates any
-missing folder chain.
-
-2026-05-03 (Stage 3.E "Files as Knowledge"): ``POST /uploads`` accepts
-an optional ``pocket_id`` form field. When set, the upload is gated
-by the pocket's ABAC (must have edit access via
-``pockets.service.has_edit_access``) and the resulting ``FileUpload``
-row carries ``pocket_id`` so it's only visible through pocket-scoped
-listings + indexed into ``pocket:{id}`` KB.
-
-2026-05-06 (fix/rbac-connector-upload-guards): ``POST /uploads`` and
-``POST /uploads/folders`` now require ``uploads.write`` (MEMBER) via
-``require_action_any_workspace``. Previously ``current_workspace_id``
-authenticated the caller but did not verify workspace membership, so a
-user with a foreign workspace set as active_workspace could write files
-into it.
+Order matters: ``/grants`` and ``/multipart/...`` are registered above every
+``/{file_id}`` route so first-match-wins routing never swallows them.
 """
 
 from __future__ import annotations
@@ -127,7 +51,7 @@ from fastapi import (
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from pocketpaw.uploads.config import INLINE_MIMES, UploadSettings
+from pocketpaw.uploads.config import UploadSettings, download_headers
 from pocketpaw.uploads.errors import NotFound
 from pocketpaw.uploads.factory import build_adapter
 from pocketpaw.uploads.signing import DEFAULT_TTL_SECONDS
@@ -990,14 +914,8 @@ async def download(
         rec, it = await _SVC.stream(file_id, user_id, workspace)
     except NotFound as e:
         raise HTTPException(status_code=404, detail="not found") from e
-    disposition = "inline" if rec.mime in INLINE_MIMES else "attachment"
     return StreamingResponse(
-        it,
-        media_type=rec.mime,
-        headers={
-            "Content-Disposition": f'{disposition}; filename="{rec.filename}"',
-            "X-Content-Type-Options": "nosniff",
-        },
+        it, media_type=rec.mime, headers=download_headers(rec.mime, rec.filename)
     )
 
 

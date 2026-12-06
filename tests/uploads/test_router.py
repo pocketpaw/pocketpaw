@@ -204,3 +204,34 @@ def test_docx_gets_attachment_disposition(client: TestClient):
     r2 = client.get(f"/api/v1/uploads/{fid}")
     assert r2.status_code == 200
     assert "attachment" in r2.headers["content-disposition"]
+
+
+ACTIVE_SVG = b'<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>'
+CLEAN_SVG = b'<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>'
+
+
+def test_active_svg_uploads_but_never_as_svg(client: TestClient):
+    r = client.post("/api/v1/uploads", files=[("files", ("logo.svg", ACTIVE_SVG, "image/svg+xml"))])
+    assert r.status_code == 200, r.text
+    rec = r.json()["uploaded"][0]
+    assert rec["mime"] == "application/octet-stream"
+
+    r2 = client.get(f"/api/v1/uploads/{rec['id']}")
+    assert r2.headers["content-type"].startswith("application/octet-stream")
+    assert r2.headers["content-disposition"].startswith("attachment")
+
+
+def test_svg_download_is_attachment_with_sandbox_csp(client: TestClient):
+    """Even a validated SVG downloads with a CSP that forbids script, so a
+    payload the validator missed still can't run on this origin."""
+    r = client.post("/api/v1/uploads", files=[("files", ("logo.svg", CLEAN_SVG, "image/svg+xml"))])
+    rec = r.json()["uploaded"][0]
+    assert rec["mime"] == "image/svg+xml"
+
+    r2 = client.get(f"/api/v1/uploads/{rec['id']}")
+    assert r2.status_code == 200
+    assert r2.content == CLEAN_SVG
+    assert r2.headers["content-disposition"] == 'attachment; filename="logo.svg"'
+    assert r2.headers["x-content-type-options"] == "nosniff"
+    csp = r2.headers["content-security-policy"]
+    assert "default-src 'none'" in csp and "sandbox" in csp

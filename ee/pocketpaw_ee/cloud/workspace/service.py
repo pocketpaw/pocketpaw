@@ -1,11 +1,9 @@
 """Workspace domain — business logic service.
 
-Paw Partners writes live here too: the platform-only partner-profile writer
-(``platform_set_partner_profile``, beside ``platform_set_workspace_overrides``)
-and two targeted ``$set`` helpers called only by ``partners.service`` —
-``set_partner_tier`` (compare-and-set of the system-owned volume tier plus the
-monthly review stamp) and ``set_partner_public_profile`` (the partner's own
-public-profile fields).
+Paw Partners writes live here too: ``platform_set_partner_profile`` and two
+``$set`` helpers only ``partners.service`` calls — ``set_partner_tier``
+(compare-and-set of the volume tier plus review stamp) and
+``set_partner_public_profile``.
 
 Sole owner of writes to the ``Workspace`` and ``Invite`` Beanie documents.
 Module-level ``async def`` API. Members are embedded ``WorkspaceMembership``
@@ -34,7 +32,8 @@ Invariants a reader must not break:
   ``doc.seats``. Always on, not gated on ``billing_enforced``.
   ``raise_seats_for_plan`` is upgrade-only.
 - ``update`` merges settings via ``_merge_settings``; a partial patch never
-  wipes sibling settings. Branding assets are ownership-checked. The instinct
+  wipes sibling settings. Branding assets must be owned (403) and a drawable
+  image (400; a downgraded SVG is not). The instinct
   approval level is written only by the owner-gated
   ``set_instinct_approval_level``, never through ``update``.
 - ``accept_invite`` self-heals an accepted invite that lost its membership
@@ -46,8 +45,7 @@ Invariants a reader must not break:
 - ``get_default_workspace_id`` skips soft-deleted workspaces.
 - ``delete`` releases a partner's public slug (and unlists it) so the partial
   unique index on ``partner.slug`` never keeps a dead workspace's slug.
-- ``get_delete_preview``'s ``room_count`` leaves out hidden ``type="meeting"``
-  rooms (2026-10-01, feat/meetings-instant): users never see them as rooms.
+- ``get_delete_preview``'s ``room_count`` leaves out hidden meeting rooms.
 """
 
 from __future__ import annotations
@@ -64,6 +62,7 @@ from pymongo.errors import DuplicateKeyError
 
 from pocketpaw_ee.cloud._core.context import RequestContext, ScopeKind
 from pocketpaw_ee.cloud._core.errors import (
+    BadRequest,
     ConflictError,
     Forbidden,
     NotFound,
@@ -435,6 +434,11 @@ async def get(ctx: RequestContext, workspace_id: str) -> Workspace:
     return _workspace_to_domain(doc, member_count=count)
 
 
+_BRANDING_IMAGE_MIMES = frozenset(
+    {"image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"}
+)
+
+
 async def _assert_asset_owned(workspace_id: str, file_id: str) -> None:
     """Reject a branding asset ref that doesn't belong to this workspace.
 
@@ -443,7 +447,8 @@ async def _assert_asset_owned(workspace_id: str, file_id: str) -> None:
     ``workspace`` matches. A cross-workspace ref OR a non-existent id both
     fail the same way — neither is owned by this workspace. Raises ``Forbidden``
     so the route returns a 403, consistent with the rest of the workspace
-    authorization surface.
+    authorization surface. An owned asset that is not a drawable image (an SVG
+    the upload validator downgraded, a PDF) is a 400.
     """
     owned = await _FileUploadDoc.find_one(
         {"file_id": file_id, "workspace": workspace_id, "deleted_at": None}
@@ -452,6 +457,15 @@ async def _assert_asset_owned(workspace_id: str, file_id: str) -> None:
         raise Forbidden(
             "workspace.branding_asset_not_owned",
             f"Asset '{file_id}' does not belong to this workspace",
+        )
+    if owned.mime not in _BRANDING_IMAGE_MIMES:
+        # An SVG that failed the upload validator is stored as an opaque type;
+        # say so here rather than saving a logo no browser will draw.
+        raise BadRequest(
+            "workspace.branding_asset_not_image",
+            f"Asset '{file_id}' is not a usable image ({owned.mime}). Logos must be "
+            "PNG, JPEG, GIF, WebP, or an SVG without scripts, event handlers, "
+            "external links or embedded HTML.",
         )
 
 

@@ -910,3 +910,21 @@ def test_a_malformed_init_body_is_refused(presigned, body):
     r = client.post("/api/v1/uploads/multipart", json=body)
     assert r.status_code == 400
     assert r.json()["error"]["code"] == "multipart.invalid"
+
+
+@pytest.mark.parametrize(
+    ("mime", "filename"),
+    [("image/svg+xml", "logo.svg"), ("IMAGE/SVG+XML; charset=utf-8", "logo"), ("", "logo.svg")],
+)
+def test_multipart_never_records_svg(mime, filename):
+    """The bytes never pass through the server on this path, so they can't be
+    validated, and only validated bytes may be stored as image/svg+xml."""
+    from pocketpaw_ee.cloud.uploads.multipart_service import _resolve_mime
+
+    assert _resolve_mime(mime, filename) == "application/octet-stream"
+
+
+def test_multipart_keeps_other_types():
+    from pocketpaw_ee.cloud.uploads.multipart_service import _resolve_mime
+
+    assert _resolve_mime("video/mp4", "a.mp4") == "video/mp4"

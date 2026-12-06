@@ -1,8 +1,10 @@
 """UploadService — validates, stores, persists metadata, and generates thumbnails.
 
-2026-09-11 — the type gate goes through ``config.mime_allowed`` (``*/*`` and
-``type/*`` aware) rather than set membership, and ``_sniff_mime`` takes the
-filename so a format the client cannot name keeps a real mime and extension.
+The type gate is ``config.mime_allowed`` (``*/*`` and ``type/*`` aware), and
+``_sniff_mime`` reads magic bytes, then the client's type, then the filename.
+An upload that resolves to ``image/svg+xml`` is buffered (up to
+``SVG_MAX_BYTES``) and parsed by ``svg_safety.svg_problem``; if it fails, it is
+still stored, but as ``application/octet-stream``, so it can only download.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from fastapi import UploadFile
 from pocketpaw.uploads.adapter import StorageAdapter
 from pocketpaw.uploads.config import (
     UploadSettings,
+    download_disposition,
     extension_for,
     is_generic_mime,
     mime_allowed,
@@ -38,6 +41,7 @@ from pocketpaw.uploads.errors import (
 )
 from pocketpaw.uploads.file_store import FileRecord, JSONLFileStore
 from pocketpaw.uploads.keys import new_storage_key
+from pocketpaw.uploads.svg_safety import SVG_MAX_BYTES, SVG_MIME, svg_problem
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +58,9 @@ _THUMB_FORMATS: dict[str, tuple[str, str, str]] = {
 }
 
 _SNIFF_BYTES = 512
+
+#: What an upload that may not render is recorded as.
+OPAQUE_MIME = "application/octet-stream"
 
 
 def _sniff_mime(head: bytes, fallback: str, filename: str = "") -> str:
@@ -182,10 +189,23 @@ class UploadService:
         if not mime_allowed(mime, self._cfg.allowed_mimes):
             raise UnsupportedMime(f"mime not allowed: {mime}")
 
+        first = head
+        if mime == SVG_MIME:
+            # Only bytes that pass the validator are stored as SVG. The rest
+            # (and anything too big to parse) is kept, but as an opaque
+            # download: no browser will render it from any of our URLs.
+            while len(first) <= SVG_MAX_BYTES:
+                chunk = await file.read(64 * 1024)
+                if not chunk:
+                    break
+                first += chunk
+            problem = svg_problem(first)
+            if problem:
+                logger.info("upload %r stored download-only: %s", filename, problem)
+                mime = OPAQUE_MIME
+
         ext = extension_for(mime, filename)
         key = new_storage_key("chat", ext)
-
-        first = head
 
         async def _body() -> AsyncIterator[bytes]:
             size = len(first)
@@ -246,7 +266,11 @@ class UploadService:
             raise NotFound()
         if rec.owner_id != requester_id:
             raise NotFound()
-        url = await self._adapter.presigned_get(rec.storage_key, ttl_seconds)
+        url = await self._adapter.presigned_get(
+            rec.storage_key,
+            ttl_seconds,
+            response_content_disposition=download_disposition(rec.mime, rec.filename),
+        )
         return rec, url
 
     # ── Thumbnail ────────────────────────────────────────────────────
