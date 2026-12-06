@@ -181,11 +181,45 @@ async def test_errors_map_to_outcomes(exc, kind, message):
 
 # --- Growth commands reach their RBAC action ---------------------------------------
 
+_P, _D, _I = {"prospect_id": "p"}, {"draft_id": "d"}, {"icp_id": "i"}
 _MINIMAL_ARGS = {
     "growth_get_today": {},
     "growth_add_reply_cards": {"brand_id": "b", "cards": []},
     "growth_update_watch_list": {"brand_id": "b"},
+    "growth_list_prospects": {},
+    "growth_get_prospect": _P,
+    "growth_list_drafts": {},
+    "growth_upsert_prospect": {"domain": "acme.com"},
+    "growth_create_draft": {**_P, "channel": "email", "body": "hi"},
+    "growth_update_draft": {**_D, "body": "hi"},
+    "growth_propose_send": _D,
+    "growth_propose_send_batch": {"draft_ids": ["d"]},
+    "growth_linkedin_queue": {},
+    "growth_list_icps": {},
+    "growth_get_icp": _I,
+    "growth_create_icp": {"name": "n", "criteria": "c"},
+    "growth_preview_icp": _I,
+    "growth_update_icp": {**_I, "name": "n"},
+    "growth_file_icp_preview": _I,
+    "growth_research_prospect": _P,
+    "growth_draft_prospect": _P,
+    "growth_list_brands": {},
+    "growth_create_brand": {"company_name": "c"},
+    "growth_analyze_website": {},
+    "growth_get_blueprint": {},
+    "growth_seed_blueprint": {},
+    "growth_save_blueprint_unit": {
+        "unit": "brand",
+        "fields": {"a": 1},
+        "base_version": 0,
+        "base_rev": 0,
+    },
+    "growth_audit": {},
 }
+
+
+def test_every_growth_command_has_minimal_args():
+    assert set(_MINIMAL_ARGS) == {c.name for c in catalog.all_commands()}
 
 
 @pytest.mark.parametrize("cmd", catalog.all_commands(), ids=lambda c: c.name)

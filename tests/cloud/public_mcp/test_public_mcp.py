@@ -279,7 +279,7 @@ def _challenge(r):
     www = r.headers["www-authenticate"]
     assert www.startswith("Bearer ")
     assert f'resource_metadata="{BASE}/.well-known/oauth-protected-resource/mcp"' in www
-    assert 'scope="sites:read"' in www
+    assert 'scope="sites:read growth:read"' in www
 
 
 async def test_no_token_is_401_with_resource_metadata(oauth):
@@ -396,6 +396,7 @@ async def test_protected_resource_metadata(oauth):
             "sites:publish",
             "growth:read",
             "growth:write",
+            "growth:propose",
         ],
         "bearer_methods_supported": ["header"],
         "resource_name": "Paw OS",

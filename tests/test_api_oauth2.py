@@ -468,6 +468,7 @@ class TestDiscoveryAndResource:
                 "sites:publish",
                 "growth:read",
                 "growth:write",
+                "growth:propose",
             ],
             "authorization_response_iss_parameter_supported": True,
         }

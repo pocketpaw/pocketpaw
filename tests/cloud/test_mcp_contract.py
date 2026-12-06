@@ -6,10 +6,13 @@
 # the build when they drift:
 #   * twins: every catalog command on both doors (``cloud.catalog``) is served by
 #     both with the same description and the same normalized TOP-LEVEL input
-#     schema (property names, non-null types, ``required``);
+#     schema (property names, non-null types, ``required``); every agent Growth
+#     tool is a catalog command except ``growth.HAND_WRITTEN`` (pinned exactly);
 #   * scopes: MCP_SCOPES, SCOPE_WORDS, SCOPES_SUPPORTED and the TOOL_SCOPES
 #     values are one set, equal to the sites scopes plus the catalog's public
-#     scopes, and TOOL_SCOPES keys are exactly the public tools;
+#     scopes, and TOOL_SCOPES keys are exactly the public tools; the no-scope
+#     default ``MCP_READ_SCOPES`` is exactly the scopes the read tools declare;
+#   * the Growth command modules never reference the send/approve gate seams;
 #   * every public tool sets readOnlyHint, destructiveHint and openWorldHint;
 #   * every public write tool is limited: in ``limits.PRECHECKED``, declaring a
 #     catalog ``Limit``, or publish_site;
@@ -44,7 +47,7 @@ from pocketpaw_ee.cloud.public_mcp import limits
 from pocketpaw_ee.cloud.public_mcp.auth import SCOPES_SUPPORTED
 from pocketpaw_ee.cloud.public_mcp.server import TOOL_SCOPES, build_mcp
 
-from pocketpaw.api.oauth2.models import MCP_SCOPES, SITES_SCOPES
+from pocketpaw.api.oauth2.models import MCP_READ_SCOPES, MCP_SCOPES, SITES_SCOPES
 from pocketpaw.api.v1.oauth2 import SCOPE_WORDS
 
 MCP_SERVERS_DIR = Path(growth.__file__).parent
@@ -52,6 +55,8 @@ MCP_SERVERS_DIR = Path(growth.__file__).parent
 # (tool, aspect) pairs that differ between the doors. Empty: twins come from
 # one catalog declaration. Shrink-only.
 KNOWN_TWIN_DRIFT: frozenset[tuple[str, str]] = frozenset()
+# Agent Growth tools not served from the catalog: name -> reason. Shrink-only.
+KNOWN_HAND_WRITTEN: dict[str, str] = {}
 # publish_site checks its own limit after the site lookup, so a bogus site id
 # never spends the quota (see limits.py).
 SELF_LIMITED = frozenset({"publish_site"})
@@ -131,6 +136,42 @@ async def test_twins_match_except_known_drift():
             drift.add((name, "schema"))
     assert drift - KNOWN_TWIN_DRIFT == set(), "new drift between the two MCP doors"
     assert KNOWN_TWIN_DRIFT - drift == set(), "fixed: remove these from KNOWN_TWIN_DRIFT"
+
+
+def test_every_agent_growth_tool_is_a_catalog_command():
+    agent_commands = {c.name for c in catalog.for_door("agent")}
+    assert set(agent_growth_tools()) == agent_commands | set(growth.HAND_WRITTEN)
+    assert set(growth.GROWTH_TOOL_NAMES) == set(agent_growth_tools())
+    assert len(agent_growth_tools()) == 27
+    assert growth.HAND_WRITTEN == KNOWN_HAND_WRITTEN
+
+
+async def test_no_scope_default_is_exactly_the_read_scopes():
+    public = await public_tools()
+    read_scopes = {TOOL_SCOPES[n] for n, t in public.items() if t.annotations.readOnlyHint}
+    assert set(MCP_READ_SCOPES) == read_scopes
+    write_scopes = {TOOL_SCOPES[n] for n, t in public.items() if not t.annotations.readOnlyHint}
+    assert not set(MCP_READ_SCOPES) & write_scopes
+
+
+def test_growth_command_modules_never_reach_the_gate_seams():
+    """The agent's reach ends at ``proposed``: the modules behind every Growth tool
+    never name the executor's seams or a Blueprint approve."""
+    from pocketpaw_ee.cloud.growth import commands, service_agent
+
+    seams = (
+        "gate_transition",
+        "mark_linkedin_sent",
+        "service.transition",
+        "approve_unit",
+        "social_blueprint.approve(",
+        "set_format_status",
+    )
+    for module in (growth, commands, service_agent):
+        source = Path(module.__file__).read_text(encoding="utf-8")
+        code = "\n".join(ln for ln in source.splitlines() if not ln.lstrip().startswith("#"))
+        for seam in seams:
+            assert seam not in code, f"{module.__name__} references {seam}"
 
 
 async def test_scope_lists_agree():

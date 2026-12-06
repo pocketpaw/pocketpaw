@@ -23,11 +23,14 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from urllib.parse import urlparse
 
-# Scopes for third-party (MCP) clients. ``SITES_SCOPES`` is also what a client that
-# asks for no scope gets; Growth scopes are granted only when requested by name.
+# Scopes for third-party (MCP) clients. A client that asks for no scope gets
+# ``MCP_READ_SCOPES`` (every read, nothing that writes); writes are granted only
+# when requested by name, and the MCP server asks for them (step-up) when a tool
+# needs one.
 SITES_SCOPES: tuple[str, ...] = ("sites:read", "sites:write", "sites:publish")
-GROWTH_SCOPES: tuple[str, ...] = ("growth:read", "growth:write")
+GROWTH_SCOPES: tuple[str, ...] = ("growth:read", "growth:write", "growth:propose")
 MCP_SCOPES: tuple[str, ...] = SITES_SCOPES + GROWTH_SCOPES
+MCP_READ_SCOPES: tuple[str, ...] = ("sites:read", "growth:read")
 
 _LOOPBACK = ("localhost", "127.0.0.1", "::1")
 

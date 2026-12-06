@@ -3,16 +3,17 @@
 # A caller presents a ``ppat_`` access token from our OAuth server. It is accepted
 # only when the stored record is live, was issued FOR this resource
 # (``record.resource == mcp_resource_url()``), names a user, and carries the scope
-# the endpoint needs (any read scope in ``ENDPOINT_SCOPES``; a refusal names
-# ``sites:read``). The scope lists are the sites scopes plus the catalog's
+# the endpoint needs (any read scope in ``ENDPOINT_SCOPES``; a 401 names the read
+# scopes ``MCP_READ_SCOPES``). The scope lists are the sites scopes plus the catalog's
 # (``catalog.public_scopes()``). Fields the OAuth server adds later (``resource``,
 # ``scopes``, ``user_id``, ``workspace_id``) are read defensively in ``_claims``
 # and nowhere else. The workspace is the token's ``workspace_id`` or the user's current one,
 # and either way the user must be active and still a member (checked through the
 # auth service on every request). Refusals are 401 (with the RFC 9728
 # ``resource_metadata`` challenge) or 403 naming the missing scope, each logged to
-# the audit logger with a fixed reason. Token values never reach a log line or a
-# response.
+# the audit logger with a fixed reason. ``www_authenticate`` builds the one
+# ``insufficient_scope`` challenge both the 403 and an in-call step-up carry.
+# Token values never reach a log line or a response.
 
 from __future__ import annotations
 
@@ -22,7 +23,7 @@ from typing import Any
 
 from starlette.responses import JSONResponse
 
-from pocketpaw.api.oauth2.models import SITES_SCOPES
+from pocketpaw.api.oauth2.models import MCP_READ_SCOPES, MCP_SCOPES, SITES_SCOPES
 from pocketpaw_ee.cloud import catalog
 from pocketpaw_ee.cloud._core.public_url import public_base_url
 from pocketpaw_ee.cloud.public_mcp.results import clean
@@ -36,7 +37,7 @@ ENDPOINT_SCOPES = frozenset(
     {SCOPE_READ}
     | {cmd.scope for cmd in catalog.for_door("public") if cmd.effect == "read" and cmd.scope}
 )
-SCOPES_SUPPORTED = [*SITES_SCOPES, *sorted(catalog.public_scopes())]
+SCOPES_SUPPORTED = [s for s in MCP_SCOPES if s in {*SITES_SCOPES, *catalog.public_scopes()}]
 PRM_PATH = "/.well-known/oauth-protected-resource/mcp"
 
 
@@ -79,9 +80,18 @@ def unauthorized(description: str = "A valid access token is required.") -> JSON
         status_code=401,
         headers={
             "WWW-Authenticate": (
-                f'Bearer resource_metadata="{resource_metadata_url()}", scope="{SCOPE_READ}"'
+                f'Bearer resource_metadata="{resource_metadata_url()}", '
+                f'scope="{" ".join(MCP_READ_SCOPES)}"'
             )
         },
+    )
+
+
+def www_authenticate(scope: str) -> str:
+    """The step-up challenge naming the scope a call needs (RFC 6750 section 3)."""
+    return (
+        f'Bearer error="insufficient_scope", scope="{scope}", '
+        f'resource_metadata="{resource_metadata_url()}"'
     )
 
 
@@ -93,12 +103,7 @@ def forbidden(scope: str) -> JSONResponse:
             "scope": scope,
         },
         status_code=403,
-        headers={
-            "WWW-Authenticate": (
-                f'Bearer error="insufficient_scope", scope="{scope}", '
-                f'resource_metadata="{resource_metadata_url()}"'
-            )
-        },
+        headers={"WWW-Authenticate": www_authenticate(scope)},
     )
 
 
