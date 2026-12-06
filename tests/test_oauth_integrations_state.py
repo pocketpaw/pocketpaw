@@ -3,7 +3,10 @@
 The callback must only store tokens for a flow this server started: forged,
 legacy-shaped, replayed and expired states are refused before any code
 exchange, the bucket comes from the server-side record (never the callback
-URL), and nothing from the query string reaches the HTML unescaped.
+URL), and nothing from the query string reaches the HTML unescaped. Every
+route needs an authenticated caller, a plain member only ever writes their own
+bucket, and the old dashboard URLs (/api/oauth/authorize, /oauth/callback) run
+the same handlers.
 """
 
 from __future__ import annotations
@@ -17,8 +20,16 @@ from fastapi.testclient import TestClient
 
 from pocketpaw.api.v1 import oauth_integrations as mod
 
+# The conftest default grants every request full access; these tests are about
+# who is allowed, so they run with real scope checks.
+pytestmark = pytest.mark.enforce_scope
+
 _AUTHORIZE = "/api/v1/oauth/integrations/authorize"
 _CALLBACK = "/api/v1/oauth/integrations/callback"
+_DISCONNECT = "/api/v1/oauth/integrations/disconnect"
+_LEGACY_AUTHORIZE = "/api/oauth/authorize"
+_LEGACY_CALLBACK = "/oauth/callback"
+_OWNER = {"x-owner": "1"}  # local owner: full access, no member identity
 
 
 @pytest.fixture
@@ -50,32 +61,37 @@ def exchanges(monkeypatch):
 
     @app.middleware("http")
     async def _fake_auth(request: Request, call_next):
-        # Stands in for the EE auth bridge: X-User marks a signed-in member.
+        # Stands in for dashboard_auth + the EE auth bridge: X-User marks a
+        # signed-in member, X-Owner a full-access caller (localhost, master
+        # token, dashboard session). Neither header = anonymous.
         user = request.headers.get("x-user")
         if user:
             request.state.user_id = user
             request.state.ee_user_authenticated = True
+        if request.headers.get("x-owner"):
+            request.state.full_access = True
         return await call_next(request)
 
     app.include_router(mod.router, prefix="/api/v1")
+    app.include_router(mod.legacy_router)
     return TestClient(app, follow_redirects=False), calls
 
 
-def _start(client, *, user_id: str = "", as_user: str = "") -> str:
+def _who(as_user: str) -> dict:
+    return {"x-user": as_user} if as_user else _OWNER
+
+
+def _start(client, *, user_id: str = "", as_user: str = "", path: str = _AUTHORIZE) -> str:
     params = {"service": "google_gmail"}
     if user_id:
         params["user_id"] = user_id
-    resp = client.get(_AUTHORIZE, params=params, headers={"x-user": as_user} if as_user else {})
+    resp = client.get(path, params=params, headers=_who(as_user))
     assert resp.status_code in (302, 307), resp.text
     return parse_qs(urlparse(resp.headers["location"]).query)["state"][0]
 
 
-def _finish(client, state: str, *, as_user: str = ""):
-    return client.get(
-        _CALLBACK,
-        params={"code": "c", "state": state},
-        headers={"x-user": as_user} if as_user else {},
-    )
+def _finish(client, state: str, *, as_user: str = "", path: str = _CALLBACK):
+    return client.get(path, params={"code": "c", "state": state}, headers=_who(as_user))
 
 
 def test_valid_flow_stores_tokens_in_the_bound_bucket(exchanges) -> None:
@@ -107,6 +123,78 @@ def test_forged_or_legacy_state_is_rejected(exchanges, forged) -> None:
     resp = _finish(client, forged)
     assert resp.status_code == 403
     assert calls == []
+
+
+def test_anonymous_callers_are_refused_everywhere(exchanges, monkeypatch) -> None:
+    # Off genuine localhost /api/v1 is auth-optional in the middleware, so the
+    # routes have to refuse an unauthenticated caller themselves.
+    client, calls = exchanges
+    deleted: list = []
+    monkeypatch.setattr(
+        "pocketpaw.clients.token_store.TokenStore.delete",
+        lambda self, service, user_id=None: deleted.append((service, user_id)),
+    )
+    for path in (_AUTHORIZE, _LEGACY_AUTHORIZE):
+        assert client.get(path, params={"service": "google_gmail"}).status_code == 403
+    assert mod._pending == {}
+    state = _start(client)
+    for path in (_CALLBACK, _LEGACY_CALLBACK):
+        assert client.get(path, params={"code": "c", "state": state}).status_code == 403
+    assert calls == []
+    assert client.post(_DISCONNECT, json={"service": "google_gmail"}).status_code == 403
+    assert deleted == []
+
+
+def test_member_without_user_id_gets_their_own_bucket_not_the_shared_one(exchanges) -> None:
+    client, calls = exchanges
+    assert _finish(client, _start(client, as_user="alice"), as_user="alice").status_code == 200
+    assert calls[0]["user_id"] == "alice"
+
+
+def test_member_disconnect_only_touches_their_own_bucket(exchanges, monkeypatch) -> None:
+    client, _calls = exchanges
+    deleted: list = []
+    monkeypatch.setattr(
+        "pocketpaw.clients.token_store.TokenStore.delete",
+        lambda self, service, user_id=None: deleted.append((service, user_id)),
+    )
+    resp = client.post(_DISCONNECT, json={"service": "google_gmail"}, headers={"x-user": "alice"})
+    assert resp.status_code == 200
+    resp = client.post(_DISCONNECT, json={"service": "google_gmail"}, headers=_OWNER)
+    assert resp.status_code == 200
+    assert deleted == [("google_gmail", "alice"), ("google_gmail", None)]
+
+
+def test_legacy_dashboard_urls_run_the_same_checks(exchanges) -> None:
+    client, calls = exchanges
+    # Forged and old-format states are refused on the old callback too.
+    for forged in ("google:google_gmail", "nope"):
+        assert _finish(client, forged, path=_LEGACY_CALLBACK).status_code == 403
+    assert calls == []
+    # The reflected-XSS payload from the review is escaped.
+    payload = "<script src=https://cdn.jsdelivr.net/npm/x></script>"
+    resp = client.get(_LEGACY_CALLBACK, params={"error": payload}, headers=_OWNER)
+    assert "<script" not in resp.text and "&lt;script" in resp.text
+    # A real flow still completes, and both legs use the old redirect URI that
+    # existing Google console entries point at.
+    resp = client.get(_LEGACY_AUTHORIZE, params={"service": "google_gmail"}, headers=_OWNER)
+    query = parse_qs(urlparse(resp.headers["location"]).query)
+    assert query["redirect_uri"] == ["http://localhost:8888/oauth/callback"]
+    assert _finish(client, query["state"][0], path=_LEGACY_CALLBACK).status_code == 200
+    assert calls[0]["redirect_uri"] == "http://localhost:8888/oauth/callback"
+    # A state from one callback URL cannot be finished on the other.
+    assert _finish(client, _start(client), path=_LEGACY_CALLBACK).status_code == 403
+
+
+def test_dashboard_serves_the_legacy_urls_from_this_module() -> None:
+    from pocketpaw import dashboard
+
+    served = {
+        r.path: r.endpoint.__module__
+        for r in dashboard.app.routes
+        if getattr(r, "path", "") in (_LEGACY_AUTHORIZE, _LEGACY_CALLBACK)
+    }
+    assert served == {_LEGACY_AUTHORIZE: mod.__name__, _LEGACY_CALLBACK: mod.__name__}
 
 
 def test_replayed_state_is_rejected(exchanges) -> None:
@@ -147,18 +235,23 @@ def test_state_started_by_one_member_cannot_be_finished_by_another(exchanges) ->
     assert _finish(client, state, as_user="mallory").status_code == 403
 
 
-def test_pending_states_are_bounded(exchanges) -> None:
-    client, _calls = exchanges
-    first = _start(client)
-    for _ in range(mod._MAX_PENDING):
-        _start(client)
-    assert len(mod._pending) <= mod._MAX_PENDING
-    assert _finish(client, first).status_code == 403  # oldest was evicted
+def test_pending_states_are_capped_per_caller(exchanges) -> None:
+    # One member flooding authorize only ever evicts their own pending flows.
+    client, calls = exchanges
+    alice = _start(client, as_user="alice")
+    first = _start(client, as_user="mallory")
+    for _ in range(mod._MAX_PENDING_PER_CALLER):
+        _start(client, as_user="mallory")
+    mine = [r for r in mod._pending.values() if r["principal"] == "mallory"]
+    assert len(mine) == mod._MAX_PENDING_PER_CALLER
+    assert _finish(client, first, as_user="mallory").status_code == 403  # own oldest evicted
+    assert _finish(client, alice, as_user="alice").status_code == 200
+    assert len(calls) == 1
 
 
 def test_error_param_is_escaped(exchanges) -> None:
     client, _calls = exchanges
-    resp = client.get(_CALLBACK, params={"error": "<script>alert(1)</script>"})
+    resp = client.get(_CALLBACK, params={"error": "<script>alert(1)</script>"}, headers=_OWNER)
     assert "<script>" not in resp.text
     assert "&lt;script&gt;" in resp.text
 

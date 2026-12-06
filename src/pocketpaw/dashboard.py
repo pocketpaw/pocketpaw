@@ -85,7 +85,7 @@ from pocketpaw.dashboard_state import (
     _CHANNEL_CONFIG_KEYS,  # noqa: F401 — re-export for backward compat
     _CHANNEL_DEPS,  # noqa: F401 — re-export for backward compat
     _MEMORY_CONFIG_KEYS,
-    _OAUTH_SCOPES,
+    _OAUTH_SCOPES,  # noqa: F401 — re-export for backward compat
     _channel_adapters,  # noqa: F401 — re-export for backward compat
     _channel_autostart_enabled,  # noqa: F401 — re-export for backward compat
     _channel_is_configured,  # noqa: F401 — re-export for backward compat
@@ -753,108 +753,13 @@ async def install_backend(request: Request):
     return {"status": "ok"}
 
 
-@app.get("/api/oauth/authorize")
-async def oauth_authorize(service: str = Query("google_gmail")):
-    """Start OAuth flow — redirects user to provider consent screen."""
-    from fastapi.responses import RedirectResponse
+# /api/oauth/authorize and /oauth/callback (the pre-v1 integration OAuth URLs)
+# are served by the same handlers as the /api/v1 routes.
+from pocketpaw.api.v1.oauth_integrations import (  # noqa: E402
+    legacy_router as _oauth_legacy_router,
+)
 
-    settings = Settings.load()
-
-    scopes = _OAUTH_SCOPES.get(service)
-    if not scopes:
-        raise HTTPException(status_code=400, detail=f"Unknown service: {service}")
-
-    # Determine provider and credentials from service name
-    if service == "spotify":
-        provider = "spotify"
-        client_id = settings.spotify_client_id
-        if not client_id:
-            raise HTTPException(
-                status_code=400,
-                detail="Spotify Client ID not configured. Set it in Settings first.",
-            )
-    else:
-        provider = "google"
-        client_id = settings.google_oauth_client_id
-        if not client_id:
-            raise HTTPException(
-                status_code=400,
-                detail="Google OAuth Client ID not configured. Set it in Settings first.",
-            )
-
-    from pocketpaw.clients.oauth import OAuthManager
-
-    manager = OAuthManager()
-    redirect_uri = f"http://localhost:{settings.web_port}/oauth/callback"
-    state = f"{provider}:{service}"
-
-    auth_url = manager.get_auth_url(
-        provider=provider,
-        client_id=client_id,
-        redirect_uri=redirect_uri,
-        scopes=scopes,
-        state=state,
-    )
-    return RedirectResponse(auth_url)
-
-
-@app.get("/oauth/callback")
-async def oauth_callback(
-    code: str = Query(""),
-    state: str = Query(""),
-    error: str = Query(""),
-):
-    """OAuth callback route — exchanges auth code for tokens."""
-    from fastapi.responses import HTMLResponse
-
-    if error:
-        return HTMLResponse(f"<h2>OAuth Error</h2><p>{error}</p><p>You can close this window.</p>")
-
-    if not code:
-        return HTMLResponse("<h2>Missing authorization code</h2>")
-
-    try:
-        from pocketpaw.clients.oauth import OAuthManager
-        from pocketpaw.clients.token_store import TokenStore
-
-        settings = Settings.load()
-        manager = OAuthManager(TokenStore())
-
-        # State encodes: "{provider}:{service}" e.g. "google:google_gmail"
-        parts = state.split(":", 1)
-        provider = parts[0] if parts else "google"
-        service = parts[1] if len(parts) > 1 else "google_gmail"
-
-        redirect_uri = f"http://localhost:{settings.web_port}/oauth/callback"
-
-        scopes = _OAUTH_SCOPES.get(service, [])
-
-        # Resolve credentials per provider
-        if provider == "spotify":
-            client_id = settings.spotify_client_id or ""
-            client_secret = settings.spotify_client_secret or ""
-        else:
-            client_id = settings.google_oauth_client_id or ""
-            client_secret = settings.google_oauth_client_secret or ""
-
-        await manager.exchange_code(
-            provider=provider,
-            service=service,
-            code=code,
-            client_id=client_id,
-            client_secret=client_secret,
-            redirect_uri=redirect_uri,
-            scopes=scopes,
-        )
-
-        return HTMLResponse(
-            "<h2>Authorization Successful</h2>"
-            "<p>Tokens saved. You can close this window and return to PocketPaw.</p>"
-        )
-
-    except Exception as e:
-        logger.error("OAuth callback error: %s", e)
-        return HTMLResponse(f"<h2>OAuth Error</h2><p>{e}</p>")
+app.include_router(_oauth_legacy_router)
 
 
 def _static_version() -> str:
