@@ -38,7 +38,7 @@ _LAYER_RULES = (
 _FIELD = re.compile(r"^(Stage|Next):[ \t]*(\S.*?)[ \t]*$", re.M)
 # A wave.json slice id (``CT-a``, ``S1``): what Belt builds lines and argv from.
 SLICE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*$")
-_SETTLED = {"landed", "rejected", "failed"}
+_SETTLED = {"landed", "rejected", "failed", "expired"}
 
 
 def parse_wave(text: str) -> dict[str, Any] | None:
