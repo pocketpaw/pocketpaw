@@ -16,11 +16,13 @@ from datetime import timedelta
 from pocketpaw_ee.cloud.growth.social.replies import check_reply, intent_url
 from pocketpaw_ee.cloud.public_mcp.server import build_mcp
 
+from tests.cloud.public_mcp import test_growth_today as today
 from tests.cloud.public_mcp import test_public_mcp as base
-from tests.cloud.public_mcp.test_growth_today import _brand, _card, ws  # noqa: F401
 from tests.cloud.public_mcp.test_public_mcp import _call, _post, _rpc
 
 oauth = base.oauth
+ws = today.ws
+_brand, _card = today._brand, today._card
 WRITE = ("growth:read", "growth:write")
 TOOL = "growth_add_reply_cards"
 
