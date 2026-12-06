@@ -15,6 +15,8 @@ tags: ["api", "authentication"]
 
 Starts an OAuth 2.0 authorization code flow by redirecting the user to the provider's consent screen. After the user grants permission, they are redirected back to `/oauth/callback` where the authorization code is exchanged for access and refresh tokens.
 
+The `state` sent to the provider is a single-use value that expires after 10 minutes. The callback must be opened by the same caller that started the flow, in the same server process; an unknown, expired or reused `state` is refused with `403` and the flow has to be started again.
+
 ## Parameters
 
 <ParamTable type="query">
