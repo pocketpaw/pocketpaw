@@ -2,8 +2,15 @@
 
 Implements the MCP SDK's ``TokenStorage`` protocol for persisting OAuth tokens
 and client registration info to ``~/.pocketpaw/mcp_oauth/{server_name}.json``.
+Also keeps when the tokens were saved (so a later process can tell an expired
+access token from a live one and refresh it), small extra values such as
+discovered OAuth metadata, and can delete the whole file.
 
-Created: 2026-02-17
+Invariants: the directory is 0700 and every write is atomic and 0600 from the
+first byte (a fresh temp file in the same directory, fsynced, then
+``os.replace``d over the target, which replaces a symlink rather than writing
+through it). Token values are never logged: parse failures log only the error
+type and field locations, never pydantic's message (it quotes the input).
 """
 
 from __future__ import annotations
@@ -11,7 +18,8 @@ from __future__ import annotations
 import json
 import logging
 import os
-import stat
+import secrets
+import time
 from pathlib import Path
 
 from pocketpaw.config import get_config_dir
@@ -20,10 +28,30 @@ logger = logging.getLogger(__name__)
 
 
 def _get_oauth_dir() -> Path:
-    """Get/create the MCP OAuth token directory."""
+    """Get/create the MCP OAuth token directory, owner-only (0700)."""
     d = get_config_dir() / "mcp_oauth"
-    d.mkdir(exist_ok=True)
+    d.mkdir(mode=0o700, exist_ok=True)
+    try:
+        if d.stat().st_mode & 0o077:
+            os.chmod(d, 0o700)
+    except OSError:
+        pass
     return d
+
+
+def _safe_error(exc: Exception) -> str:
+    """Error type plus field locations; never the message, which can quote a token."""
+    errors = getattr(exc, "errors", None)
+    if callable(errors):
+        try:
+            locs = ", ".join(
+                ".".join(str(part) for part in err.get("loc", ())) or "?"
+                for err in errors(include_input=False, include_url=False)
+            )
+            return f"{type(exc).__name__} at {locs}"
+        except Exception:
+            pass
+    return type(exc).__name__
 
 
 class MCPTokenStorage:
@@ -47,11 +75,19 @@ class MCPTokenStorage:
             return {}
 
     def _save(self, data: dict) -> None:
-        self._path.write_text(json.dumps(data, indent=2))
+        # A fresh 0600 temp file, then an atomic replace: never readable by others,
+        # never half-written, and a symlink at the path is replaced, not followed.
+        tmp = self._path.with_name(f".{self._path.name}.{secrets.token_hex(8)}.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
-            os.chmod(self._path, stat.S_IRUSR | stat.S_IWUSR)
-        except OSError:
-            pass
+            with os.fdopen(fd, "w") as f:
+                f.write(json.dumps(data, indent=2))
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self._path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
 
     async def get_tokens(self):
         """Get stored OAuth tokens."""
@@ -64,13 +100,16 @@ class MCPTokenStorage:
         try:
             return OAuthToken.model_validate(tokens_data)
         except Exception as e:
-            logger.warning("Failed to parse MCP OAuth tokens for %s: %s", self._server_name, e)
+            logger.warning(
+                "Failed to parse MCP OAuth tokens for %s: %s", self._server_name, _safe_error(e)
+            )
             return None
 
     async def set_tokens(self, tokens) -> None:
         """Store OAuth tokens."""
         data = self._load()
         data["tokens"] = tokens.model_dump()
+        data["tokens_saved_at"] = time.time()
         self._save(data)
         logger.debug("Saved MCP OAuth tokens for %s", self._server_name)
 
@@ -97,7 +136,11 @@ class MCPTokenStorage:
 
             return client_info
         except Exception as e:
-            logger.warning("Failed to parse MCP OAuth client info for %s: %s", self._server_name, e)
+            logger.warning(
+                "Failed to parse MCP OAuth client info for %s: %s",
+                self._server_name,
+                _safe_error(e),
+            )
             return None
 
     async def set_client_info(self, client_info) -> None:
@@ -106,3 +149,29 @@ class MCPTokenStorage:
         data["client_info"] = client_info.model_dump(mode="json")
         self._save(data)
         logger.debug("Saved MCP OAuth client info for %s", self._server_name)
+
+    def token_expiry_time(self) -> float | None:
+        """Epoch seconds the stored access token expires, if known."""
+        data = self._load()
+        expires_in = (data.get("tokens") or {}).get("expires_in")
+        saved_at = data.get("tokens_saved_at")
+        if expires_in is None or saved_at is None:
+            return None
+        return float(saved_at) + float(expires_in)
+
+    def get_value(self, key: str):
+        """An extra value stored beside the tokens (e.g. discovered metadata)."""
+        return self._load().get(key)
+
+    def set_value(self, key: str, value) -> None:
+        data = self._load()
+        data[key] = value
+        self._save(data)
+
+    def clear(self) -> bool:
+        """Delete everything stored for this server. True if a file was removed."""
+        try:
+            self._path.unlink()
+            return True
+        except FileNotFoundError:
+            return False

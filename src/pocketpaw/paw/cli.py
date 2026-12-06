@@ -1,17 +1,19 @@
 # Paw CLI — Click-based universal entry point for PocketPaw with soul-protocol.
-# Created: 2026-03-02
-# Updated: 2026-03-02 — Fixed _print() call without args in doctor command.
-# Updated: 2026-07-11 (feat/paw-cli, C1) — the CLI is now a real console script
-#   (`paw` in [project.scripts]) and grew a `paw fabric` remote group (stats,
-#   types, query) that talks HTTP to a running PocketPaw server through the new
-#   thin PawClient (paw/client.py) — base URL / API key from --base-url /
-#   --api-key or PAW_BASE_URL / PAW_API_KEY.
-# Commands: init, ask, chat, serve, status, doctor, os, channels, fabric.
+# A console script (`paw` in [project.scripts]). Commands: init, ask, chat, serve,
+# status, doctor, os, channels, fabric.
+#   * `paw fabric ...` talks HTTP to a running PocketPaw server through the thin
+#     PawClient (paw/client.py); base URL / API key from --base-url / --api-key or
+#     PAW_BASE_URL / PAW_API_KEY.
+#   * `paw os` with no subcommand launches the local dashboard; `paw os login |
+#     logout | tools | call` is a thin MCP client of the Paw OS public door, wired
+#     here and implemented in paw/os_client.py (base URL from --base-url or
+#     PAW_OS_URL).
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -494,11 +496,21 @@ def doctor() -> None:
 # ---------------------------------------------------------------------------
 
 
-@main.command(name="os")
+@main.group(name="os", invoke_without_command=True)
 @click.option("--port", "-p", default=8888, type=int, help="Dashboard port (default: 8888)")
 @click.option("--dev", is_flag=True, help="Development mode with auto-reload")
-def launch_os(port: int, dev: bool) -> None:
-    """Launch the full PocketPaw dashboard."""
+@click.option(
+    "--base-url",
+    envvar="PAW_OS_URL",
+    default=None,
+    help="Paw OS server for login/tools/call (env PAW_OS_URL; default https://api.pocketpaw.xyz).",
+)
+@click.pass_context
+def launch_os(ctx: click.Context, port: int, dev: bool, base_url: str | None) -> None:
+    """Launch the PocketPaw dashboard, or use Paw OS tools (login, tools, call)."""
+    ctx.obj = {"base_url": base_url}
+    if ctx.invoked_subcommand is not None:
+        return
     _print("Launching PocketPaw dashboard...", style="bold cyan")
     try:
         from pocketpaw.dashboard import run_dashboard
@@ -508,6 +520,106 @@ def launch_os(port: int, dev: bool) -> None:
         _print(f"Dashboard unavailable: {e}", style="red")
     except KeyboardInterrupt:
         _print("Dashboard stopped.", style="dim")
+
+
+def _os_run(ctx: click.Context, make_coro):
+    """Resolve the base URL, run one os_client call, and turn its errors into exit 1."""
+    from pocketpaw.paw import os_client
+
+    # The SDK logs its own tracebacks for flows we stop on purpose; keep stderr clean.
+    mcp_logger = logging.getLogger("mcp")
+    level = mcp_logger.level
+    mcp_logger.setLevel(logging.CRITICAL)
+    try:
+        base_url = os_client.normalize_base_url((ctx.obj or {}).get("base_url"))
+        return _run_async(make_coro(os_client, base_url))
+    except os_client.PawOsError as e:
+        raise click.ClickException(str(e)) from None
+    except Exception as e:  # unknown: a fixed line, never a raw traceback or message
+        if os.environ.get("PAW_OS_DEBUG") == "1":
+            raise
+        name = type(os_client.first_cause(e)).__name__
+        raise click.ClickException(f"{name}; run with PAW_OS_DEBUG=1 for details") from None
+    finally:
+        mcp_logger.setLevel(level)
+
+
+@launch_os.command(name="login")
+@click.option(
+    "--scope",
+    "scopes",
+    multiple=True,
+    help="Permission to ask for, e.g. growth:write (repeatable). Default: the server's.",
+)
+@click.pass_context
+def os_login(ctx: click.Context, scopes: tuple[str, ...]) -> None:
+    """Sign in to Paw OS in your browser."""
+    granted = _os_run(ctx, lambda c, base: c.login(base, list(scopes)))
+    click.echo(f"Signed in. Permissions: {' '.join(granted) or '(server default)'}")
+
+
+@launch_os.command(name="logout")
+@click.pass_context
+def os_logout(ctx: click.Context) -> None:
+    """Forget the stored Paw OS sign-in for this server."""
+
+    async def run(c, base):
+        return c.logout(base)
+
+    removed = _os_run(ctx, run)
+    click.echo("Signed out." if removed else "Was not signed in.")
+
+
+@launch_os.command(name="tools")
+@click.option("--json", "as_json", is_flag=True, help="Print the raw tool list as JSON.")
+@click.pass_context
+def os_tools(ctx: click.Context, as_json: bool) -> None:
+    """List the tools Paw OS offers you."""
+    tools = _os_run(ctx, lambda c, base: c.list_tools(base))
+    if as_json:
+        _echo_json([t.model_dump(mode="json", by_alias=True, exclude_none=True) for t in tools])
+        return
+    for t in tools:
+        read_only = bool(t.annotations and t.annotations.readOnlyHint)
+        title = t.title or (t.annotations.title if t.annotations else None) or ""
+        click.echo(f"{t.name:<32} {'read ' if read_only else 'write'}  {title}")
+
+
+@launch_os.command(
+    name="call",
+    context_settings={"ignore_unknown_options": True},
+)
+@click.argument("tool_name")
+@click.option("--json", "json_args", default=None, help="Tool arguments as a JSON object.")
+@click.option("--json-output", is_flag=True, help="Print only the structured JSON result.")
+@click.argument("tool_flags", nargs=-1, type=click.UNPROCESSED)
+@click.pass_context
+def os_call(
+    ctx: click.Context,
+    tool_name: str,
+    json_args: str | None,
+    json_output: bool,
+    tool_flags: tuple[str, ...],
+) -> None:
+    """Call a Paw OS tool: paw os call NAME [--json '{...}'] [--<input> value ...]."""
+
+    async def run(c, base):
+        return await c.call_tool(base, tool_name, c.parse_json_object(json_args), list(tool_flags))
+
+    result = _os_run(ctx, run)
+    structured = result.structuredContent
+    if json_output:
+        if structured is None:
+            structured = result.model_dump(mode="json", by_alias=True, exclude_none=True)
+        _echo_json(structured)
+    else:
+        for item in result.content:
+            if getattr(item, "type", None) == "text":
+                click.echo(item.text)
+        if structured is not None:
+            _echo_json(structured)
+    if result.isError:
+        raise SystemExit(1)
 
 
 # ---------------------------------------------------------------------------

@@ -27,7 +27,8 @@ docs/
 ├── memory/                    # File store, Mem0, sessions, context building, isolation
 ├── advanced/                  # Model router, plan mode, scheduler, skills, Deep Work, Mission Control
 ├── deployment/                # Self-hosting, Docker, systemd
-└── api/                       # 39 REST endpoint docs + WebSocket protocol
+├── api/                       # 39 REST endpoint docs + WebSocket protocol
+└── cli-reference.md           # `paw` CLI reference (`paw os` login, tools, call)
 
 client/                        # Desktop app source (Tauri 2.0 + SvelteKit)
 ├── CLAUDE.md                  # Client architecture and dev conventions
