@@ -254,3 +254,45 @@ async def test_one_malformed_card_is_rejected_alone(mongo_db, member_w1, bad):
         )
     body = json.loads(res["content"][0]["text"])
     assert body["added"] == 2 and len(body["rejected"]) == 1
+
+
+# --- CloudError detail: the agent sees it, the public door does not -----------------
+
+
+async def _busy(ctx, body):
+    raise ConflictError("draft.not_editable", "Only a draft can be edited")
+
+
+async def test_error_outcome_carries_the_cloud_error_detail():
+    out = await run_command(_cmd(run=_busy), CTX, {"brand_id": "b"})
+    assert out.kind == "error" and out.message == "Something went wrong. Try again."
+    assert out.detail == "draft.not_editable: Only a draft can be edited"
+
+
+async def test_agent_door_quotes_the_cloud_error(monkeypatch):
+    from pocketpaw_ee.agent.mcp_servers import _commands
+
+    monkeypatch.setattr(_commands, "record_tool_call", lambda **kw: None)
+    with _identity("w1", "u1"):
+        res = await _commands.call_command(_cmd(run=_busy), "srv", {"brand_id": "b"})
+    assert res["is_error"] is True
+    assert res["content"][0]["text"] == (
+        "Error: could not run demo_tool: draft.not_editable: Only a draft can be edited"
+    )
+
+
+async def test_public_door_keeps_the_generic_text(monkeypatch):
+    from pocketpaw_ee.cloud.public_mcp import server
+    from pocketpaw_ee.cloud.public_mcp.auth import PublicMcpContext
+
+    pctx = PublicMcpContext("u1", "w1", "client", frozenset({"demo:write"}))
+    monkeypatch.setattr(server, "_context_of", lambda ctx: pctx)
+
+    async def no_limit(ctx, limit):
+        return None
+
+    monkeypatch.setattr(server.limits, "claim", no_limit)
+    res = await server._command_runner(_cmd(run=_busy))(ctx=None, brand_id="b")
+    assert res.isError is True
+    assert res.content[0].text == "Something went wrong. Try again."
+    assert "not_editable" not in str(res)
