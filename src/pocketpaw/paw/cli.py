@@ -526,12 +526,16 @@ def _os_run(ctx: click.Context, make_coro):
     from pocketpaw.paw import os_client
 
     # The SDK logs its own tracebacks for flows we stop on purpose; keep stderr clean.
-    logging.getLogger("mcp").setLevel(logging.CRITICAL)
+    mcp_logger = logging.getLogger("mcp")
+    level = mcp_logger.level
+    mcp_logger.setLevel(logging.CRITICAL)
     try:
         base_url = os_client.normalize_base_url((ctx.obj or {}).get("base_url"))
         return _run_async(make_coro(os_client, base_url))
     except os_client.PawOsError as e:
         raise click.ClickException(str(e)) from None
+    finally:
+        mcp_logger.setLevel(level)
 
 
 @launch_os.command(name="login")

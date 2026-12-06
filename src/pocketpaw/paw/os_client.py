@@ -20,7 +20,8 @@
 #     the base URL's host, whose discovered authorization server is that host too.
 #   * Token values are never printed or logged.
 # `login` owns the requested scope (the SDK would replace it with the 401
-# challenge's), asking for the stored token's scopes plus any `--scope`.
+# challenge's): none without `--scope` (the server's default), else the stored
+# token's scopes plus the requested ones, so a step-up never drops a permission.
 
 from __future__ import annotations
 
@@ -162,7 +163,7 @@ class LoopbackCallback:
             return "404 Not Found", "Not found."
         state = (query.get("state") or [""])[0]
         expected = self.expected_state
-        if not (expected and state and hmac.compare_digest(state, expected)):
+        if not (expected and state and hmac.compare_digest(state.encode(), expected.encode())):
             return "400 Bad Request", "This sign-in response is not the one paw os is waiting for."
         future = self._future
         if future is None or future.done():
@@ -181,6 +182,10 @@ class LoopbackCallback:
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
             line = (await asyncio.wait_for(reader.readline(), 10)).decode("latin-1")
+            for _ in range(100):  # drain headers so closing never resets the browser
+                header = await asyncio.wait_for(reader.readline(), 10)
+                if header in (b"\r\n", b"\n", b""):
+                    break
             target = line.split(" ")[1] if line.count(" ") >= 2 else ""
             parts = urlsplit(target)
             status, body = self._consider(parts.path, parse_qs(parts.query))
@@ -371,7 +376,8 @@ def explain(exc: BaseException, base_url: str) -> PawOsError | None:
         if isinstance(leaf, McpError):
             return PawOsError(f"Paw OS refused the request: {leaf.error.message}")
         if isinstance(leaf, OAuthFlowError):
-            return PawOsError(f"Sign-in failed: {leaf}")
+            # Fixed text: SDK messages can quote a token response body.
+            return PawOsError(f"Sign-in failed ({type(leaf).__name__}). Run paw os login again.")
     return None
 
 
@@ -399,8 +405,11 @@ async def login(
     from mcp.client.auth import OAuthClientProvider
 
     storage = MCPTokenStorage(storage_name(base_url))
-    previous = await storage.get_tokens()
-    wanted = list(dict.fromkeys(((previous and previous.scope) or "").split() + list(scopes)))
+    wanted: list[str] = []
+    if scopes:  # stepping up keeps what the stored sign-in already holds
+        previous = await storage.get_tokens()
+        held = ((previous and previous.scope) or "").split()
+        wanted = list(dict.fromkeys(held + list(scopes)))
     timeout = LOGIN_TIMEOUT_S if timeout is None else timeout
     loopback = LoopbackCallback(timeout=timeout)
     provider: Any = None

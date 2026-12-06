@@ -50,9 +50,9 @@ one-shot listener on `127.0.0.1` at a random port. That listener accepts only th
 response to the sign-in it started. The CLI also refuses to open a sign-in page
 that is not https, or that is on a different host than the base URL.
 
-Running `login` again always signs in again. It asks for the permissions you
-already hold plus any `--scope` you add, so stepping up never drops what you
-had. To start over with fewer permissions, `paw os logout` first.
+Running `login` again always signs in again. Without `--scope` it leaves the
+choice to the server. With `--scope` it asks for the permissions you already
+hold plus the ones you add, so stepping up never drops what you had.
 
 Permissions the server knows today: `sites:read`, `sites:write`,
 `sites:publish`, `growth:read`, `growth:write`. Every call needs at least one

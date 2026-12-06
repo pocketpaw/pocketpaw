@@ -46,6 +46,7 @@ class FakePawOs:
         self.calls: list[dict] = []
         self.call_result: dict = {"content": [{"type": "text", "text": "ok"}]}
         self.granted_scope = "sites:read"
+        self.malformed_token_response = False
 
     def _token(self) -> dict:
         self.token_counter += 1
@@ -97,6 +98,9 @@ class FakePawOs:
             if form.get("grant_type") == "authorization_code":
                 if self.codes.pop(form.get("code", ""), None) is None:
                     return httpx.Response(400, json={"error": "invalid_grant"})
+                if self.malformed_token_response:
+                    self.issued.append("ppat_secret_leaked_refresh")
+                    return httpx.Response(200, json={"refresh_token": "ppat_secret_leaked_refresh"})
                 return httpx.Response(200, json=self._token())
             if form.get("grant_type") == "refresh_token":
                 if form.get("refresh_token") not in self.refresh_tokens:
@@ -266,8 +270,9 @@ def test_login_asks_for_stored_scopes_plus_requested(paw_os):
     assert q["scope"] == ["growth:write growth:read"]
 
     paw_os.server.granted_scope = "sites:read growth:read"
-    login(paw_os)
-    login(paw_os, "--scope", "growth:write")
+    login(paw_os)  # no --scope: ask for nothing, the server picks
+    assert "scope" not in parse_qs(urlsplit(paw_os.browser.opened[-1]).query)
+    login(paw_os, "--scope", "growth:write")  # step-up keeps what is held
     q = parse_qs(urlsplit(paw_os.browser.opened[-1]).query)
     assert q["scope"] == ["sites:read growth:read growth:write"]
     assert len(paw_os.browser.opened) == 3  # a valid stored token never skips the flow
@@ -288,6 +293,15 @@ def test_login_timeout_exits_cleanly(paw_os, monkeypatch):
     assert result.exit_code == 1
     assert "Timed out" in result.output and "Traceback" not in result.output
     assert not token_file(paw_os).exists() or "tokens" not in token_file(paw_os).read_text()
+
+
+def test_malformed_token_response_never_echoes_its_body(paw_os, caplog):
+    caplog.set_level(logging.DEBUG)
+    paw_os.server.malformed_token_response = True
+    result = run("login")
+    assert result.exit_code == 1
+    assert "Sign-in failed" in result.output and "Traceback" not in result.output
+    assert_no_secret(paw_os, result.stdout, result.stderr, caplog.text)
 
 
 def test_login_denied_exits_cleanly(paw_os):
@@ -317,10 +331,11 @@ async def test_loopback_refuses_wrong_state_then_accepts_the_right_one():
     async with httpx.AsyncClient() as client:
         url = f"http://127.0.0.1:{cb.port}"
         wrong = await client.get(f"{url}/callback", params={"code": "c", "state": "forged"})
+        odd = await client.get(f"{url}/callback", params={"code": "c", "state": "\u00e9t\u00e9"})
         other = await client.get(f"{url}/favicon.ico")
         assert not waiter.done()
         right = await client.get(f"{url}/callback", params={"code": "c", "state": "the-state"})
-    assert (wrong.status_code, other.status_code, right.status_code) == (400, 404, 200)
+    assert [r.status_code for r in (wrong, odd, other, right)] == [400, 400, 404, 200]
     assert await waiter == ("c", "the-state")
     cb.close()
 
