@@ -19,8 +19,8 @@
 # ``rbac`` field is declarative and a test pins that each run reaches it.
 #
 # Pure on purpose: no claude_agent_sdk, no FastMCP server, no Beanie model, no
-# entity import. ``RequestContext`` is a type-only import because its module
-# loads the User doc. Door adapters: ``agent/mcp_servers/_commands.py`` and
+# entity import at runtime. ``RequestContext`` (its module loads the User doc)
+# and ``DailyMeter`` are type-only imports. Door adapters: ``agent/mcp_servers/_commands.py`` and
 # ``cloud/public_mcp/server.py``; the list of commands is ``cloud/catalog.py``.
 
 from __future__ import annotations
@@ -35,10 +35,10 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ValidationError
 
 from pocketpaw_ee.cloud._core.errors import CloudError, Forbidden, NotFound
-from pocketpaw_ee.cloud.metering.domain import DailyMeter
 
 if TYPE_CHECKING:
     from pocketpaw_ee.cloud._core.context import RequestContext
+    from pocketpaw_ee.cloud.metering.domain import DailyMeter
 
 logger = logging.getLogger(__name__)
 
