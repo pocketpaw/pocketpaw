@@ -541,6 +541,19 @@ async def test_an_edit_that_makes_an_svg_active_downgrades_it(mongo_db, fake_sto
 
     await service.update_file_content(ctx, "logo.svg", UpdateFileContentRequest(content=_CLEAN_SVG))
     assert await service.read_current_content(ctx, "logo.svg") == _CLEAN_SVG
+    # One bad save does not cost the file its type for good.
+    assert await _stored_mime("w1", "logo.svg") == "image/svg+xml"
+
+
+@pytest.mark.asyncio
+async def test_an_opaque_file_that_is_not_an_svg_stays_opaque(mongo_db, fake_storage):
+    ctx = _ctx("w1")
+    req = WriteFileRequest(path="blob.json", content="{}", mime="application/octet-stream")
+    await service.write_file(ctx, req)
+    await service.update_file_content(
+        ctx, "blob.json", UpdateFileContentRequest(content=_CLEAN_SVG)
+    )
+    assert await _stored_mime("w1", "blob.json") == "application/octet-stream"
 
 
 @pytest.mark.asyncio

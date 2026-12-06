@@ -96,7 +96,7 @@
   {
     "label": "an edit re-puts new bytes under the old mime unchecked",
     "file": "ee/pocketpaw_ee/cloud/file_versions/service.py",
-    "find": "    doc.mime = await _safe_mime(doc.mime, new_content)\n    stored = await adapter.put(doc.storage_key, _bytes_iter(new_content), doc.mime)\n\n    doc.size",
+    "find": "    doc.mime = await _safe_mime(doc.mime, new_content, doc.filename)\n    stored = await adapter.put(doc.storage_key, _bytes_iter(new_content), doc.mime)\n\n    doc.size",
     "replace": "    stored = await adapter.put(doc.storage_key, _bytes_iter(new_content), doc.mime)\n\n    doc.size",
     "tests": [
       "tests/cloud/file_versions/test_file_versions.py"
@@ -105,7 +105,7 @@
   {
     "label": "an annotation re-puts new bytes under the old mime unchecked",
     "file": "ee/pocketpaw_ee/cloud/file_versions/service.py",
-    "find": "    doc.mime = await _safe_mime(doc.mime, new_content)\n    stored = await adapter.put(doc.storage_key, _bytes_iter(new_content), doc.mime)\n\n    new_version",
+    "find": "    doc.mime = await _safe_mime(doc.mime, new_content, doc.filename)\n    stored = await adapter.put(doc.storage_key, _bytes_iter(new_content), doc.mime)\n\n    new_version",
     "replace": "    stored = await adapter.put(doc.storage_key, _bytes_iter(new_content), doc.mime)\n\n    new_version",
     "tests": [
       "tests/cloud/file_versions/test_file_versions.py"
@@ -118,6 +118,24 @@
     "replace": "    pass\n",
     "tests": [
       "tests/cloud/uploads/test_write_text_file_mime.py"
+    ]
+  },
+  {
+    "label": "a downgraded .svg never gets its type back on a clean save",
+    "file": "ee/pocketpaw_ee/cloud/file_versions/service.py",
+    "find": "    if mime == OPAQUE_MIME and Path(filename or \"\").suffix.lower() == \".svg\":\n",
+    "replace": "    if False:\n",
+    "tests": [
+      "tests/cloud/file_versions/test_file_versions.py"
+    ]
+  },
+  {
+    "label": "any opaque file is offered as SVG on save",
+    "file": "ee/pocketpaw_ee/cloud/file_versions/service.py",
+    "find": "    if mime == OPAQUE_MIME and Path(filename or \"\").suffix.lower() == \".svg\":\n",
+    "replace": "    if mime == OPAQUE_MIME:\n",
+    "tests": [
+      "tests/cloud/file_versions/test_file_versions.py"
     ]
   }
 ]

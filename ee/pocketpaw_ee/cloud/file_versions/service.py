@@ -16,7 +16,8 @@
 #     shape ``uploads/service.py`` uses, so the KB listener has one code path.
 #   * The mime of every write goes through ``_safe_mime``: the client's type or
 #     an extension guess never records ``image/svg+xml`` for bytes that fail
-#     ``svg_safety``, on create, update, revert and annotate alike.
+#     ``svg_safety``, on create, update, revert and annotate alike. A ``.svg``
+#     row gets the type back on the next save that validates.
 """FileVersions service — file-version write + history.
 
 Module-level ``async def`` functions. Sole owner of writes to the
@@ -53,7 +54,7 @@ from beanie import PydanticObjectId
 
 from pocketpaw.uploads.adapter import StorageAdapter
 from pocketpaw.uploads.factory import build_adapter
-from pocketpaw.uploads.svg_safety import stored_mime
+from pocketpaw.uploads.svg_safety import OPAQUE_MIME, SVG_MIME, stored_mime
 from pocketpaw_ee.cloud._core.context import RequestContext
 from pocketpaw_ee.cloud._core.errors import CloudError, NotFound, PreconditionFailed
 from pocketpaw_ee.cloud._core.realtime.emit import emit
@@ -332,8 +333,15 @@ async def _bytes_iter(text: str) -> AsyncIterator[bytes]:
     yield text.encode("utf-8")
 
 
-async def _safe_mime(mime: str, content: str) -> str:
-    """The mime to store ``content`` under: SVG only if the bytes validate."""
+async def _safe_mime(mime: str, content: str, filename: str | None = None) -> str:
+    """The mime to store ``content`` under: SVG only if the bytes validate.
+
+    A ``.svg`` row that was downgraded to the opaque type is offered as SVG
+    again, so one save that failed validation does not cost the file its type
+    for good.
+    """
+    if mime == OPAQUE_MIME and Path(filename or "").suffix.lower() == ".svg":
+        mime = SVG_MIME
     return await asyncio.to_thread(stored_mime, mime, content.encode("utf-8"))
 
 
@@ -566,7 +574,7 @@ async def update_file_content(
     )
     await version_doc.insert()
 
-    doc.mime = await _safe_mime(doc.mime, new_content)
+    doc.mime = await _safe_mime(doc.mime, new_content, doc.filename)
     stored = await adapter.put(doc.storage_key, _bytes_iter(new_content), doc.mime)
 
     doc.size = stored.size
@@ -871,7 +879,7 @@ async def annotate_upload(
     )
     await version_doc.insert()
 
-    doc.mime = await _safe_mime(doc.mime, new_content)
+    doc.mime = await _safe_mime(doc.mime, new_content, doc.filename)
     stored = await adapter.put(doc.storage_key, _bytes_iter(new_content), doc.mime)
 
     new_version = current_version + 1
