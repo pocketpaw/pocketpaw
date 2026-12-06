@@ -10,6 +10,8 @@
 # downloads instead of rendering on the storage origin. ``delete`` tombstones,
 # removes the blob, then the derived extracted-text blob (failures there are
 # swallowed: a derived orphan is a cleanup problem, never a failed delete).
+# Every delete, single or a folder's files via ``soft_delete_files_under_prefix``,
+# emits FileDeleted per file so the kb article is pruned.
 #
 # Module-level helpers for other entities: ``write_text_file`` (programmatic
 # writes from in-memory bytes, same pipeline as HTTP), ``get_records_scoped``
@@ -324,16 +326,34 @@ class EEUploadService:
         # leftover derived blob is a cleanup-job problem and never a reason to
         # fail a delete the user asked for.
         await delete_extracted_text(file_id, adapter=self._adapter)
-        # Emit FileDeleted on every delete so subscribers can prune cached
-        # state (KB index, search caches). Chat-scoped rows include group_id
-        # for the timeline broadcast; workspace-only rows skip it.
-        data: dict = {
-            "workspace_id": workspace,
-            "file_id": rec.id,
-        }
-        if rec.chat_id:
-            data["group_id"] = rec.chat_id
-        await emit(FileDeleted(data=data))
+        await _emit_file_deleted(workspace, rec.id, rec.chat_id)
+
+
+async def _emit_file_deleted(workspace: str, file_id: str, chat_id: str | None) -> None:
+    """Emit FileDeleted so subscribers prune cached state (the kb article).
+
+    Every delete path goes through here. Chat-scoped rows include group_id for
+    the timeline broadcast; workspace-only rows skip it.
+    """
+    data: dict = {"workspace_id": workspace, "file_id": file_id}
+    if chat_id:
+        data["group_id"] = chat_id
+    await emit(FileDeleted(data=data))
+
+
+async def soft_delete_files_under_prefix(workspace: str, prefix: str) -> int:
+    """Soft-delete every live file at or below folder ``prefix``.
+
+    Emits FileDeleted per file, like a single delete, so each file's kb
+    article is pruned. Returns how many files were deleted.
+    """
+    deleted = await MongoFileStore().soft_delete_under_prefix(workspace, prefix)
+    # ponytail: one awaited event (and one kb subprocess per indexed file)
+    # per file inside the caller's request; move to a background task if
+    # large folder deletes get slow.
+    for file_id, chat_id in deleted:
+        await _emit_file_deleted(workspace, file_id, chat_id)
+    return len(deleted)
 
 
 # ---------------------------------------------------------------------------

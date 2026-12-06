@@ -1,81 +1,29 @@
-# Created: 2026-05-17 — pocketpaw#1118 P1. Cloud-side planner service:
-#   wraps OSS ``pocketpaw.deep_work.planner.PlannerAgent`` and
-#   materializes its output into cloud Projects, Tasks, and FileUpload
-#   primitives. NEVER imports anything under ``src/pocketpaw/deep_work/``
-#   except via the public OSS API surface (``PlannerAgent``, ``PlannerResult``,
-#   ``TaskSpec``, ``AgentSpec``) — the OSS module is sacred and changes go
-#   through the OSS PR flow, not through ee/cloud.
-# Updated: 2026-05-17 (feat/planner-gaps-and-deps) — pocketpaw#1118 P3 + P4.
-#   P3: persist a ``PlanSession`` Beanie doc per run so ``agent_resolve_gap``
-#   can look up which tasks fell back to a human for a given missing spec
-#   and reassign them after the operator creates the cloud Agent. Tasks
-#   that fall back from agent → human now record the wanted spec name on
-#   ``assignee.name`` (and on ``source.metadata.wanted_agent_spec_name``)
-#   so the resolve flow can filter precisely without a JSON-blob parse.
-#   P4: two-pass task materialization — pass 1 inserts each task with
-#   ``blocked_by=[]`` and builds a ``spec_key → cloud_task_id`` map; pass
-#   2 patches ``blocked_by`` via ``agent_update_task``. Unknown deps
-#   surface as ``dependency_warnings`` on the response, not as a fatal
-#   error — the planner keeps a partial result the operator can ship.
-# Updated: 2026-05-18 (feat/mc-plan-sessions-endpoint) — added
-#   ``list_plan_sessions(ctx, status, limit)``: workspace-scoped Beanie
-#   read that returns ``PlanSessionSummary`` value objects for the
-#   Mission Control Plan tab drafts list. Kept in this entity because
-#   ee/cloud Rule 2 forbids any module other than planner.service from
-#   importing ``ee.cloud.models.planner`` — Mission Control consumes
-#   the typed summaries via the public API.
-# Updated: 2026-05-21 (feat/taskspec-success-criteria) —
-#   ``_materialize_tasks`` carries ``success_criteria`` and
-#   ``preconditions`` from each OSS TaskSpec onto the cloud Task it
-#   creates, so completion-time verification (pocketpaw#1162) can read
-#   machine-checkable criteria off the materialized Task.
-# Updated: 2026-07-10 (feat/verify-mode-shadow) — three-position
-#   ``verify_mode`` at the cloud terminal: ``_run_one`` now resolves
-#   ``effective_cloud_plan_verify_mode()`` ONCE (off | shadow | enforce;
-#   the legacy ``cloud_plan_verify_loop_enabled`` bool resolves to ENFORCE
-#   for back-compat) and passes it to ``_verify_plan_task_outcome``. off ⇒
-#   byte-for-byte today's default. shadow ⇒ the verdict is stamped on
-#   ``Task.verify['verdict']`` plus ``verify['mode']='shadow'`` and
-#   ``verify['would_have']=<done|requeued|escalated>`` (what enforce WOULD
-#   have decided, computed READ-ONLY — no requeue_count bump, no feedback
-#   growth, no status change) with a ``verify shadow mode: would_have=...``
-#   log line; the helper returns "done" so every DONE side-effect (output
-#   file, artifact upload, auto-complete) runs exactly as today. enforce ⇒
-#   the prior flag-on behaviour, unchanged. The rejected-attempt feedback
-#   block in the run instructions renders ONLY in enforce — shadow must not
-#   alter the run itself.
-# Updated: 2026-07-02 (feat/svl-5-cloud-verify) — Self-Verifying Loop at
-#   the CLOUD planner terminal (SVL-5), behind
-#   ``cloud_plan_verify_loop_enabled`` (default False ⇒ byte-for-byte
-#   today's behaviour). ``_run_one`` now judges each finished run's
-#   output against the Task's ``success_criteria`` via the OSS
-#   ``DeterministicVerdictProvider`` BEFORE any DONE side-effect fires
-#   (``_verify_plan_task_outcome``): SOLVED / UNKNOWN stamp the verdict
-#   on ``Task.verify`` and complete exactly as today; PARTIAL /
-#   NOT_SOLVED is REQUEUED — unmet criteria appended to the cumulative
-#   ``verify.feedback`` record, a verify counter (SEPARATE from error
-#   retries) bumped, status back to ``proposed`` so the EXISTING
-#   dispatch path re-runs it (``_execute_ready_plan_tasks`` tail-calls
-#   itself when a batch requeued anything; no new dispatch machinery).
-#   The re-run's instructions carry a "Why the last attempt was
-#   rejected" section mirroring the OSS executor's prompt block. A
-#   no-progress guard (unmet-criteria frozenset repeats or count
-#   non-decreasing across two consecutive attempts) escalates EARLY;
-#   exhausting ``cloud_plan_verify_max_requeues`` escalates too — both
-#   terminate as ``failed`` (the existing terminal that already
-#   unblocks dependents here) with ``verify.escalation_reason`` stamped
-#   (``no_progress`` | ``budget_exhausted``) and emit TaskResolved so
-#   the dependent-dispatch cascade still fires. A requeued or escalated
-#   attempt never saves its output file, uploads artifacts, or
-#   auto-completes.
-# Updated: 2026-07-08 (feat/billing-enforce-gate) — ``_execute_ready_plan_tasks``
-#   now runs the shared run-start BILLING gate
-#   (``credits.guards.over_billing_limit``) after it finds ready tasks and BEFORE
-#   the claim + ``pool.run`` batch, so an over-budget tenant makes NO model call
-#   on the planner path. Tasks stay ``proposed`` and execute on a later tick once
-#   budget frees. Flag-gated no-op unless ``billing_enforced`` or
-#   ``credits_enforced``. Under the same flags an unpaid early-access workspace
-#   is skipped too (``early_access_denial``): planner runs are not billed.
+# planner/service.py — cloud planner: wraps the OSS ``PlannerAgent`` and lands
+# its output as cloud Projects, Tasks and FileUpload rows.
+#
+# Imports ``pocketpaw.deep_work`` only through its public API (``PlannerAgent``,
+# ``PlannerResult``, ``TaskSpec``, ``AgentSpec``); OSS changes go through the
+# OSS PR flow. ee/cloud Rule 2: only this module imports
+# ``ee.cloud.models.planner``.
+#
+# A run persists a ``PlanSession`` so ``agent_resolve_gap`` can reassign tasks
+# that fell back to a human for a missing agent spec (the wanted spec name is on
+# ``assignee.name``). Tasks materialize in two passes (insert, then patch
+# ``blocked_by``); unknown deps surface as ``dependency_warnings``, never fatal.
+# Each Task carries its spec's ``success_criteria`` and ``preconditions``. A
+# re-plan soft-deletes the project folder's prior files first, through the
+# upload service, so each one emits FileDeleted and loses its kb article.
+#
+# ``_execute_ready_plan_tasks`` runs the shared billing gate
+# (``over_billing_limit``, plus ``early_access_denial``) before claiming a batch,
+# so an over-budget tenant makes no model call and its tasks stay ``proposed``.
+# ``_run_one`` resolves ``effective_cloud_plan_verify_mode()`` once: off is the
+# plain path; shadow stamps the verdict and ``would_have`` read-only and
+# completes as usual; enforce requeues PARTIAL / NOT_SOLVED runs (a separate
+# verify counter, cumulative ``verify.feedback``, a "why rejected" block in the
+# re-run instructions) and escalates to ``failed`` on no progress or exhausted
+# ``cloud_plan_verify_max_requeues``. A requeued or escalated attempt never
+# saves output, uploads artifacts or auto-completes.
 """Planner entity — business logic service.
 
 Public API (all module-level ``async def``):
@@ -660,8 +608,10 @@ async def _write_planner_files(
     and the KB indexer picks the PRD up automatically.
     """
 
-    from pocketpaw_ee.cloud.uploads.mongo_store import MongoFileStore
-    from pocketpaw_ee.cloud.uploads.service import write_text_file
+    from pocketpaw_ee.cloud.uploads.service import (
+        soft_delete_files_under_prefix,
+        write_text_file,
+    )
 
     folder_path = f"/projects/{project_id}"
 
@@ -673,9 +623,8 @@ async def _write_planner_files(
     # the old PRD after a re-plan.
     workspace_id = ctx.workspace_id or ""
     if workspace_id:
-        store = MongoFileStore()
         try:
-            await store.soft_delete_under_prefix(workspace_id, folder_path)
+            await soft_delete_files_under_prefix(workspace_id, folder_path)
         except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "planner: soft-delete of %s prior to re-plan failed: %s",

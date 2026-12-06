@@ -171,17 +171,19 @@ async def test_delete_event_from_another_workspace_leaves_article(
     assert kb.articles == before and before
 
 
-async def test_folder_delete_removes_every_files_kb_article(
-    store, kb, bus, monkeypatch, tmp_path
-):
+async def test_folder_delete_removes_every_files_kb_article(store, kb, bus, monkeypatch, tmp_path):
     from pocketpaw_ee.cloud.uploads.folder_store import FolderStore
     from pocketpaw_ee.cloud.uploads.router import delete_folder
 
-    await _upload_and_index(store, monkeypatch, tmp_path, fid="in-a", workspace="w1", folder_path="/a")
+    await _upload_and_index(
+        store, monkeypatch, tmp_path, fid="in-a", workspace="w1", folder_path="/a"
+    )
     await _upload_and_index(
         store, monkeypatch, tmp_path, fid="in-a-b", workspace="w1", folder_path="/a/b"
     )
-    await _upload_and_index(store, monkeypatch, tmp_path, fid="in-ab", workspace="w1", folder_path="/ab")
+    await _upload_and_index(
+        store, monkeypatch, tmp_path, fid="in-ab", workspace="w1", folder_path="/ab"
+    )
     survivor = (await store.get_doc_scoped("in-ab", "w1")).kb_article_id
     assert len(kb.articles) == 3
     folder = await FolderStore().create("w1", "u1", "/a")
