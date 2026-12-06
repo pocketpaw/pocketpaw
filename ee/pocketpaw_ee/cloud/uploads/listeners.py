@@ -807,6 +807,7 @@ async def prune_deleted_file_knowledge(event: Event) -> None:
     the row before emitting, so the tracked article is read with
     ``include_deleted``; the workspace filter still applies, so an event can only
     reach its own workspace's row. A file that was never indexed is a no-op.
+    On success the tracking is cleared; on failure it is kept for a re-purge.
     """
     data = event.data or {}
     workspace_id, file_id = data.get("workspace_id"), data.get("file_id")
@@ -829,6 +830,12 @@ async def prune_deleted_file_knowledge(event: Event) -> None:
                 scope,
                 file_id,
             )
+            return
+        # The editor can revive a tombstone in place; it must not inherit an
+        # article id that no longer exists.
+        doc.kb_article_id = None
+        doc.kb_scope = None
+        await doc.save()
     except Exception:
         logger.exception("kb prune failed for deleted file_id=%s", file_id)
 

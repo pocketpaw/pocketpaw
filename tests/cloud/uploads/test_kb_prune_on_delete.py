@@ -123,6 +123,9 @@ async def test_delete_removes_the_kb_article(store, kb, bus, monkeypatch, tmp_pa
     await _service(store).delete("f1", requester_id="u1", workspace="w1")
 
     assert kb.articles == {}
+    tomb = await store.get_doc_scoped("f1", "w1", include_deleted=True)
+    assert tomb.deleted_at is not None
+    assert (tomb.kb_article_id, tomb.kb_scope) == (None, None)
 
 
 async def test_delete_of_never_indexed_file_is_a_no_op(store, kb, bus, monkeypatch):
