@@ -1636,3 +1636,65 @@ class TestGetToday:
         )
         with pytest.raises(Forbidden):
             await social_service.get_today_for_agent(ctx)
+
+
+# ---------------------------------------------------------------------------
+# growth_add_reply_cards — the public MCP tool's in-process twin
+# ---------------------------------------------------------------------------
+
+
+class TestAddReplyCards:
+    CARD = {
+        "post_url": "https://twitter.com/alice/status/42",
+        "author": "@alice",
+        "gist": "Any tips for onboarding emails?",
+        "angle": "We wrote a short guide.",
+    }
+
+    @pytest.mark.asyncio
+    async def test_adds_an_agent_card(self, mongo_db, member_w1):
+        from pocketpaw_ee.cloud.models.reply_draft import ReplyDraft
+
+        brand = await _new_brand("w1", "Bakery")
+        with _identity("w1", member_w1):
+            body = _payload(
+                await growth_mcp._add_reply_cards_handler({"brand_id": brand, "cards": [self.CARD]})
+            )
+            today = _payload(await growth_mcp._get_today_handler({"brand_id": brand}))
+
+        assert body == {"added": 1, "skipped_duplicate": 0, "rejected": []}
+        (doc,) = await ReplyDraft.find({"workspace": "w1"}).to_list()
+        assert (doc.origin, doc.status, doc.profile) == ("agent", "new", brand)
+        assert doc.target_url == "https://x.com/alice/status/42"
+        assert today["brand"]["today"] == [
+            {
+                "target_url": "https://x.com/alice/status/42",
+                "author": "alice",
+                "status": "new",
+                "origin": "agent",
+            }
+        ]
+
+    @pytest.mark.asyncio
+    async def test_denied_without_growth_write(self, mongo_db, admin_w2):
+        """``admin_w2`` holds no role in ``w1``, so ``growth.write`` there is denied."""
+        from pocketpaw_ee.cloud.models.reply_draft import ReplyDraft
+
+        brand = await _new_brand("w1", "Bakery")
+        with _identity("w1", admin_w2):
+            denial = _payload(
+                await growth_mcp._add_reply_cards_handler({"brand_id": brand, "cards": [self.CARD]})
+            )
+        assert denial["ok"] is False and denial["denied"] is True
+        assert await ReplyDraft.find({}).count() == 0
+
+    @pytest.mark.asyncio
+    async def test_foreign_brand_is_not_found(self, mongo_db, member_w1):
+        foreign = await _new_brand("w2", "Theirs")
+        with _identity("w1", member_w1):
+            text = _error_text(
+                await growth_mcp._add_reply_cards_handler(
+                    {"brand_id": foreign, "cards": [self.CARD]}
+                )
+            )
+        assert "not found" in text.lower()

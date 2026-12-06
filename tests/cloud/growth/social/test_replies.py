@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 import ast
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -637,3 +637,77 @@ async def test_worker_job_installs_the_production_fns_when_missing(monkeypatch):
     assert await worker.social_reply_drafts({}) == {"profiles": 0}
     assert seen["drafts"] is social_replies.agent_draft_replies
     assert seen["changes"] is social_changes.github_changes
+
+
+# --- origin: cloud-drafted vs agent-added cards --------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_agent_cards_do_not_eat_the_cloud_drafters_daily_budget(w1):
+    """Agent cards have their own cap (``AGENT_CARDS_PER_DAY``); the drafter still
+    makes its full ``reply_cards_per_day``, and every card it makes is ``cloud``."""
+    _install()
+    pid = await _product(w1, per_day=2)
+    for i in range(3):
+        await ReplyDoc(workspace="w1", profile=pid, target_post_id=f"9{i}", origin="agent").insert()
+
+    assert (await social_service.run_reply_drafts())["drafted"] == 2
+    cards = await _cards(w1)
+    assert sorted(c["origin"] for c in cards) == ["agent"] * 3 + ["cloud"] * 2
+
+
+def test_reply_card_mapping_carries_every_field():
+    """Every ReplyDraft field reaches ReplyDraftResponse: the fixture sets each one to a
+    non-default value, and a doc field with no wire twin fails the coverage check."""
+    from pocketpaw_ee.cloud.growth.social.dto import ReplyDraftResponse
+    from pocketpaw_ee.cloud.growth.social.service import _reply_to_domain, _reply_to_response
+
+    when = datetime(2026, 12, 6, 9, 30, tzinfo=UTC)
+    oid = "6750f0a1b2c3d4e5f6a7b8c9"
+    fields = {
+        "workspace": "w1",
+        "profile": "p1",
+        "platform": "x",
+        "target_post_id": "42",
+        "target_url": "https://x.com/alice/status/42",
+        "author": "alice",
+        "context": "the post",
+        "draft_text": "a reply",
+        "intent_url": "https://x.com/intent/tweet?in_reply_to=42&text=a%20reply",
+        "why": "the angle",
+        "status": "posted",
+        "source_text": "internal only",
+        "blueprint_version": 3,
+        "origin": "agent",
+        "createdAt": when,
+        "updatedAt": when,
+    }
+    internal = {"source_text"}  # checked-against text, never on the wire
+    assert set(fields) == set(ReplyDoc.model_fields) - {"id", "revision_id"}
+    doc = ReplyDoc(id=oid, **fields)
+
+    out = _reply_to_response(_reply_to_domain(doc))
+
+    assert out == ReplyDraftResponse(
+        id=oid,
+        workspace_id="w1",
+        profile_id="p1",
+        platform="x",
+        target_post_id="42",
+        target_url="https://x.com/alice/status/42",
+        author="alice",
+        context="the post",
+        draft_text="a reply",
+        intent_url="https://x.com/intent/tweet?in_reply_to=42&text=a%20reply",
+        why="the angle",
+        status="posted",
+        blueprint_version=3,
+        origin="agent",
+        created_at=out.created_at,
+        updated_at=out.updated_at,
+    )
+    assert out.created_at and out.created_at.startswith("2026-12-06T09:30")
+    wire = set(ReplyDraftResponse.model_fields)
+    renamed = {"workspace", "profile", "createdAt", "updatedAt"}
+    assert set(fields) - internal - renamed <= wire
+    assert ReplyDoc(workspace="w", profile="p", target_post_id="1").origin == "cloud"
