@@ -58,9 +58,11 @@ choice to the server. With `--scope` it asks for the permissions you already
 hold plus the ones you add, so stepping up never drops what you had.
 
 Permissions the server knows today: `sites:read`, `sites:write`,
-`sites:publish`, `growth:read`, `growth:write`. Every call needs at least one
-read permission (`sites:read` or `growth:read`), so a login that asks only for
-`growth:write` cannot list tools. Ask for `growth:read` with it.
+`sites:publish`, `growth:read`, `growth:write`, `growth:propose`. A login with
+no `--scope` gets the read permissions. Any one permission opens the server,
+and each tool still checks its own, so a token holding only `growth:write`
+can write but is refused on a read. Ask for the read permission too if you
+want both.
 
 ### paw os logout
 
