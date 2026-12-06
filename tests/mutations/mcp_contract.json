@@ -1,0 +1,74 @@
+[
+  {
+    "label": "twin: a twin's public description converges, KNOWN_TWIN_DRIFT not shrunk",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/tools/growth_get_today.py",
+    "find": "DESCRIPTION = (\n    \"Lists your Growth brands. For one brand (brand_id, or your only brand) it also \"\n    \"shows who you watch on X, today's reply cards with their status, and the post \"\n    \"ids that already got a card in the last 14 days. Read-only.\"\n)\n",
+    "replace": "DESCRIPTION = \"Read-only. List the Growth brands; for one brand (`brand_id`, or the only brand) also its X watch list (handles, searches, cards_per_day), today's reply cards (target_url, author, status, origin) and `recent_target_post_ids`, the posts that got a card in the last 14 days. Several brands and no `brand_id` returns the list and a note.\"\n",
+    "tests": [
+      "tests/cloud/test_mcp_contract.py"
+    ]
+  },
+  {
+    "label": "twin: agent schema renames a property",
+    "file": "ee/pocketpaw_ee/agent/mcp_servers/growth.py",
+    "find": "\"add_handles\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}},",
+    "replace": "\"add_handle\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}},",
+    "tests": [
+      "tests/cloud/test_mcp_contract.py"
+    ]
+  },
+  {
+    "label": "scopes: SCOPE_WORDS drops growth:write",
+    "file": "src/pocketpaw/api/v1/oauth2.py",
+    "find": "    \"growth:write\": \"Add reply cards and edit who you watch\",\n",
+    "replace": "",
+    "tests": [
+      "tests/cloud/test_mcp_contract.py"
+    ]
+  },
+  {
+    "label": "scopes: a public tool loses its TOOL_SCOPES entry",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/server.py",
+    "find": "    \"growth_add_reply_cards\": \"growth:write\",\n",
+    "replace": "",
+    "tests": [
+      "tests/cloud/test_mcp_contract.py"
+    ]
+  },
+  {
+    "label": "hints: publish_site leaves openWorldHint unset",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/tools/publish_site.py",
+    "find": "ANNOTATIONS = ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True)",
+    "replace": "ANNOTATIONS = ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=None)",
+    "tests": [
+      "tests/cloud/test_mcp_contract.py"
+    ]
+  },
+  {
+    "label": "limits: growth_update_watch_list leaves PRECHECKED",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/limits.py",
+    "find": "PRECHECKED = frozenset({\"create_site\", \"edit_site\", \"growth_update_watch_list\"})",
+    "replace": "PRECHECKED = frozenset({\"create_site\", \"edit_site\"})",
+    "tests": [
+      "tests/cloud/test_mcp_contract.py"
+    ]
+  },
+  {
+    "label": "limits: growth_add_reply_cards gets a limit, KNOWN_UNLIMITED not shrunk",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/limits.py",
+    "find": "PRECHECKED = frozenset({\"create_site\", \"edit_site\", \"growth_update_watch_list\"})",
+    "replace": "PRECHECKED = frozenset(\n    {\"create_site\", \"edit_site\", \"growth_update_watch_list\", \"growth_add_reply_cards\"}\n)",
+    "tests": [
+      "tests/cloud/test_mcp_contract.py"
+    ]
+  },
+  {
+    "label": "audit: sites_ai stops recording through _audit",
+    "file": "ee/pocketpaw_ee/agent/mcp_servers/sites_ai.py",
+    "find": "from ._audit import record_tool_call\n",
+    "replace": "record_tool_call = lambda **_: None  # noqa: E731\n",
+    "tests": [
+      "tests/cloud/test_mcp_contract.py"
+    ]
+  }
+]
