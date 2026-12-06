@@ -298,8 +298,6 @@ async def complete_login(code: str, state: str) -> _UserDoc:
     is_member = existing is not None and any(
         m.workspace == str(workspace.id) for m in existing.workspaces
     )
-    if existing is not None and not existing.is_active:
-        raise Forbidden("sso.account_inactive", "this account is deactivated")
     if not is_member:
         # Not one of this workspace's people yet, so the provider's assertion
         # only counts for a domain the workspace allows AND has proven it owns.
@@ -313,6 +311,10 @@ async def complete_login(code: str, state: str) -> _UserDoc:
                 "sso.domain_not_verified",
                 f"email domain '{domain}' is not a verified domain of this workspace",
             )
+
+    # After the trust gate, so the code cannot be used to probe other accounts.
+    if existing is not None and not existing.is_active:
+        raise Forbidden("sso.account_inactive", "this account is deactivated")
 
     jit = False
     if existing is None:
