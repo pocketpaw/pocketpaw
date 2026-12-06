@@ -120,9 +120,9 @@
   },
   {
     "label": "an SVG uploaded under an XML type skips validation",
-    "file": "src/pocketpaw/uploads/service.py",
-    "find": "        if mime == SVG_MIME or (_is_xml_type(mime) and _SVG_ROOT.search(head)):\n",
-    "replace": "        if mime == SVG_MIME:\n",
+    "file": "src/pocketpaw/uploads/svg_safety.py",
+    "find": "    return is_xml and bool(_SVG_ROOT.search(sample))\n",
+    "replace": "    return False\n",
     "tests": [
       "tests/uploads/test_service.py"
     ]

@@ -1,0 +1,123 @@
+[
+  {
+    "label": "/files/content serves a stored file without the download headers",
+    "file": "src/pocketpaw/api/v1/files.py",
+    "find": "            **download_headers(mime, resolved.name),\n",
+    "replace": "",
+    "tests": [
+      "tests/v1/test_file_serving_headers.py"
+    ]
+  },
+  {
+    "label": "cloud project file read serves without the download headers",
+    "file": "src/pocketpaw/api/v1/cloud_projects.py",
+    "find": "media_type=mime, headers=download_headers(mime, Path(path).name))",
+    "replace": "media_type=mime)",
+    "tests": [
+      "tests/v1/test_file_serving_headers.py"
+    ]
+  },
+  {
+    "label": "VM project file read serves without the download headers",
+    "file": "ee/pocketpaw_ee/cloud/daytona/router.py",
+    "find": "media_type=mime, headers=download_headers(mime, posixpath.basename(path))",
+    "replace": "media_type=mime",
+    "tests": [
+      "tests/cloud/test_file_serving_headers.py"
+    ]
+  },
+  {
+    "label": "media serve drops the download headers",
+    "file": "ee/pocketpaw_ee/cloud/media/router.py",
+    "find": "    headers = download_headers(media_type, name)\n",
+    "replace": "    headers = {}\n",
+    "tests": [
+      "tests/cloud/test_file_serving_headers.py",
+      "tests/cloud/media/test_router.py"
+    ]
+  },
+  {
+    "label": "Content-Disposition carries a raw non-ASCII filename",
+    "file": "src/pocketpaw/uploads/config.py",
+    "find": "    ascii_name = name.encode(\"ascii\", \"replace\").decode(\"ascii\")\n",
+    "replace": "    ascii_name = name\n",
+    "tests": [
+      "tests/v1/test_file_serving_headers.py",
+      "tests/uploads/test_router.py"
+    ]
+  },
+  {
+    "label": "Content-Disposition drops the RFC 5987 filename*",
+    "file": "src/pocketpaw/uploads/config.py",
+    "find": "    if ascii_name != name:\n",
+    "replace": "    if False:\n",
+    "tests": [
+      "tests/v1/test_file_serving_headers.py",
+      "tests/uploads/test_router.py"
+    ]
+  },
+  {
+    "label": "Content-Disposition stops stripping quotes and line breaks from the name",
+    "file": "src/pocketpaw/uploads/config.py",
+    "find": "    name = safe_disposition_filename(filename)\n",
+    "replace": "    name = filename or \"download\"\n",
+    "tests": [
+      "tests/v1/test_file_serving_headers.py"
+    ]
+  },
+  {
+    "label": "stored_mime keeps image/svg+xml for bytes that fail validation",
+    "file": "src/pocketpaw/uploads/svg_safety.py",
+    "find": "    if may_be_svg(mime, data) and svg_problem(data):\n",
+    "replace": "    if False:\n",
+    "tests": [
+      "tests/cloud/file_versions/test_file_versions.py",
+      "tests/cloud/uploads/test_write_text_file_mime.py"
+    ]
+  },
+  {
+    "label": "a differently-cased SVG type skips the validator",
+    "file": "src/pocketpaw/uploads/svg_safety.py",
+    "find": "    base = mime.split(\";\", 1)[0].strip().lower()\n",
+    "replace": "    base = mime\n",
+    "tests": [
+      "tests/cloud/file_versions/test_file_versions.py"
+    ]
+  },
+  {
+    "label": "write_file stores the client's mime unchecked",
+    "file": "ee/pocketpaw_ee/cloud/file_versions/service.py",
+    "find": "    mime = await _safe_mime(body.mime or _guess_mime(body.filename or path), content)\n",
+    "replace": "    mime = body.mime or _guess_mime(body.filename or path)\n",
+    "tests": [
+      "tests/cloud/file_versions/test_file_versions.py"
+    ]
+  },
+  {
+    "label": "an edit re-puts new bytes under the old mime unchecked",
+    "file": "ee/pocketpaw_ee/cloud/file_versions/service.py",
+    "find": "    doc.mime = await _safe_mime(doc.mime, new_content)\n    stored = await adapter.put(doc.storage_key, _bytes_iter(new_content), doc.mime)\n\n    doc.size",
+    "replace": "    stored = await adapter.put(doc.storage_key, _bytes_iter(new_content), doc.mime)\n\n    doc.size",
+    "tests": [
+      "tests/cloud/file_versions/test_file_versions.py"
+    ]
+  },
+  {
+    "label": "an annotation re-puts new bytes under the old mime unchecked",
+    "file": "ee/pocketpaw_ee/cloud/file_versions/service.py",
+    "find": "    doc.mime = await _safe_mime(doc.mime, new_content)\n    stored = await adapter.put(doc.storage_key, _bytes_iter(new_content), doc.mime)\n\n    new_version",
+    "replace": "    stored = await adapter.put(doc.storage_key, _bytes_iter(new_content), doc.mime)\n\n    new_version",
+    "tests": [
+      "tests/cloud/file_versions/test_file_versions.py"
+    ]
+  },
+  {
+    "label": "write_text_file stores the caller's mime unchecked",
+    "file": "ee/pocketpaw_ee/cloud/uploads/service.py",
+    "find": "    mime = await asyncio.to_thread(stored_mime, mime, payload)\n",
+    "replace": "    pass\n",
+    "tests": [
+      "tests/cloud/uploads/test_write_text_file_mime.py"
+    ]
+  }
+]

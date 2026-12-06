@@ -541,3 +541,23 @@ async def test_an_edit_that_makes_an_svg_active_downgrades_it(mongo_db, fake_sto
 
     await service.update_file_content(ctx, "logo.svg", UpdateFileContentRequest(content=_CLEAN_SVG))
     assert await service.read_current_content(ctx, "logo.svg") == _CLEAN_SVG
+
+
+@pytest.mark.asyncio
+async def test_annotating_an_svg_does_not_leave_invalid_bytes_typed_as_svg(mongo_db, fake_storage):
+    """annotate_upload rewrites a Library row's bytes under the row's mime too."""
+    await fake_storage.put("lib/logo", service._bytes_iter(_CLEAN_SVG), "image/svg+xml")
+    await FileUpload(
+        file_id="lib-svg",
+        storage_key="lib/logo",
+        filename="logo.svg",
+        mime="image/svg+xml",
+        size=len(_CLEAN_SVG),
+        workspace="w1",
+        owner="u1",
+    ).insert()
+
+    await service.annotate_upload(_ctx("w1"), "lib-svg", "<script>alert(1)</script>")
+
+    doc = await FileUpload.find_one({"file_id": "lib-svg"})
+    assert doc.mime == "application/octet-stream"
