@@ -218,6 +218,10 @@ _KNOWN_ADDRESSABLE_KINDS = frozenset(
         "assignee",
         "backtest",
         "box",
+        # ``brand`` — the Growth reply-card tools (``growth_add_reply_cards`` and
+        # friends) take a required ``brand_id``. No prompt block lists Growth
+        # brands: the agent gets their ids from ``growth_get_today`` output.
+        "brand",
         "custom_scenario",
         "decision",
         # ``draft`` / ``icp`` / ``prospect`` — the /growth MCP verbs (#1807) take
