@@ -1,9 +1,9 @@
 [
   {
     "label": "growth_get_today stops needing growth:read, so a sites-only token reads Growth",
-    "file": "ee/pocketpaw_ee/cloud/public_mcp/server.py",
-    "find": "    \"growth_get_today\": \"growth:read\",",
-    "replace": "    \"growth_get_today\": \"sites:read\",",
+    "file": "ee/pocketpaw_ee/cloud/growth/social/commands.py",
+    "find": "        effect=\"read\",\n        scope=\"growth:read\",",
+    "replace": "        effect=\"read\",\n        scope=\"sites:read\",",
     "tests": [
       "tests/cloud/public_mcp/test_growth_today.py"
     ]
@@ -47,9 +47,9 @@
   },
   {
     "label": "growth_add_reply_cards needs only growth:read, so a read-only token adds cards",
-    "file": "ee/pocketpaw_ee/cloud/public_mcp/server.py",
-    "find": "    \"growth_add_reply_cards\": \"growth:write\",",
-    "replace": "    \"growth_add_reply_cards\": \"growth:read\",",
+    "file": "ee/pocketpaw_ee/cloud/growth/social/commands.py",
+    "find": "        effect=\"write\",\n        scope=\"growth:write\",",
+    "replace": "        effect=\"write\",\n        scope=\"growth:read\",",
     "tests": [
       "tests/cloud/public_mcp/test_growth_add_reply_cards.py"
     ]
@@ -120,9 +120,9 @@
   },
   {
     "label": "growth_update_watch_list needs only growth:read, so a read-only token edits the watch list",
-    "file": "ee/pocketpaw_ee/cloud/public_mcp/server.py",
-    "find": "    \"growth_update_watch_list\": \"growth:write\",",
-    "replace": "    \"growth_update_watch_list\": \"growth:read\",",
+    "file": "ee/pocketpaw_ee/cloud/growth/social/commands.py",
+    "find": "        effect=\"destructive\",\n        scope=\"growth:write\",",
+    "replace": "        effect=\"destructive\",\n        scope=\"growth:read\",",
     "tests": [
       "tests/cloud/public_mcp/test_growth_update_watch_list.py"
     ]
@@ -157,18 +157,18 @@
   },
   {
     "label": "the watch-list rate limit rises past 10 an hour",
-    "file": "ee/pocketpaw_ee/cloud/public_mcp/limits.py",
-    "find": "WATCH_EDITS_PER_HOUR = 10",
-    "replace": "WATCH_EDITS_PER_HOUR = 100",
+    "file": "ee/pocketpaw_ee/cloud/growth/social/commands.py",
+    "find": "            meter=DailyMeter.PUBLIC_MCP_WATCH_EDITS_HOUR,\n            cap=10,",
+    "replace": "            meter=DailyMeter.PUBLIC_MCP_WATCH_EDITS_HOUR,\n            cap=100,",
     "tests": [
       "tests/cloud/public_mcp/test_growth_update_watch_list.py"
     ]
   },
   {
     "label": "growth_update_watch_list is never rate-checked",
-    "file": "ee/pocketpaw_ee/cloud/public_mcp/limits.py",
-    "find": "PRECHECKED = frozenset({\"create_site\", \"edit_site\", \"growth_update_watch_list\"})",
-    "replace": "PRECHECKED = frozenset({\"create_site\", \"edit_site\"})",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/server.py",
+    "find": "            limit_check=lambda limit: limits.claim(pctx, limit),",
+    "replace": "            limit_check=None,",
     "tests": [
       "tests/cloud/public_mcp/test_growth_update_watch_list.py"
     ]
