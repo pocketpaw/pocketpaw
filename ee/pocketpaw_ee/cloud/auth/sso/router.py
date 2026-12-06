@@ -97,7 +97,15 @@ async def test_sso(
 
 
 def _error_redirect(reason: str) -> RedirectResponse:
-    return RedirectResponse(url=f"/auth/error?reason={quote(reason)}", status_code=302)
+    """Send a refusal back to the app's sign-in dialog with the reason.
+
+    Absolute, like social sign-in's: a relative target resolves against the
+    API origin in a split deploy, which is a dead end for the user.
+    """
+    from pocketpaw_ee.cloud.auth.social.service import frontend_base_url
+
+    base = frontend_base_url()
+    return RedirectResponse(url=f"{base}/?auth=signin&auth_error={quote(reason)}", status_code=302)
 
 
 @router.get("/auth/sso/{workspace_slug}/login")
