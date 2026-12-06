@@ -49,7 +49,7 @@ ERRORS = {
     "draft.not_editable": (
         "Only a draft that has not been proposed can be edited. Write a new draft instead."
     ),
-    "draft.illegal_transition": "That draft cannot be proposed now: it is already proposed or done.",
+    "draft.illegal_transition": "That draft cannot be proposed now: it was already proposed.",
     "Forbidden": "You do not have permission to do that in Growth in this workspace.",
 }
 

@@ -910,9 +910,9 @@ class McpListProspectsRequest(_BrandArgs):
     status: Annotated[ProspectStatus | None, BeforeValidator(_opt_text)] = Field(
         None, description="Filter by prospect lifecycle status (a READ filter)."
     )
-    source: Annotated[
-        Literal["clay", "directory", "manual"] | None, BeforeValidator(_opt_text)
-    ] = None
+    source: Annotated[Literal["clay", "directory", "manual"] | None, BeforeValidator(_opt_text)] = (
+        None
+    )
     q: _Text = Field(None, description="Search name/company/domain/brief.")
     sort: Annotated[
         Literal["newest", "oldest", "company", "tier"] | None, BeforeValidator(_opt_text)
@@ -946,9 +946,9 @@ class McpUpsertProspectRequest(_BrandArgs):
         ),
     )
     company: _Text = None
-    source: Annotated[
-        Literal["clay", "directory", "manual"] | None, BeforeValidator(_opt_text)
-    ] = Field(None, description="Where the prospect came from (default manual).")
+    source: Annotated[Literal["clay", "directory", "manual"] | None, BeforeValidator(_opt_text)] = (
+        Field(None, description="Where the prospect came from (default manual).")
+    )
     tier: Annotated[Literal["a", "b", "c", "unqualified"] | None, BeforeValidator(_opt_text)] = (
         Field(None, description="Qualification tier; a is the best fit.")
     )

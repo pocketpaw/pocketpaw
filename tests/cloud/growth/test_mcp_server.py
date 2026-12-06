@@ -551,9 +551,7 @@ class TestRoundTrips:
         with _identity("w1", admin_w1):
             page = _payload(await _handler("growth_list_prospects")({"limit": 3}))
             rest = _payload(
-                await _handler("growth_list_prospects")(
-                    {"limit": 3, "cursor": page["next_cursor"]}
-                )
+                await _handler("growth_list_prospects")({"limit": 3, "cursor": page["next_cursor"]})
             )
 
         assert page["showing"] == 3
