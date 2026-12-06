@@ -141,6 +141,8 @@ def test_a_feature_with_no_owned_list_is_placed_by_its_record_tasks_else_unknown
         ("stuck", {**OPEN, "labels": ["needs-human"], "mark": None}, REJECTED, [], "building", 1),
         ("stuck", {**OPEN, "mark": "mac"}, {"status": "running", "lead": {"stalls": 3}}, [], "", 1),
         ("stuck", OPEN, {"status": "failed"}, [], "building", 1),
+        # The decisions sweeper's TTL expiry is settled too, never still building.
+        ("stuck", OPEN, {"status": "expired"}, [], "building", 1),
         ("building", OPEN, {"status": "queued"}, [], "planned", 1),
         ("filed", OPEN, None, [], "planned", 1),
         ("planned", None, None, [], "planned", None),
