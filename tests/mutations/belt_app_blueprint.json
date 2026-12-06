@@ -146,8 +146,8 @@
   {
     "label": "a failed run reads as building",
     "file": "ee/pocketpaw_ee/cloud/belt/app_blueprint.py",
-    "find": "_SETTLED = {\"landed\", \"rejected\", \"failed\"}",
-    "replace": "_SETTLED = {\"landed\", \"rejected\"}",
+    "find": "_SETTLED = {\"landed\", \"rejected\", \"failed\", \"expired\"}",
+    "replace": "_SETTLED = {\"landed\", \"rejected\", \"expired\"}",
     "tests": [
       "tests/cloud/test_belt_app_blueprint.py"
     ]
