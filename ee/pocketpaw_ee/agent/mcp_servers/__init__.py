@@ -1,20 +1,9 @@
 """In-process MCP servers exposed to agent backends for cloud features.
 
-Updated: 2026-09-06 (feat/fx-mcp-server) — added ``fx.py`` (``pocketpaw_fx``).
-
-Updated: 2026-09-06 (BR-1, feat/browser-surface-server) — added ``browser.py``
-(``pocketpaw_browser``) to the listing below: the /browser surface's agentic
-browser. Unlike its siblings it is scoped by DENY as well as allow — every
+On the claude_agent_sdk backend, registry tools (BaseTool) never reach the
+agent, only MCP servers do, so anything the cloud chat agent must touch needs a
+server here. ``browser.py`` is scoped by DENY as well as allow: every
 non-BROWSER surface profile forbids its ids.
-
-Updated: 2026-07-28 (feat/growth-mcp) — added ``growth.py`` (``pocketpaw_growth``)
-to the listing below: the agent-facing /growth surface, read-and-propose only.
-
-Updated: 2026-06-11 (feat/fabric-instinct-mcp-providers) — added the server
-surface listing below, plus the two new read-only servers (``fabric.py`` /
-``instinct.py``). On the claude_agent_sdk backend, registry tools (BaseTool)
-never reach the agent — only MCP servers do — so anything the cloud chat agent
-must touch needs a server here.
 
 Each module here builds a Claude Agent SDK ``create_sdk_mcp_server`` and is
 surfaced to core via a ``pocketpaw.mcp_servers`` ``McpServerProvider`` entry-
@@ -45,7 +34,9 @@ Server surfaces (module → server name → tools):
   ``growth_create_draft`` / ``growth_update_draft`` (authoring writes), and
   ``growth_propose_send`` / ``growth_propose_send_batch`` (gated), plus the
   brand setup, Blueprint-draft, hunt, research and ``growth_audit`` tools the
-  ``growth-analyze`` skill drives (``GROWTH_TOOL_NAMES`` is the list). NOTHING
+  ``growth-analyze`` skill drives, and ``growth_get_today`` (read the reply
+  cards and X watch list; the public MCP tool's twin). ``GROWTH_TOOL_NAMES`` is
+  the list. NOTHING
   approves a Blueprint, NOTHING here sends, and nothing reaches the gate-owned
   draft statuses ``approved`` / ``sent``: the agent's reach ends at
   ``proposed``, a human approves in the Tray, and the dispatch worker sends

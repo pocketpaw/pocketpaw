@@ -245,8 +245,8 @@
   {
     "label": "DCR/CIMD client may skip resource",
     "file": "src/pocketpaw/api/v1/oauth2.py",
-    "find": "\"\"\"DCR/CIMD clients: bound to <issuer>/mcp and sites:* scopes only, owner or not.\"\"\"\n    if not client.untrusted:\n        return True\n    scopes = scope.split()\n    return (\n        resource == f\"{_issuer(request)}/mcp\"\n        and bool(scopes)\n        and all(s in SITES_SCOPES for s in scopes)\n    )",
-    "replace": "\"\"\"DCR/CIMD clients: bound to <issuer>/mcp and sites:* scopes only, owner or not.\"\"\"\n    if not client.untrusted:\n        return True\n    scopes = scope.split()\n    return (\n        resource in (None, f\"{_issuer(request)}/mcp\")\n        and bool(scopes)\n        and all(s in SITES_SCOPES for s in scopes)\n    )",
+    "find": "\"\"\"DCR/CIMD clients: bound to <issuer>/mcp and MCP scopes only, owner or not.\"\"\"\n    if not client.untrusted:\n        return True\n    scopes = scope.split()\n    return (\n        resource == f\"{_issuer(request)}/mcp\"\n        and bool(scopes)\n        and all(s in MCP_SCOPES for s in scopes)\n    )",
+    "replace": "\"\"\"DCR/CIMD clients: bound to <issuer>/mcp and MCP scopes only, owner or not.\"\"\"\n    if not client.untrusted:\n        return True\n    scopes = scope.split()\n    return (\n        resource in (None, f\"{_issuer(request)}/mcp\")\n        and bool(scopes)\n        and all(s in MCP_SCOPES for s in scopes)\n    )",
     "tests": [
       "tests/test_oauth_dcr.py"
     ]
@@ -254,8 +254,8 @@
   {
     "label": "DCR/CIMD client may get a non-sites scope",
     "file": "src/pocketpaw/api/v1/oauth2.py",
-    "find": "\"\"\"DCR/CIMD clients: bound to <issuer>/mcp and sites:* scopes only, owner or not.\"\"\"\n    if not client.untrusted:\n        return True\n    scopes = scope.split()\n    return (\n        resource == f\"{_issuer(request)}/mcp\"\n        and bool(scopes)\n        and all(s in SITES_SCOPES for s in scopes)\n    )",
-    "replace": "\"\"\"DCR/CIMD clients: bound to <issuer>/mcp and sites:* scopes only, owner or not.\"\"\"\n    if not client.untrusted:\n        return True\n    scopes = scope.split()\n    return (\n        resource == f\"{_issuer(request)}/mcp\"\n        and bool(scopes)\n    )",
+    "find": "\"\"\"DCR/CIMD clients: bound to <issuer>/mcp and MCP scopes only, owner or not.\"\"\"\n    if not client.untrusted:\n        return True\n    scopes = scope.split()\n    return (\n        resource == f\"{_issuer(request)}/mcp\"\n        and bool(scopes)\n        and all(s in MCP_SCOPES for s in scopes)\n    )",
+    "replace": "\"\"\"DCR/CIMD clients: bound to <issuer>/mcp and MCP scopes only, owner or not.\"\"\"\n    if not client.untrusted:\n        return True\n    scopes = scope.split()\n    return (\n        resource == f\"{_issuer(request)}/mcp\"\n        and bool(scopes)\n    )",
     "tests": [
       "tests/test_oauth_dcr.py"
     ]

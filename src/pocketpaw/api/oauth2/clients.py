@@ -5,7 +5,7 @@
 # endpoint use: a stored client (desktop or DCR) first, then, when the
 # client_id is an https URL, its metadata document. DCR and CIMD clients are
 # ``untrusted``: public (no secret, auth method ``none``), PKCE S256 only, and
-# limited to ``sites:*`` scopes; the route layer also requires their
+# limited to the MCP scopes (``sites:*``, ``growth:*``); the route layer also requires their
 # ``resource`` to be ``<issuer>/mcp``.
 #
 # CIMD documents are fetched only through ``pocketpaw.security``: the URL must
@@ -23,7 +23,7 @@ import json
 import time
 from urllib.parse import urlsplit
 
-from pocketpaw.api.oauth2.models import SITES_SCOPES, OAuthClient
+from pocketpaw.api.oauth2.models import MCP_SCOPES, OAuthClient
 from pocketpaw.api.oauth2.server import _valid_resource
 from pocketpaw.security.safe_fetch import SafeFetchError, safe_get_streamed
 from pocketpaw.security.url_validators import validate_external_url_strict
@@ -80,8 +80,10 @@ def validate_metadata(data: object) -> tuple[str, list[str]]:
     if data.get("token_endpoint_auth_method", "none") != "none":
         raise InvalidMetadata("invalid_client_metadata", "only public clients are supported")
     scope = data.get("scope", "")
-    if not isinstance(scope, str) or not set(scope.split()) <= set(SITES_SCOPES):
-        raise InvalidMetadata("invalid_client_metadata", "only sites:* scopes are supported")
+    if not isinstance(scope, str) or not set(scope.split()) <= set(MCP_SCOPES):
+        raise InvalidMetadata(
+            "invalid_client_metadata", "only sites:* and growth:* scopes are supported"
+        )
     return name.strip(), list(dict.fromkeys(uris))
 
 
@@ -135,7 +137,7 @@ async def _fetch_cimd(url: str) -> OAuthClient | None:
         client_id=url,
         client_name=name or (urlsplit(url).hostname or url),
         redirect_uris=uris,
-        allowed_scopes=list(SITES_SCOPES),
+        allowed_scopes=list(MCP_SCOPES),
         registration="cimd",
     )
 

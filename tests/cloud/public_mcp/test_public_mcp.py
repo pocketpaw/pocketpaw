@@ -390,7 +390,13 @@ async def test_protected_resource_metadata(oauth):
     assert r.json() == {
         "resource": RESOURCE,
         "authorization_servers": [BASE],
-        "scopes_supported": ["sites:read", "sites:write", "sites:publish"],
+        "scopes_supported": [
+            "sites:read",
+            "sites:write",
+            "sites:publish",
+            "growth:read",
+            "growth:write",
+        ],
         "bearer_methods_supported": ["header"],
         "resource_name": "Paw Sites",
     }

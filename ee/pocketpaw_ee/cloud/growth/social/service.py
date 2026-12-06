@@ -2034,6 +2034,93 @@ async def list_replies(
     return ReplyDraftListResponse(items=[_reply_to_response(_reply_to_domain(d)) for d in docs])
 
 
+TODAY_RECENT_WINDOW = timedelta(days=14)
+TODAY_PICK_A_BRAND = "This workspace has several Growth brands. Call again with a brand_id."
+_TODAY_RECENT_CAP = 1000
+
+
+async def _require_action(ctx: RequestContext, action: str) -> str:
+    """The caller's workspace once ``ctx.user_id`` holds ``action`` there; the
+    same RBAC check (role, then per-member override) the routes' guard runs.
+    For callers with no route guard in front (the MCP tools)."""
+    from pocketpaw_ee.cloud.models.user import User as _UserDoc
+    from pocketpaw_ee.guards import rbac
+    from pocketpaw_ee.guards.deps import check_workspace_action
+
+    workspace_id = _require_workspace(ctx)
+    try:
+        user = await _UserDoc.get(PydanticObjectId(ctx.user_id))
+    except Exception:  # noqa: BLE001 — a malformed id is no user
+        user = None
+    if user is None:
+        raise Forbidden("social.no_user", "Could not resolve the calling user")
+    try:
+        await check_workspace_action(user, workspace_id, action)
+    except rbac.Forbidden as exc:
+        raise Forbidden(exc.code, f"You do not have the {action} permission") from exc
+    return workspace_id
+
+
+async def get_today_for_agent(
+    ctx: RequestContext, profile_id: str | None = None, *, now: datetime | None = None
+) -> dict[str, Any]:
+    """Growth's reply-card day for an agent (the public and in-process MCP tools).
+
+    Always ``brands`` (id, name). With ``profile_id``, or when the workspace has
+    exactly one brand, also ``brand`` (several brands and no id add a ``note``
+    asking for one): its watch list, today's (UTC) cards and the
+    target post ids of cards made in the last 14 days. Read-only; needs
+    ``growth.read``; a foreign or unknown ``profile_id`` is NotFound."""
+    workspace_id = await _require_action(ctx, "growth.read")
+    docs = (
+        await _ProfileDoc.find({"workspace": workspace_id, "archived_at": None})
+        .sort([("createdAt", 1), ("_id", 1)])
+        .limit(PROFILE_LIST_LIMIT)
+        .to_list()
+    )
+    result: dict[str, Any] = {"brands": [{"id": str(d.id), "name": d.company_name} for d in docs]}
+    if profile_id is None and len(docs) != 1:
+        if docs:
+            result["note"] = TODAY_PICK_A_BRAND
+        return result
+    doc = await _require_profile_doc(workspace_id, profile_id) if profile_id else docs[0]
+    now = _aware(now or datetime.now(UTC))
+    cards = (
+        await _ReplyDoc.find(
+            {
+                "workspace": workspace_id,
+                "profile": str(doc.id),
+                "createdAt": {"$gte": now - TODAY_RECENT_WINDOW},
+            }
+        )
+        .sort([("createdAt", -1), ("_id", -1)])
+        .limit(_TODAY_RECENT_CAP)
+        .to_list()
+    )
+    day = _day_start(now)
+    result["brand"] = {
+        "id": str(doc.id),
+        "name": doc.company_name,
+        "watch": {
+            "handles": list(doc.reply_watch_handles),
+            "searches": list(doc.reply_queries),
+            "cards_per_day": doc.reply_cards_per_day,
+        },
+        "today": [
+            {
+                "target_url": c.target_url,
+                "author": c.author,
+                "status": c.status,
+                "origin": getattr(c, "origin", "cloud"),
+            }
+            for c in cards
+            if _aware(c.createdAt) >= day
+        ],
+        "recent_target_post_ids": [c.target_post_id for c in cards],
+    }
+    return result
+
+
 async def update_reply(
     ctx: RequestContext, reply_id: str, body: UpdateReplyRequest
 ) -> ReplyDraftResponse:

@@ -23,8 +23,11 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from urllib.parse import urlparse
 
-# Scopes for third-party (MCP) clients working with Paw Sites.
+# Scopes for third-party (MCP) clients. ``SITES_SCOPES`` is also what a client that
+# asks for no scope gets; Growth scopes are granted only when requested by name.
 SITES_SCOPES: tuple[str, ...] = ("sites:read", "sites:write", "sites:publish")
+GROWTH_SCOPES: tuple[str, ...] = ("growth:read", "growth:write")
+MCP_SCOPES: tuple[str, ...] = SITES_SCOPES + GROWTH_SCOPES
 
 _LOOPBACK = ("localhost", "127.0.0.1", "::1")
 
