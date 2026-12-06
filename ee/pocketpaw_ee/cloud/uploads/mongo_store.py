@@ -176,12 +176,15 @@ class MongoFileStore:
         )
         await doc.insert()
 
-    async def get_doc_scoped(self, file_id: str, workspace: str) -> FileUpload | None:
-        return await FileUpload.find_one(
-            FileUpload.file_id == file_id,
-            FileUpload.workspace == workspace,
-            FileUpload.deleted_at == None,  # noqa: E711
-        )
+    async def get_doc_scoped(
+        self, file_id: str, workspace: str, *, include_deleted: bool = False
+    ) -> FileUpload | None:
+        """The workspace's row for ``file_id``. ``include_deleted`` also matches
+        a tombstone: the FileDeleted subscriber reads the row after delete."""
+        query = [FileUpload.file_id == file_id, FileUpload.workspace == workspace]
+        if not include_deleted:
+            query.append(FileUpload.deleted_at == None)  # noqa: E711
+        return await FileUpload.find_one(*query)
 
     async def set_library_metadata(
         self,
