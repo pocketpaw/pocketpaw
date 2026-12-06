@@ -4,10 +4,11 @@
 # /growth rail set up a brand (create, analyze the site, seed and edit Blueprint
 # drafts), run hunts (define, preview, file the preview), work prospects
 # (research, draft, revise) and FILE the send for human approval, plus the
-# read-only ``growth_audit``, and the public MCP tools' twins ``growth_get_today``
-# (reply cards, watch list), ``growth_add_reply_cards`` (``origin="agent"`` cards a
-# person posts by hand) and ``growth_update_watch_list`` (handles and searches).
-# It stops there. The agent's procedure is the bundled ``growth-analyze`` skill.
+# read-only ``growth_audit``. The reply-card tools (``growth_get_today``,
+# ``growth_add_reply_cards``, ``growth_update_watch_list``) are catalog commands
+# declared in ``growth.social.commands`` and served through ``_commands.sdk_tools``,
+# the same declarations the public MCP serves. It stops there. The agent's
+# procedure is the bundled ``growth-analyze`` skill.
 #
 # THE LINE THAT MATTERS — the agent's reach ends at ``proposed``:
 #   * NO tool sends. Not one. The dispatch worker sends, and only after a human
@@ -1097,82 +1098,6 @@ async def _list_brands_handler(args: dict) -> dict:
     return _success_response(body)
 
 
-async def _get_today_handler(args: dict) -> dict:
-    """Same input and result as the public MCP's ``growth_get_today``: brands,
-    and for ``brand_id`` (or the only brand) its watch list and reply cards.
-    Takes an explicit ``brand_id``, not the bound brand, so both doors agree."""
-    gate = await _gate("growth_get_today", READ_ACTION)
-    if isinstance(gate, dict):
-        return gate
-    _ws, _user, ctx = gate
-
-    from pocketpaw_ee.cloud._core.errors import NotFound
-    from pocketpaw_ee.cloud.growth.social import service as social_service
-
-    try:
-        body = await social_service.get_today_for_agent(ctx, args.get("brand_id") or None)
-    except NotFound:
-        return _error_response("Brand not found.")
-    except Exception as exc:  # noqa: BLE001
-        return _service_error(exc, "read today's reply cards")
-    return _success_response(body)
-
-
-async def _add_reply_cards_handler(args: dict) -> dict:
-    """Same input and result as the public MCP's ``growth_add_reply_cards``: store
-    each card as a ``new`` reply card with ``origin="agent"``. Never posts."""
-    gate = await _gate("growth_add_reply_cards", WRITE_ACTION)
-    if isinstance(gate, dict):
-        return gate
-    _ws, _user, ctx = gate
-
-    from pocketpaw_ee.cloud._core.errors import NotFound
-    from pocketpaw_ee.cloud.growth.social import service as social_service
-
-    cards = args.get("cards")
-    try:
-        body = await social_service.add_agent_reply_cards(
-            ctx, str(args.get("brand_id") or ""), cards if isinstance(cards, list) else []
-        )
-    except NotFound:
-        return _error_response("Brand not found.")
-    except Exception as exc:  # noqa: BLE001
-        return _service_error(exc, "add reply cards")
-    return _success_response(body)
-
-
-async def _update_watch_list_handler(args: dict) -> dict:
-    """Same input and result as the public MCP's ``growth_update_watch_list``:
-    removes, then adds, X handles and saved searches on one brand. No rate limit
-    here (the public door has one)."""
-    gate = await _gate("growth_update_watch_list", WRITE_ACTION)
-    if isinstance(gate, dict):
-        return gate
-    _ws, _user, ctx = gate
-
-    from pocketpaw_ee.cloud._core.errors import NotFound
-    from pocketpaw_ee.cloud.growth.social import service as social_service
-
-    def _list(key: str) -> list:
-        value = args.get(key)
-        return value if isinstance(value, list) else []
-
-    try:
-        body = await social_service.update_agent_watch_list(
-            ctx,
-            str(args.get("brand_id") or ""),
-            add_handles=_list("add_handles"),
-            remove_handles=_list("remove_handles"),
-            add_searches=_list("add_searches"),
-            remove_searches=_list("remove_searches"),
-        )
-    except NotFound:
-        return _error_response("Brand not found.")
-    except Exception as exc:  # noqa: BLE001
-        return _service_error(exc, "update the watch list")
-    return _success_response(body)
-
-
 async def _create_brand_handler(args: dict) -> dict:
     gate = await _gate("growth_create_brand", WRITE_ACTION)
     if isinstance(gate, dict):
@@ -2063,86 +1988,6 @@ def _build_tools() -> list[Any] | None:
         return await _list_brands_handler(args)
 
     @tool(
-        "growth_get_today",
-        (
-            "Read-only. List the Growth brands; for one brand (`brand_id`, or the "
-            "only brand) also its X watch list (handles, searches, cards_per_day), "
-            "today's reply cards (target_url, author, status, origin) and "
-            "`recent_target_post_ids`, the posts that got a card in the last 14 "
-            "days. Several brands and no `brand_id` returns the list and a note."
-        ),
-        {
-            "type": "object",
-            "properties": {"brand_id": {"type": "string", "minLength": 1}},
-            "additionalProperties": False,
-        },
-    )
-    async def growth_get_today(args):  # type: ignore[no-untyped-def]
-        return await _get_today_handler(args)
-
-    @tool(
-        "growth_add_reply_cards",
-        (
-            "Add X posts worth replying to as reply cards on a brand's Growth Today "
-            "(stored as `new`, origin `agent`; a person posts each one by hand, this "
-            "never posts). Each card: `post_url` (https x.com status URL), `author`, "
-            "`gist` (what the post says), `angle` (why and how to reply), optional "
-            "`draft_text` (checked like any reply). Returns `added`, "
-            "`skipped_duplicate` (the post already has a card) and `rejected` "
-            "(post_url, reason). At most 20 cards a call and 40 a day per brand."
-        ),
-        {
-            "type": "object",
-            "properties": {
-                "brand_id": {"type": "string", "minLength": 1},
-                "cards": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "post_url": {"type": "string"},
-                            "author": {"type": "string"},
-                            "gist": {"type": "string"},
-                            "angle": {"type": "string"},
-                            "draft_text": {"type": "string"},
-                        },
-                        "required": ["post_url", "author", "gist", "angle"],
-                    },
-                },
-            },
-            "required": ["brand_id", "cards"],
-            "additionalProperties": False,
-        },
-    )
-    async def growth_add_reply_cards(args):  # type: ignore[no-untyped-def]
-        return await _add_reply_cards_handler(args)
-
-    @tool(
-        "growth_update_watch_list",
-        (
-            "Add or remove the X handles and saved X searches a brand watches for "
-            "reply cards. Removes apply before adds; handles lose a leading @ and are "
-            "stored lowercase. At most 50 handles and 5 searches (200 chars each). "
-            "Returns `handles` and `searches` after the change, `over_cap` (adds past "
-            "a cap, not saved) and `invalid` (malformed entries, not saved). Never posts."
-        ),
-        {
-            "type": "object",
-            "properties": {
-                "brand_id": {"type": "string", "minLength": 1},
-                "add_handles": {"type": "array", "items": {"type": "string"}},
-                "remove_handles": {"type": "array", "items": {"type": "string"}},
-                "add_searches": {"type": "array", "items": {"type": "string"}},
-                "remove_searches": {"type": "array", "items": {"type": "string"}},
-            },
-            "required": ["brand_id"],
-            "additionalProperties": False,
-        },
-    )
-    async def growth_update_watch_list(args):  # type: ignore[no-untyped-def]
-        return await _update_watch_list_handler(args)
-
-    @tool(
         "growth_create_brand",
         (
             "Create a new Growth brand for a project (company name, optional "
@@ -2337,11 +2182,13 @@ def _build_tools() -> list[Any] | None:
     async def growth_audit(args):  # type: ignore[no-untyped-def]
         return await _audit_handler(args)
 
+    from pocketpaw_ee.cloud.growth.social.commands import COMMANDS as REPLY_CARD_COMMANDS
+
+    from ._commands import sdk_tools
+
     return [
         growth_list_brands,
-        growth_get_today,
-        growth_add_reply_cards,
-        growth_update_watch_list,
+        *sdk_tools(REPLY_CARD_COMMANDS, SERVER_NAME),
         growth_create_brand,
         growth_analyze_website,
         growth_get_blueprint,
