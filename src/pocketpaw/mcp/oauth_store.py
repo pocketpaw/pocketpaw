@@ -1,9 +1,11 @@
 """MCP OAuth Token Storage — file-based persistence for MCP OAuth tokens.
 
 Implements the MCP SDK's ``TokenStorage`` protocol for persisting OAuth tokens
-and client registration info to ``~/.pocketpaw/mcp_oauth/{server_name}.json``.
-
-Created: 2026-02-17
+and client registration info to ``~/.pocketpaw/mcp_oauth/{server_name}.json``
+(chmod 0600). Also keeps when the tokens were saved (so a later process can
+tell an expired access token from a live one and refresh it), small extra
+values such as discovered OAuth metadata, and can delete the whole file.
+Token values are never logged.
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ import json
 import logging
 import os
 import stat
+import time
 from pathlib import Path
 
 from pocketpaw.config import get_config_dir
@@ -47,7 +50,10 @@ class MCPTokenStorage:
             return {}
 
     def _save(self, data: dict) -> None:
-        self._path.write_text(json.dumps(data, indent=2))
+        # Created 0600 so the tokens are never readable by others, not even briefly.
+        fd = os.open(self._path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(json.dumps(data, indent=2))
         try:
             os.chmod(self._path, stat.S_IRUSR | stat.S_IWUSR)
         except OSError:
@@ -71,6 +77,7 @@ class MCPTokenStorage:
         """Store OAuth tokens."""
         data = self._load()
         data["tokens"] = tokens.model_dump()
+        data["tokens_saved_at"] = time.time()
         self._save(data)
         logger.debug("Saved MCP OAuth tokens for %s", self._server_name)
 
@@ -106,3 +113,29 @@ class MCPTokenStorage:
         data["client_info"] = client_info.model_dump(mode="json")
         self._save(data)
         logger.debug("Saved MCP OAuth client info for %s", self._server_name)
+
+    def token_expiry_time(self) -> float | None:
+        """Epoch seconds the stored access token expires, if known."""
+        data = self._load()
+        expires_in = (data.get("tokens") or {}).get("expires_in")
+        saved_at = data.get("tokens_saved_at")
+        if expires_in is None or saved_at is None:
+            return None
+        return float(saved_at) + float(expires_in)
+
+    def get_value(self, key: str):
+        """An extra value stored beside the tokens (e.g. discovered metadata)."""
+        return self._load().get(key)
+
+    def set_value(self, key: str, value) -> None:
+        data = self._load()
+        data[key] = value
+        self._save(data)
+
+    def clear(self) -> bool:
+        """Delete everything stored for this server. True if a file was removed."""
+        try:
+            self._path.unlink()
+            return True
+        except FileNotFoundError:
+            return False
