@@ -8,6 +8,15 @@ with register's 400 ``REGISTER_INVALID_PASSWORD`` shape). Both, and the
 MFA-gated login overrides, are registered BEFORE the fastapi-users
 sub-routers, because route order is the override.
 
+Every password-backed session is minted by ``_finish_password_login``, which
+refuses with 403 ``auth.sso_enforced`` when a workspace the user belongs to (and
+does not own) enforces SSO. The two login routes also run that check before
+handing out an MFA pending token, so nobody is asked for a code they cannot use,
+and the MFA challenge runs it before verifying the code, so a refused login
+never spends a backup code.
+The SSO callback, social sign-in and guest mint do not go through it; API keys
+and sessions that already exist are not re-checked.
+
 ``password_signup_open`` (settings) gates the two password sign-up doors,
 /auth/register and /auth/guest/upgrade: while False both answer 403
 ``auth.password_signup_closed`` and social sign-in is the only way in. Login
@@ -121,6 +130,49 @@ async def _authenticate_or_400(
     return user
 
 
+async def _refuse_if_sso_enforced(user: Any) -> None:
+    """403 when a workspace this user is in (and does not own) enforces SSO.
+
+    Fails closed with the shared check: an unreadable workspace lookup refuses.
+    A password login needs the same Mongo for the user row and the session row,
+    so failing closed costs nothing an outage had not already taken.
+    """
+    # Imported here: ``auth.social`` pulls in its router, which imports from
+    # this package while this module is still loading.
+    from pocketpaw_ee.cloud.auth.social import domain as social_domain
+    from pocketpaw_ee.cloud.auth.social import service as social_service
+
+    if await social_service._sso_enforced_for(user, exempt_owner=True):
+        raise Forbidden(
+            social_domain.REFUSE_SSO_ENFORCED,
+            "Your workspace requires signing in through its identity provider. "
+            "Use single sign-on instead of a password.",
+        )
+
+
+async def _finish_password_login(
+    backend: Any, user: Any, request: Request, manager: UserManager
+) -> Response:
+    """The one place a password (or password + MFA) login becomes a session."""
+    await _refuse_if_sso_enforced(user)
+    response = await _mint_and_record(backend, user, request)
+    await manager.on_after_login(user, request, response)
+    return response
+
+
+async def _password_login(
+    backend: Any, credentials: OAuth2PasswordRequestForm, request: Request, manager: UserManager
+) -> Response:
+    user = await _authenticate_or_400(credentials, manager)
+    if user.mfa_enabled:
+        # Checked here too so an SSO-only member is told now, not after typing
+        # a code. ``_finish_password_login`` re-checks at the challenge.
+        await _refuse_if_sso_enforced(user)
+        token, _ = mint_mfa_pending(str(user.id))
+        return JSONResponse({"mfa_required": True, "mfa_token": token})
+    return await _finish_password_login(backend, user, request, manager)
+
+
 def _current_jti(request: Request) -> str | None:
     token = request.cookies.get("paw_auth")
     if not token:
@@ -143,14 +195,7 @@ async def login_cookie(
     credentials: OAuth2PasswordRequestForm = Depends(),
     manager: UserManager = Depends(get_user_manager),
 ):
-    user = await _authenticate_or_400(credentials, manager)
-    if user.mfa_enabled:
-        token, _ = mint_mfa_pending(str(user.id))
-        return JSONResponse({"mfa_required": True, "mfa_token": token})
-
-    response = await _mint_and_record(cookie_backend, user, request)
-    await manager.on_after_login(user, request, response)
-    return response
+    return await _password_login(cookie_backend, credentials, request, manager)
 
 
 @router.post("/auth/bearer/login", name="auth:bearer.login.mfa-gated")
@@ -159,14 +204,7 @@ async def login_bearer(
     credentials: OAuth2PasswordRequestForm = Depends(),
     manager: UserManager = Depends(get_user_manager),
 ):
-    user = await _authenticate_or_400(credentials, manager)
-    if user.mfa_enabled:
-        token, _ = mint_mfa_pending(str(user.id))
-        return JSONResponse({"mfa_required": True, "mfa_token": token})
-
-    response = await _mint_and_record(bearer_backend, user, request)
-    await manager.on_after_login(user, request, response)
-    return response
+    return await _password_login(bearer_backend, credentials, request, manager)
 
 
 class _MfaChallengeRequest(BaseModel):
@@ -200,6 +238,10 @@ async def mfa_challenge(
     if not user.is_active or not user.mfa_enabled:
         raise HTTPException(status_code=401, detail="invalid_mfa_token")
 
+    # Before the code is checked: a backup code is single-use, and a login that
+    # is going to be refused must not spend one.
+    await _refuse_if_sso_enforced(user)
+
     ok = False
     if user.mfa_totp_secret and mfa_service.verify_totp(user.mfa_totp_secret, body.code):
         ok = True
@@ -210,9 +252,7 @@ async def mfa_challenge(
     if not ok:
         raise HTTPException(status_code=401, detail="mfa_invalid_code")
 
-    response = await _mint_and_record(cookie_backend, user, request)
-    await manager.on_after_login(user, request, response)
-    return response
+    return await _finish_password_login(cookie_backend, user, request, manager)
 
 
 # ---------------------------------------------------------------------------
