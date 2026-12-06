@@ -1,0 +1,94 @@
+[
+  {
+    "label": "(a) an external effect is allowed without Instinct approval",
+    "file": "ee/pocketpaw_ee/cloud/_core/commands.py",
+    "find": "if self.effect == \"external\" and self.approval != \"instinct\":",
+    "replace": "if self.effect == \"external\" and self.approval == \"never\":",
+    "tests": [
+      "tests/cloud/test_mcp_catalog.py"
+    ]
+  },
+  {
+    "label": "(b) a command may take workspace_id",
+    "file": "ee/pocketpaw_ee/cloud/_core/commands.py",
+    "find": "if \"workspace_id\" in self.input.model_fields:",
+    "replace": "if \"workspace_id\" in ():",
+    "tests": [
+      "tests/cloud/test_mcp_catalog.py"
+    ]
+  },
+  {
+    "label": "(c) a public write needs no limit",
+    "file": "ee/pocketpaw_ee/cloud/_core/commands.py",
+    "find": "if \"public\" in self.doors and self.effect != \"read\" and self.limit is None:",
+    "replace": "if \"public\" in self.doors and self.effect != \"read\" and self.limit is None and False:",
+    "tests": [
+      "tests/cloud/test_mcp_catalog.py"
+    ]
+  },
+  {
+    "label": "(d) run_command skips the scope check",
+    "file": "ee/pocketpaw_ee/cloud/_core/commands.py",
+    "find": "    if scopes is not None and cmd.scope not in scopes:",
+    "replace": "    if False:",
+    "tests": [
+      "tests/cloud/test_mcp_catalog.py"
+    ]
+  },
+  {
+    "label": "(e1) run_command never claims the limit",
+    "file": "ee/pocketpaw_ee/cloud/_core/commands.py",
+    "find": "    if cmd.limit is not None and limit_check is not None:",
+    "replace": "    if False:",
+    "tests": [
+      "tests/cloud/test_mcp_catalog.py",
+      "tests/cloud/public_mcp/test_catalog_commands.py"
+    ]
+  },
+  {
+    "label": "(e2) run_command claims the limit twice",
+    "file": "ee/pocketpaw_ee/cloud/_core/commands.py",
+    "find": "        refusal = await limit_check(cmd.limit)\n",
+    "replace": "        await limit_check(cmd.limit)\n        refusal = await limit_check(cmd.limit)\n",
+    "tests": [
+      "tests/cloud/test_mcp_catalog.py",
+      "tests/cloud/public_mcp/test_catalog_commands.py"
+    ]
+  },
+  {
+    "label": "(e3) the limit is claimed before validation, so a malformed call spends quota",
+    "file": "ee/pocketpaw_ee/cloud/_core/commands.py",
+    "find": "    try:\n        body = cmd.input.model_validate(args)\n    except ValidationError as exc:\n        return Outcome(\"invalid\", message=_invalid(exc))\n    if cmd.limit is not None and limit_check is not None:\n        refusal = await limit_check(cmd.limit)\n        if refusal:\n            return Outcome(\"limited\", message=refusal)\n",
+    "replace": "    if cmd.limit is not None and limit_check is not None:\n        refusal = await limit_check(cmd.limit)\n        if refusal:\n            return Outcome(\"limited\", message=refusal)\n    try:\n        body = cmd.input.model_validate(args)\n    except ValidationError as exc:\n        return Outcome(\"invalid\", message=_invalid(exc))\n",
+    "tests": [
+      "tests/cloud/test_mcp_catalog.py"
+    ]
+  },
+  {
+    "label": "(f) the agent adapter drops record_tool_call",
+    "file": "ee/pocketpaw_ee/agent/mcp_servers/_commands.py",
+    "find": "    record_tool_call(\n        workspace_id=workspace_id,",
+    "replace": "    (lambda **_: None)(\n        workspace_id=workspace_id,",
+    "tests": [
+      "tests/cloud/test_mcp_catalog.py"
+    ]
+  },
+  {
+    "label": "(g) an untrusted client falls back to its stored allowed_scopes",
+    "file": "src/pocketpaw/api/oauth2/server.py",
+    "find": "allowed = set(MCP_SCOPES if client.untrusted else client.allowed_scopes)",
+    "replace": "allowed = set(client.allowed_scopes)",
+    "tests": [
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "(h) the public door's catalog limit check claims nothing",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/limits.py",
+    "find": "    return await _claim_all([(*subject, limit.meter, limit.cap, bucket, message)])",
+    "replace": "    return None",
+    "tests": [
+      "tests/cloud/public_mcp/test_catalog_commands.py"
+    ]
+  }
+]

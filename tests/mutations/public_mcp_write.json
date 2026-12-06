@@ -506,8 +506,8 @@
   {
     "label": "publish quota spent before the site lookup",
     "file": "ee/pocketpaw_ee/cloud/public_mcp/limits.py",
-    "find": "PRECHECKED = frozenset({\"create_site\", \"edit_site\", \"growth_update_watch_list\"})",
-    "replace": "PRECHECKED = frozenset({\"create_site\", \"edit_site\", \"growth_update_watch_list\", \"publish_site\"})",
+    "find": "PRECHECKED = frozenset({\"create_site\", \"edit_site\"})",
+    "replace": "PRECHECKED = frozenset({\"create_site\", \"edit_site\", \"publish_site\"})",
     "tests": [
       "tests/cloud/public_mcp/test_limits_and_safety.py"
     ]
