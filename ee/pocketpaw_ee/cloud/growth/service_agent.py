@@ -55,6 +55,10 @@ _AUDIT_DRAFT_SCAN = 1000
 
 NO_BRAND_MESSAGE = "No Growth brand is active. Open Growth and pick a brand, or say which brand."
 NO_BRANDS_MESSAGE = "This workspace has no Growth brand yet. Create one with growth_create_brand."
+UNBRANDED_PROSPECT_MESSAGE = (
+    "That prospect has no Growth brand and this workspace has several, so the "
+    "draft has nowhere to go. Give the prospect a brand in Paw OS, then try again."
+)
 _OTHER_BRAND_MESSAGE = (
     "{what} belongs to another Growth brand, so it was left alone. Switch to "
     "that brand in Growth to work on it."
@@ -223,17 +227,23 @@ def prospect_row(p: Any) -> dict[str, Any]:
 
 
 def prospect_full(p: Any) -> dict[str, Any]:
+    """One prospect in full. The brief and research may be web-derived, so they
+    always come back wrapped, whichever tool or door returns the row."""
     return {
         **prospect_row(p),
-        "research_brief": p.research_brief,
         "emails": list(p.emails),
         "linkedin_url": p.linkedin_url,
         "whatsapp_number": p.whatsapp_number,
         "opted_in": p.opted_in,
-        "research": p.research.model_dump() if p.research is not None else None,
         "researched_at": p.researched_at,
         "created_at": p.created_at,
         "updated_at": p.updated_at,
+        **untrusted(
+            {
+                "research_brief": p.research_brief,
+                "research": p.research.model_dump() if p.research is not None else None,
+            }
+        ),
     }
 
 
@@ -395,7 +405,7 @@ async def linkedin_queue(ctx: Any, body: Any) -> dict[str, Any]:
                 "prospect_company": item.prospect_company,
                 "linkedin_url": item.linkedin_url,
                 "tier": item.tier,
-                "research_brief": item.research_brief,
+                "untrusted_web_content": {"research_brief": item.research_brief},
             }
             for item in items
         ],
@@ -403,7 +413,7 @@ async def linkedin_queue(ctx: Any, body: Any) -> dict[str, Any]:
         "note": (
             "LinkedIn sending is MANUAL by design: there is no API integration "
             "and no tool that sends. A human copies these and sends them, then "
-            "marks them sent."
+            "marks them sent. " + UNTRUSTED_NOTE
         ),
     }
     return _brand_note(result, brand, count)
@@ -468,7 +478,13 @@ async def create_draft(ctx: Any, body: Any) -> dict[str, Any]:
     from pocketpaw_ee.cloud.growth.dto import CreateDraftRequest
 
     prospect = await service.get(ctx, body.prospect_id)
-    brand = await _write_brand(ctx, None, prospect.profile_id)
+    try:
+        brand = await _write_brand(ctx, None, prospect.profile_id)
+    except PreconditionFailed as exc:
+        # The tool takes no brand_id, so "say which brand" is not an option here.
+        if exc.code != "growth.no_brand":
+            raise
+        raise PreconditionFailed("growth.unbranded_prospect", UNBRANDED_PROSPECT_MESSAGE) from exc
     if brand and prospect.profile_id and prospect.profile_id != brand:
         raise ConflictError("growth.other_brand", _OTHER_BRAND_MESSAGE.format(what="That prospect"))
     request = _dto(
@@ -677,13 +693,7 @@ async def research_prospect(ctx: Any, body: Any) -> dict[str, Any]:
         prospect = await service.research_prospect(ctx, body.prospect_id)
     except CloudError as exc:
         raise _hinted(exc, _RUNNING_HINT) from exc
-    row = prospect_full(prospect)
-    row["untrusted_web_content"] = {
-        "research_brief": row.pop("research_brief"),
-        "research": row.pop("research"),
-    }
-    row["note"] = UNTRUSTED_NOTE
-    return {"ok": True, "prospect": row}
+    return {"ok": True, "prospect": prospect_full(prospect)}
 
 
 async def draft_prospect(ctx: Any, body: Any) -> dict[str, Any]:

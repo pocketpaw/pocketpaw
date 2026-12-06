@@ -44,6 +44,10 @@ ERRORS = {
         "(growth_get_today lists them)."
     ),
     "growth.no_brands": "This workspace has no Growth brand yet. Create one in Paw OS first.",
+    "growth.unbranded_prospect": (
+        "That prospect has no Growth brand and this workspace has several. "
+        "Give the prospect a brand in Paw OS, then try again."
+    ),
     "growth.other_brand": "That belongs to another Growth brand, so it was left alone.",
     "growth.invalid": "Those arguments were not accepted. Check the fields and try again.",
     "draft.not_editable": (

@@ -411,7 +411,10 @@ class TestRoundTrips:
         assert "research_brief" not in row
         assert "emails" not in row
 
-        assert fetched["prospect"]["research_brief"].startswith("Booking flow")
+        # The brief may be web-derived, so it comes back wrapped as data.
+        brief = fetched["prospect"]["untrusted_web_content"]["research_brief"]
+        assert brief.startswith("Booking flow")
+        assert "research_brief" not in fetched["prospect"]
         assert fetched["drafts"] == []
 
     @pytest.mark.asyncio
@@ -453,7 +456,7 @@ class TestRoundTrips:
         assert enriched["emails"] == ["sam@acme-dental.com"]
         assert enriched["status"] == "drafted"  # not reset
         assert enriched["name"] == "Sam Founder"  # not blanked
-        assert enriched["research_brief"].startswith("Booking flow")
+        assert enriched["untrusted_web_content"]["research_brief"].startswith("Booking flow")
         assert enriched["tier"] == "a"
 
     @pytest.mark.asyncio
