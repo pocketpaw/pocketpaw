@@ -188,6 +188,7 @@ class TestTheGateHolds:
             "growth_research_prospect",
             "growth_draft_prospect",
             "growth_audit",
+            "growth_get_today",
         }
         assert set(growth_mcp.GROWTH_TOOL_NAMES) == {t.name for t in tools}
         assert set(growth_mcp.GROWTH_TOOL_IDS) == {
@@ -1548,3 +1549,90 @@ class TestAfterReview:
             denied = _payload(await growth_mcp._create_brand_handler({"company_name": "Nope"}))
         assert denied["denied"] is True
         assert await SocialProfile.find({"workspace": "w1"}).count() == 0
+
+
+# ---------------------------------------------------------------------------
+# growth_get_today — the public MCP tool's in-process twin
+# ---------------------------------------------------------------------------
+
+
+async def _reply_card(workspace: str, profile: str, post_id: str, age_days: float) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from pocketpaw_ee.cloud.models.reply_draft import ReplyDraft
+
+    doc = ReplyDraft(workspace=workspace, profile=profile, target_post_id=post_id)
+    await doc.insert()
+    when = datetime.now(UTC) - timedelta(days=age_days)
+    await ReplyDraft.get_pymongo_collection().update_one(
+        {"_id": doc.id}, {"$set": {"createdAt": when}}
+    )
+    stored = await ReplyDraft.get_pymongo_collection().find_one({"_id": doc.id})
+    assert abs((stored["createdAt"].replace(tzinfo=UTC) - when).total_seconds()) < 1
+
+
+class TestGetToday:
+    @pytest.mark.asyncio
+    async def test_returns_the_public_shape_for_an_agent(self, mongo_db, member_w1):
+        brand = await _new_brand("w1", "Bakery")
+        await _reply_card("w1", brand, "today", 0)
+
+        with _identity("w1", member_w1):
+            body = _payload(await growth_mcp._get_today_handler({}))
+
+        assert body["brands"] == [{"id": brand, "name": "Bakery"}]
+        assert body["brand"]["watch"] == {"handles": [], "searches": [], "cards_per_day": 15}
+        assert body["brand"]["today"] == [
+            {"target_url": "", "author": "", "status": "new", "origin": "cloud"}
+        ]
+        assert body["brand"]["recent_target_post_ids"] == ["today"]
+
+    @pytest.mark.asyncio
+    async def test_recent_ids_cover_14_days_only(self, mongo_db, member_w1):
+        brand = await _new_brand("w1", "Bakery")
+        await _reply_card("w1", brand, "d13", 13)
+        await _reply_card("w1", brand, "d15", 15)
+        await _reply_card("w1", brand, "d2", 2)
+
+        with _identity("w1", member_w1):
+            body = _payload(await growth_mcp._get_today_handler({"brand_id": brand}))
+
+        assert body["brand"]["recent_target_post_ids"] == ["d2", "d13"]
+        assert body["brand"]["today"] == []
+
+    @pytest.mark.asyncio
+    async def test_foreign_brand_is_not_found(self, mongo_db, member_w1):
+        await _new_brand("w1", "Mine")
+        foreign = await _new_brand("w2", "Theirs")
+        with _identity("w1", member_w1):
+            text = _error_text(await growth_mcp._get_today_handler({"brand_id": foreign}))
+        assert "not found" in text.lower()
+
+    @pytest.mark.asyncio
+    async def test_denied_without_growth_read(self, mongo_db, admin_w2):
+        """``admin_w2`` holds no role in ``w1``, so ``growth.read`` there is denied."""
+        await _new_brand("w1", "Bakery")
+        with _identity("w1", admin_w2):
+            denial = _payload(await growth_mcp._get_today_handler({}))
+        assert denial["ok"] is False and denial["denied"] is True
+        assert "Bakery" not in json.dumps(denial)
+
+    @pytest.mark.asyncio
+    async def test_service_refuses_without_growth_read(self, mongo_db, admin_w2):
+        """The service checks ``growth.read`` itself, so the public door is covered
+        even with no gate in front of it."""
+        from datetime import UTC, datetime
+
+        from pocketpaw_ee.cloud._core.context import RequestContext, ScopeKind
+        from pocketpaw_ee.cloud._core.errors import Forbidden
+        from pocketpaw_ee.cloud.growth.social import service as social_service
+
+        ctx = RequestContext(
+            user_id=admin_w2,
+            workspace_id="w1",
+            request_id="t",
+            scope=ScopeKind.WORKSPACE,
+            started_at=datetime.now(UTC),
+        )
+        with pytest.raises(Forbidden):
+            await social_service.get_today_for_agent(ctx)

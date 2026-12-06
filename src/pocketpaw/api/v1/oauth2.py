@@ -8,14 +8,15 @@
 # Clients come from ``resolve_client``: built-in (desktop), self-registered via
 # ``POST /oauth/register`` (RFC 7591, public, per-IP limited by
 # POCKETPAW_OAUTH_DCR_PER_HOUR) or a CIMD https URL. DCR/CIMD clients are
-# untrusted: ``resource`` must be ``<issuer>/mcp``, only ``sites:*`` scopes, a
-# missing scope means all three sites scopes, and consent marks them unverified
+# untrusted: ``resource`` must be ``<issuer>/mcp``, only ``sites:*`` and
+# ``growth:*`` scopes (``MCP_SCOPES``), a missing scope means the three sites
+# scopes (Growth only when asked for by name), and consent marks them unverified
 # with the redirect host (DCR) or document domain (CIMD). Each registration is
 # audited (client_id, IP bucket, name length), never the metadata itself.
 #
 # Consent needs a signed-in principal: the owner (``full_access``) or a cloud
-# user from the EE auth bridge. Non-full-access users may only grant ``sites:*``
-# scopes bound to ``<issuer>/mcp``. The page carries a single-use HMAC CSRF token
+# user from the EE auth bridge. Non-full-access users may only grant MCP scopes
+# bound to ``<issuer>/mcp``. The page carries a single-use HMAC CSRF token
 # over the principal and every field.
 #
 # MCP requests (``resource == <issuer>/mcp``) get three extras through optional
@@ -57,7 +58,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import ValidationError
 
 from pocketpaw.api.oauth2.clients import InvalidMetadata, resolve_client, validate_metadata
-from pocketpaw.api.oauth2.models import SITES_SCOPES, OAuthClient
+from pocketpaw.api.oauth2.models import MCP_SCOPES, SITES_SCOPES, OAuthClient
 from pocketpaw.api.v1.schemas.oauth2 import RevokeRequest, TokenRequest
 from pocketpaw.public_url import DEFAULT_PUBLIC_BASE_URL, public_base_url
 
@@ -91,7 +92,7 @@ async def authorization_server_metadata(request: Request):
         "grant_types_supported": ["authorization_code", "refresh_token"],
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["none"],
-        "scopes_supported": list(SITES_SCOPES),
+        "scopes_supported": list(MCP_SCOPES),
         "authorization_response_iss_parameter_supported": True,
     }
 
@@ -128,6 +129,8 @@ SCOPE_WORDS = {
     "sites:read": "See your sites",
     "sites:write": "Build and edit your sites",
     "sites:publish": "Publish sites to the web",
+    "growth:read": "Read your Growth brands and reply cards",
+    "growth:write": "Add reply cards and edit who you watch",
 }
 _AUTHORIZE_PATH = "/api/v1/oauth/authorize"
 
@@ -226,26 +229,26 @@ def _principal(request: Request) -> _Who | None:
 
 
 def _grant_allowed(request: Request, who: _Who, scope: str, resource: str | None) -> bool:
-    """Non-owners may only grant sites:* scopes bound to this server's /mcp."""
+    """Non-owners may only grant MCP (sites:*, growth:*) scopes bound to this server's /mcp."""
     if who.full_access:
         return True
     scopes = scope.split()
     return (
         resource == f"{_issuer(request)}/mcp"
         and bool(scopes)
-        and all(s in SITES_SCOPES for s in scopes)
+        and all(s in MCP_SCOPES for s in scopes)
     )
 
 
 def _untrusted_ok(request: Request, client: OAuthClient, scope: str, resource: str | None) -> bool:
-    """DCR/CIMD clients: bound to <issuer>/mcp and sites:* scopes only, owner or not."""
+    """DCR/CIMD clients: bound to <issuer>/mcp and MCP scopes only, owner or not."""
     if not client.untrusted:
         return True
     scopes = scope.split()
     return (
         resource == f"{_issuer(request)}/mcp"
         and bool(scopes)
-        and all(s in SITES_SCOPES for s in scopes)
+        and all(s in MCP_SCOPES for s in scopes)
     )
 
 
@@ -783,7 +786,7 @@ async def register_client(request: Request):
         client_id=f"dcr_{secrets.token_urlsafe(24)}",
         client_name=name or "Unnamed app",
         redirect_uris=uris,
-        allowed_scopes=list(SITES_SCOPES),
+        allowed_scopes=list(MCP_SCOPES),
         registration="dcr",
     )
     if not await get_oauth_server().storage.register_client(client):

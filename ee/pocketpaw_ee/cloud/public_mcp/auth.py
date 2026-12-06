@@ -3,7 +3,8 @@
 # A caller presents a ``ppat_`` access token from our OAuth server. It is accepted
 # only when the stored record is live, was issued FOR this resource
 # (``record.resource == mcp_resource_url()``), names a user, and carries the scope
-# the endpoint needs. Fields the OAuth server adds later (``resource``, ``scopes``,
+# the endpoint needs (``sites:read`` or ``growth:read``; a refusal names
+# ``sites:read``). Fields the OAuth server adds later (``resource``, ``scopes``,
 # ``user_id``, ``workspace_id``) are read defensively in ``_claims`` and nowhere
 # else. The workspace is the token's ``workspace_id`` or the user's current one,
 # and either way the user must be active and still a member (checked through the
@@ -27,7 +28,9 @@ logger = logging.getLogger(__name__)
 audit_logger = logging.getLogger("pocketpaw_ee.cloud.public_mcp.audit")
 
 SCOPE_READ = "sites:read"
-SCOPES_SUPPORTED = ["sites:read", "sites:write", "sites:publish"]
+# Any one of these opens the endpoint; each tool then needs its own (server.TOOL_SCOPES).
+ENDPOINT_SCOPES = frozenset({"sites:read", "growth:read"})
+SCOPES_SUPPORTED = ["sites:read", "sites:write", "sites:publish", "growth:read", "growth:write"]
 PRM_PATH = "/.well-known/oauth-protected-resource/mcp"
 
 
@@ -121,6 +124,8 @@ async def _user_workspace(user_id: str, workspace_id: str | None) -> str | None:
 async def authenticate(
     authorization: str | None, needed_scope: str = SCOPE_READ
 ) -> PublicMcpContext | JSONResponse:
+    """``needed_scope`` is the scope a refusal names; for the endpoint default a
+    token holding any of ``ENDPOINT_SCOPES`` passes."""
     """Resolve an ``Authorization`` header to a context, or the refusal to send."""
     if not authorization or not authorization.startswith("Bearer "):
         refuse(401, "no_token")
@@ -149,7 +154,8 @@ async def authenticate(
     if not user_id:
         refuse(401, "no_user", client_id)
         return unauthorized()
-    if needed_scope not in scopes:
+    allowed = ENDPOINT_SCOPES if needed_scope == SCOPE_READ else {needed_scope}
+    if not allowed & scopes:
         refuse(403, "missing_scope", client_id)
         return forbidden(needed_scope)
 
