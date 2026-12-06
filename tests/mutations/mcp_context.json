@@ -86,7 +86,7 @@
     "find": "    return SurfaceProfile(ripple_mode=\"on\", allow_mcp_tool_ids=_mcp_tool_ids().growth_allow)",
     "replace": "    return SurfaceProfile(ripple_mode=\"on\", allow_mcp_tool_ids=None)",
     "tests": [
-      "tests/cloud/surface/test_surface_registry.py::test_growth_allow_list_is_the_catalog_plus_ask_user",
+      "tests/cloud/surface/test_surface_registry.py::test_growth_allow_list_is_the_catalog_plus_the_shared_ids",
       "tests/cloud/surface/test_surface_registry.py::test_a_default_growth_turn_exposes_about_forty_mcp_tools"
     ]
   },
@@ -96,7 +96,7 @@
     "find": "if c.surface == \"growth\"}",
     "replace": "if c.surface == \"sites\"}",
     "tests": [
-      "tests/cloud/surface/test_surface_registry.py::test_growth_allow_list_is_the_catalog_plus_ask_user"
+      "tests/cloud/surface/test_surface_registry.py::test_growth_allow_list_is_the_catalog_plus_the_shared_ids"
     ]
   },
   {
@@ -105,14 +105,14 @@
     "find": "for n in names | set(HAND_WRITTEN)) | shared",
     "replace": "for n in names | set(HAND_WRITTEN))",
     "tests": [
-      "tests/cloud/surface/test_surface_registry.py::test_growth_allow_list_is_the_catalog_plus_ask_user"
+      "tests/cloud/surface/test_surface_registry.py::test_growth_allow_list_is_the_catalog_plus_the_shared_ids"
     ]
   },
   {
     "label": "growth: the list is hand-pinned to today's ids",
     "file": "ee/pocketpaw_ee/cloud/surface/surface_registry.py",
-    "find": "            growth_allow=_growth_allow(frozenset(ASK_TOOL_IDS)),",
-    "replace": "            growth_allow=frozenset(__import__('pocketpaw_ee.agent.mcp_servers.growth', fromlist=['x']).GROWTH_TOOL_IDS) | frozenset(ASK_TOOL_IDS),",
+    "find": "            growth_allow=_growth_allow(\n",
+    "replace": "            growth_allow=frozenset(__import__('pocketpaw_ee.agent.mcp_servers.growth', fromlist=['x']).GROWTH_TOOL_IDS) | (\n",
     "tests": [
       "tests/cloud/surface/test_surface_registry.py::test_a_new_growth_command_reaches_the_rail_with_no_profile_edit"
     ]
@@ -123,7 +123,7 @@
     "find": "        names = {c.name for c in catalog.for_door(\"agent\") if c.surface == \"growth\"}\n",
     "replace": "        names = set()\n",
     "tests": [
-      "tests/cloud/surface/test_surface_registry.py::test_growth_allow_list_is_the_catalog_plus_ask_user"
+      "tests/cloud/surface/test_surface_registry.py::test_growth_allow_list_is_the_catalog_plus_the_shared_ids"
     ]
   },
   {
@@ -142,6 +142,15 @@
     "replace": "    operator_value = os.environ.get(\"ENABLE_TOOL_SEARCH\")\n    sdk_env[\"ENABLE_TOOL_SEARCH\"] = \"false\"\n",
     "tests": [
       "tests/test_claude_sdk_tool_search.py::test_a_scoped_first_party_turn_keeps_tool_search_on"
+    ]
+  },
+  {
+    "label": "growth: deliver_artifact drops out of the shared set",
+    "file": "ee/pocketpaw_ee/cloud/surface/surface_registry.py",
+    "find": "                | frozenset(DELIVER_TOOL_IDS)\n",
+    "replace": "",
+    "tests": [
+      "tests/cloud/surface/test_surface_registry.py::test_every_tool_an_always_on_rule_names_is_on_the_growth_list"
     ]
   }
 ]

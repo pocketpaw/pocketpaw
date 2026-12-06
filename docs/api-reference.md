@@ -11899,11 +11899,14 @@ kept out of the catalog (none today). A refused service call comes back as
 **What a `/growth` turn loads.** The rail stamps `surface: "growth"`, which has its
 own surface profile (`SurfaceKind.GROWTH`). Its MCP allow-list is generated from
 the command catalog: every agent-door command declared with `surface="growth"`
-becomes `mcp__pocketpaw_growth__<name>`, plus `ask_user`. A new Growth command
-reaches the rail with no profile edit. The general grant (pocket lifecycle,
-widgets, atlas, studio, composio) still comes along, so a default turn starts
-about 41 MCP tools instead of the ~214 every server lists (measure with
-`scripts/measure_turn_tools.py growth`). The preamble is still the generic one.
+becomes `mcp__pocketpaw_growth__<name>`, plus `ask_user` and the tools the
+always-on prompt rules name (`deliver_artifact`, `instinct_pending`). File tools
+are left out because the rail sends no attachments. A new Growth command reaches
+the rail with no profile edit. The general grant (pocket lifecycle, widgets,
+atlas, studio) still comes along, so a default cloud turn lists 44 in-process
+MCP tools instead of the 214 every server lists. Composio and external servers
+come on top of both numbers, per workspace. Measure with
+`scripts/measure_turn_tools.py growth`. The preamble is still the generic one.
 
 **Size caps.** `tests/cloud/test_mcp_contract.py` holds every agent MCP tool and
 every catalog command to a 600-character description and a 2000-character
