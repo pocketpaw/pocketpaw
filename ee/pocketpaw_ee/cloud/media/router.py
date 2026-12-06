@@ -32,6 +32,11 @@ embedded, so both listings skip captures and ``serve_media`` refuses one whose
 owner token (``storage.capture_name_prefix``) does not match the caller's active
 workspace. That workspace comes from an OPTIONAL user dependency, so every
 non-capture name serves with or without a session.
+
+The served type comes from the suffix allowlist (``_MEDIA_TYPE_MAP``), never
+from the stored object, and the headers from ``uploads.config.download_headers``:
+images render inline with nosniff; video, audio and any unknown suffix are an
+``attachment`` with a sandbox CSP. ``<img>``/``<video>`` embeds ignore both.
 """
 
 from __future__ import annotations
@@ -51,6 +56,7 @@ from pocketpaw_ee.cloud.auth.core import fastapi_users
 from pocketpaw_ee.cloud.media import storage
 from pocketpaw_ee.cloud.studio.service import tracked_generation_filenames
 
+from pocketpaw.uploads.config import download_headers
 from pocketpaw.uploads.errors import NotFound
 
 logger = logging.getLogger(__name__)
@@ -271,17 +277,18 @@ async def serve_media(
     key = storage.media_key(name)
     suffix = Path(name).suffix.lower()
     media_type = _MEDIA_TYPE_MAP.get(suffix, "application/octet-stream")
+    headers = download_headers(media_type, name)
 
     local = adapter.local_path(key)
     if local is not None:
         if not local.exists() or not local.is_file():
             raise HTTPException(status_code=404, detail="Media file not found")
-        return FileResponse(str(local), media_type=media_type)
+        return FileResponse(str(local), media_type=media_type, headers=headers)
 
     # Remote adapter — probe existence, then stream.
     if not await adapter.exists(key):
         raise HTTPException(status_code=404, detail="Media file not found")
     try:
-        return StreamingResponse(adapter.open(key), media_type=media_type)
+        return StreamingResponse(adapter.open(key), media_type=media_type, headers=headers)
     except NotFound as exc:
         raise HTTPException(status_code=404, detail="Media file not found") from exc

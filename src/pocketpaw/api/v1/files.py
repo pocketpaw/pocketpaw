@@ -1,16 +1,16 @@
-# File browser router — directory listing + file content serving.
-# Created: 2026-02-20
-# 2026-04-16: Router-level files:read scope guard + symlink filter in
-# /files/download-zip. Closes #884 and #886.
-# 2026-06-10: expanduser() in browse + _resolve_path so "~/foo" paths resolve
-# to home — the /code IDE roots its tree at "~" and addresses children that
-# way. Jail checks unchanged.
-# 2026-09-04: the git subprocess calls in /git/status and /git/diff, and the
-# deflate loop in /files/download-zip, now run through asyncio.to_thread. All
-# three are synchronous and were being executed directly inside async handlers,
-# which pins the single uvicorn event loop (we run one process, no --workers)
-# for the whole duration — a slow `git status` on a large repo, or a 500 MB
-# zip, stalled every other in-flight request on the box.
+# File browser router — directory listing, file content, downloads, git status.
+#
+# Every read route requires ``files:read`` (router-level); writes add
+# ``files:write``. Paths are confined to ``file_jail_path``, and ``~`` expands
+# to home because the /code IDE roots its tree there. /files/download-zip skips
+# symlinks. The git subprocess calls and the zip deflate loop are synchronous,
+# so they run through ``asyncio.to_thread`` (one uvicorn process, no workers).
+#
+# The files here are written by the user and by the agent, so /files/content
+# builds its headers with ``uploads.config.download_headers``: anything outside
+# ``INLINE_MIMES`` is an attachment with nosniff and a sandbox CSP. The
+# dashboard viewer reads it with fetch, <img> and a PDF iframe, none of which
+# an attachment breaks.
 
 from __future__ import annotations
 
@@ -20,7 +20,6 @@ import logging
 import mimetypes
 import re
 import subprocess
-import urllib.parse
 import zipfile
 from pathlib import Path
 
@@ -43,6 +42,7 @@ from pocketpaw.api.v1.schemas.files import (
     RenameRequest,
     WriteFileRequest,
 )
+from pocketpaw.uploads.config import content_disposition, download_headers
 
 logger = logging.getLogger(__name__)
 
@@ -178,7 +178,10 @@ async def get_file_content(path: str):
     return FileResponse(
         str(resolved),
         media_type=mime,
-        headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+        headers={
+            **download_headers(mime, resolved.name),
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+        },
     )
 
 
@@ -199,20 +202,6 @@ def _resolve_path(path: str) -> Path:
     if candidate.is_absolute():
         return candidate.resolve()
     return (Path.home() / candidate).resolve()
-
-
-def _content_disposition(filename: str) -> str:
-    """Build an RFC 5987 Content-Disposition header value.
-
-    Uses an ASCII ``filename`` fallback (non-ASCII chars replaced by
-    underscores) plus a ``filename*=UTF-8''...`` parameter so that
-    filenames with quotes, non-ASCII, or other special characters are
-    handled correctly by all modern browsers.
-    """
-    ascii_name = filename.encode("ascii", "replace").decode("ascii")
-    ascii_name = ascii_name.replace('"', "_")
-    utf8_name = urllib.parse.quote(filename, safe="")
-    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{utf8_name}"
 
 
 _ZIP_MAX_FILES = 10_000
@@ -243,7 +232,10 @@ async def download_file(path: str):
     return FileResponse(
         str(resolved),
         media_type=mime,
-        headers={"Content-Disposition": _content_disposition(resolved.name)},
+        headers={
+            "Content-Disposition": content_disposition("attachment", resolved.name),
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 
@@ -487,7 +479,7 @@ async def download_dir_as_zip(path: str):
     return Response(
         content=zip_bytes,
         media_type="application/zip",
-        headers={"Content-Disposition": _content_disposition(zip_name)},
+        headers={"Content-Disposition": content_disposition("attachment", zip_name)},
     )
 
 

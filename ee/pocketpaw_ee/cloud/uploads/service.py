@@ -12,13 +12,15 @@
 # swallowed: a derived orphan is a cleanup problem, never a failed delete).
 #
 # Module-level helpers for other entities: ``write_text_file`` (programmatic
-# writes from in-memory bytes, same pipeline as HTTP), ``get_records_scoped``
+# writes from in-memory bytes, same pipeline as HTTP, including the SVG gate
+# on the caller's mime), ``get_records_scoped``
 # (metadata-only batch lookup) and ``read_bytes_scoped`` (server-internal byte
 # read pinned to a workspace, size-capped, NO per-user ACL; callers authorise).
 """EEUploadService — workspace-scoped upload pipeline on top of the OSS service."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
@@ -42,6 +44,7 @@ from pocketpaw.uploads.service import (
 from pocketpaw.uploads.service import (
     generate_thumbnail as _oss_generate_thumbnail,
 )
+from pocketpaw.uploads.svg_safety import stored_mime
 from pocketpaw_ee.cloud._core.realtime.emit import emit
 from pocketpaw_ee.cloud._core.realtime.events import FileDeleted, FileReady
 from pocketpaw_ee.cloud.uploads.extracted_text import delete_extracted_text
@@ -421,6 +424,8 @@ async def write_text_file(
     adapter = build_adapter(root)
 
     payload = content.encode("utf-8") if isinstance(content, str) else content
+    # The caller names the type; SVG is only recorded for bytes that validate.
+    mime = await asyncio.to_thread(stored_mime, mime, payload)
     storage_key = new_storage_key("planner", _PLANNER_EXTENSION_BY_MIME.get(mime, "bin"))
 
     # We always write UTF-8 here, so tell storage as much. Without an explicit

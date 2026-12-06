@@ -235,3 +235,20 @@ def test_svg_download_is_attachment_with_sandbox_csp(client: TestClient):
     assert r2.headers["x-content-type-options"] == "nosniff"
     csp = r2.headers["content-security-policy"]
     assert "default-src 'none'" in csp and "sandbox" in csp
+
+
+def test_download_with_a_non_latin1_filename(client: TestClient):
+    """Header values are latin-1 on the wire, so the name travels as RFC 5987
+    ``filename*`` beside an ASCII fallback instead of failing the response."""
+    from urllib.parse import quote
+
+    name = "отчёт 報告.html"
+    r = client.post("/api/v1/uploads", files=[("files", (name, b"<p>hi</p>", "text/html"))])
+    assert r.status_code == 200, r.text
+    rec = r.json()["uploaded"][0]
+
+    r2 = client.get(f"/api/v1/uploads/{rec['id']}")
+    assert r2.status_code == 200
+    cd = r2.headers["content-disposition"]
+    assert cd.startswith("attachment; ")
+    assert cd.endswith("filename*=UTF-8''" + quote(rec["filename"], safe=""))

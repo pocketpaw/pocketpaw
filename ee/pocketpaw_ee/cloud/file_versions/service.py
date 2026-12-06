@@ -1,80 +1,22 @@
-# service.py — FileVersions service: versioned cloud file-write storage spine.
-# Updated: 2026-09-05 (files vault, feat/files-links) — ``write_file`` (create /
-#   revive path) and ``update_file_content`` now ALSO emit ``FileReady`` with the
-#   payload shape ``uploads/service.py`` uses, so a note made or saved in the
-#   editor is extracted, tagged, linked and KB-indexed exactly like an upload.
-#   The payload's ``file_id`` is the STORED ``FileUpload.file_id`` (namespaced
-#   ``ws:path`` for editor files, the bare uuid for Library rows), never the
-#   client path — the listener resolves the row by that id and would otherwise
-#   silently do nothing. A no-op update (same content hash) emits nothing.
-# Created: 2026-06-26 (ART-1) — ported from dewani12's origin/feature/files,
-#   imports migrated ee.cloud.* -> pocketpaw_ee.cloud.*. Storage core only
-#   (write_file, update_file_content, list_versions, get_version); Slice-D
-#   helpers (revert/diff) dropped. Sole Beanie importer for FileVersionDoc;
-#   every FileUpload/FileVersionDoc read is workspace-filtered.
-# Updated: 2026-06-26 (ART-1 quality fix loop):
-#   C1 cross-tenant — FileUpload.file_id is GLOBALLY unique, so a client path
-#     collided across workspaces. The STORED FileUpload id is now namespaced
-#     `${workspace}:${path}` (two workspaces can share a path); the bare path
-#     stays the client-facing id on FileVersionDoc, the DTOs, and the routes.
-#     write_file revives a soft-deleted tombstone in place instead of a blind
-#     insert (which would raise DuplicateKeyError on the tombstoned unique id),
-#     and PURGES the dead file's FileVersionDoc rows on revive so the recreated
-#     file starts a fresh history (recreate = a new file at that path).
-#   I1 — a no-op (unchanged-content) update now returns the ACTUAL stored
-#     version, not a phantom +1.
-#   I2 — new files take a real mime (WriteFileRequest.mime, else guessed from
-#     the filename extension), no longer hardcoded application/json.
-#   I3 — a blob-read failure during archival aborts (CloudError) instead of
-#     silently archiving an empty "prior" version and destroying history.
-#   I4 — the archived FileVersionDoc is labelled with the version the content
-#     actually was (the pre-bump version), so version->content stays correct.
-#   M1 — read paths map FileVersionDoc -> FileVersion domain -> DTO.
-#   M2 — list/get reject an empty workspace (400), matching write/update.
-# Updated: 2026-07-03 (FL-2, port of #1193) — completes the deferred Slice-D
-#   history helpers dropped by ART-1: ``revert_to_version`` (restore a prior
-#   version's content as a new live version) and ``diff_versions`` (unified
-#   diff between two archived versions). Both are tenant-filtered via
-#   ``get_version``. A stale ``If-Match`` now raises ``PreconditionFailed``
-#   (412) instead of ``ConflictError`` (409), matching HTTP conditional-request
-#   semantics for the file-version write path.
-# Updated: 2026-07-03 (FL-16, editor↔Library bridge) — the editor version path
-#   (``update_file_content`` and, transitively, ``revert_to_version``) now
-#   resolves BOTH id schemes via the new ``_resolve_upload`` helper: it tries the
-#   editor's workspace-namespaced id (``${workspace}:${path}``) first, then falls
-#   back to a Library ``FileUpload`` row keyed by its OWN bare ``file_id`` (a
-#   uuid). Before this, the frontend editor (FL-7/8/9) opened a Library file with
-#   its bare ``file_id`` and ``PUT /files/{file_id}`` resolved nothing (the
-#   path-based lookup namespaced the uuid and missed the row), so editing a real
-#   Library file end-to-end was broken. Both lookups pin ``workspace``, so the
-#   bridge keeps tenant isolation (a cross-workspace bare id fails closed).
-#   ``FileVersionDoc`` is still keyed on the client-facing ``file_id`` inside this
-#   module (the import-linter "FileVersions" contract), so ``list_versions`` /
-#   ``get_version`` / ``revert_to_version`` find the archived rows for either
-#   scheme. The path-based flow FL-2's tests cover is preserved (namespaced id
-#   tried first).
-# Updated: 2026-07-03 (FL-3, agent library verbs) — added ``annotate_upload``:
-#   the content-mutation entrypoint for the ``annotate_file`` agent verb. A
-#   Library file (a ``FileUpload`` row keyed by its OWN bare ``file_id``, NOT the
-#   ``${workspace}:${path}`` namespaced id the editor path uses) gets a short
-#   note prepended to its content as a NEW archived version, so the annotation is
-#   revertable through the same ``list_versions`` / ``get_version`` readers. It
-#   reuses the archive-then-rewrite mechanism of ``update_file_content`` but keys
-#   on the Library row's own id, keeping every ``FileVersionDoc`` write inside
-#   this module (the import-linter "FileVersions" contract) — the agent tool
-#   never touches the Beanie doc directly. Tenant-filtered: the ``FileUpload``
-#   lookup and every ``FileVersionDoc`` read/write pins ``workspace_id``.
-# Updated: 2026-07-03 (FL-5, structural edit tools — port of dewani12's #1193)
-#   — added ``read_current_content``: the read half the FL-5 edit tools
-#   (edit_document / edit_slides / edit_spreadsheet) need to load a file's
-#   CURRENT text so they can apply structural block/deck/workbook operations and
-#   write the mutated result back through ``update_file_content`` (editor_kind
-#   ="agent"), so every structural edit lands as a NEW revertable version. It
-#   resolves BOTH id schemes via ``_resolve_upload`` (editor-namespaced id, then
-#   Library bare id) and reads the live blob through the shared adapter, keeping
-#   the FL-5 tools off the Beanie doc + storage adapter directly. Tenant-safe:
-#   the ``_resolve_upload`` lookup pins ``workspace_id``, so a cross-workspace
-#   file_id fails closed (NotFound).
+# service.py — FileVersions service: versioned text-file writes and history.
+#
+# Sole Beanie importer for FileVersionDoc (the import-linter "FileVersions"
+# contract); every FileUpload / FileVersionDoc read is workspace-filtered.
+# Invariants a change here must keep:
+#   * FileUpload.file_id is globally unique, so an editor file is stored under
+#     ``${workspace}:${path}``; the bare path is the client-facing id on
+#     FileVersionDoc, the DTOs and the routes. ``_resolve_upload`` tries that id
+#     first, then a Library row's own bare id, both pinned to the workspace.
+#   * write_file revives a soft-deleted row in place and purges its old
+#     versions (a recreate is a new file).
+#   * An update archives the prior blob under the version it actually was, and
+#     aborts if that blob cannot be read. A stale If-Match is a 412. A no-op
+#     update returns the stored version and emits nothing.
+#   * Every write emits ``FileReady`` with the STORED file id, in the payload
+#     shape ``uploads/service.py`` uses, so the KB listener has one code path.
+#   * The mime of every write goes through ``_safe_mime``: the client's type or
+#     an extension guess never records ``image/svg+xml`` for bytes that fail
+#     ``svg_safety``, on create, update, revert and annotate alike.
 """FileVersions service — file-version write + history.
 
 Module-level ``async def`` functions. Sole owner of writes to the
@@ -97,6 +39,7 @@ bare path (its reads are always workspace-filtered, so no global collision).
 
 from __future__ import annotations
 
+import asyncio
 import difflib
 import hashlib
 import logging
@@ -110,6 +53,7 @@ from beanie import PydanticObjectId
 
 from pocketpaw.uploads.adapter import StorageAdapter
 from pocketpaw.uploads.factory import build_adapter
+from pocketpaw.uploads.svg_safety import stored_mime
 from pocketpaw_ee.cloud._core.context import RequestContext
 from pocketpaw_ee.cloud._core.errors import CloudError, NotFound, PreconditionFailed
 from pocketpaw_ee.cloud._core.realtime.emit import emit
@@ -388,6 +332,11 @@ async def _bytes_iter(text: str) -> AsyncIterator[bytes]:
     yield text.encode("utf-8")
 
 
+async def _safe_mime(mime: str, content: str) -> str:
+    """The mime to store ``content`` under: SVG only if the bytes validate."""
+    return await asyncio.to_thread(stored_mime, mime, content.encode("utf-8"))
+
+
 # Storage adapter singleton — injectable seam for tests / explicit wiring.
 _adapter: StorageAdapter | None = None
 
@@ -433,7 +382,7 @@ async def write_file(
     path = body.path  # bare, client-facing id
     stored_id = _storage_id(workspace_id, path)
     content = body.content
-    mime = body.mime or _guess_mime(body.filename or path)
+    mime = await _safe_mime(body.mime or _guess_mime(body.filename or path), content)
 
     adapter = _get_storage()
 
@@ -617,6 +566,7 @@ async def update_file_content(
     )
     await version_doc.insert()
 
+    doc.mime = await _safe_mime(doc.mime, new_content)
     stored = await adapter.put(doc.storage_key, _bytes_iter(new_content), doc.mime)
 
     doc.size = stored.size
@@ -921,6 +871,7 @@ async def annotate_upload(
     )
     await version_doc.insert()
 
+    doc.mime = await _safe_mime(doc.mime, new_content)
     stored = await adapter.put(doc.storage_key, _bytes_iter(new_content), doc.mime)
 
     new_version = current_version + 1

@@ -274,6 +274,7 @@ def test_remote_serve_streams_bytes(remote_client, remote_adapter) -> None:
     assert resp.status_code == 200
     assert resp.content == b"gen-bytes"
     assert resp.headers["content-type"].startswith("image/png")
+    assert resp.headers["x-content-type-options"] == "nosniff"
 
 
 def test_remote_upload_keys_under_generated_prefix(remote_client, remote_adapter) -> None:
