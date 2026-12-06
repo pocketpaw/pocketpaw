@@ -1180,9 +1180,6 @@ allow_indirect_imports = "true"
 # SocialProfile / SocialIdea docs are written only by ``growth.social.service``.
 source_modules = [
     "pocketpaw_ee.agent.mcp_servers.growth",
-    "pocketpaw_ee.cloud.public_mcp.tools.growth_get_today",
-    "pocketpaw_ee.cloud.public_mcp.tools.growth_add_reply_cards",
-    "pocketpaw_ee.cloud.public_mcp.tools.growth_update_watch_list",
     "pocketpaw_ee.cloud._core.commands",
     "pocketpaw_ee.cloud.catalog",
     "pocketpaw_ee.cloud.growth.social.commands",

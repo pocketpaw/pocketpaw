@@ -119,7 +119,7 @@
       "readOnlyHint": false,
       "title": null
     },
-    "description": "Adds X posts worth replying to as reply cards on one Growth brand's Today list. Each card needs the post's x.com status URL, its author, a short gist of the post and the angle to reply from; a draft reply is optional. A person reviews and posts each card by hand. Posts that already have a card are skipped. At most 20 cards a call and 40 a day per brand.",
+    "description": "Adds X posts worth replying to as reply cards on one Growth brand's Today list. Each card needs the post's x.com status URL, its author, a short gist of the post and the angle to reply from; a draft reply is optional. A person reviews and posts each card by hand; nothing is posted. Posts that already have a card are skipped. Returns added, skipped_duplicate and rejected (post_url, reason). At most 20 cards a call and 40 a day per brand.",
     "inputSchema": {
       "$defs": {
         "ReplyCardIn": {
@@ -166,6 +166,7 @@
           "type": "object"
         }
       },
+      "additionalProperties": false,
       "properties": {
         "brand_id": {
           "title": "Brand Id",
@@ -183,7 +184,7 @@
         "brand_id",
         "cards"
       ],
-      "title": "growth_add_reply_cardsArguments",
+      "title": "AddReplyCardsRequest",
       "type": "object"
     },
     "name": "growth_add_reply_cards",
@@ -198,8 +199,9 @@
       "readOnlyHint": true,
       "title": null
     },
-    "description": "Lists your Growth brands. For one brand (brand_id, or your only brand) it also shows who you watch on X, today's reply cards with their status, and the post ids that already got a card in the last 14 days. Read-only.",
+    "description": "Lists your Growth brands. For one brand (brand_id, or your only brand) it also shows who you watch on X (handles, searches, cards_per_day), today's reply cards (target_url, author, status, origin) and recent_target_post_ids, the posts that already got a card in the last 14 days. With several brands and no brand_id it returns the list and a note. Read-only.",
     "inputSchema": {
+      "additionalProperties": false,
       "properties": {
         "brand_id": {
           "anyOf": [
@@ -214,7 +216,7 @@
           "title": "Brand Id"
         }
       },
-      "title": "growth_get_todayArguments",
+      "title": "GetTodayRequest",
       "type": "object"
     },
     "name": "growth_get_today",
@@ -229,8 +231,9 @@
       "readOnlyHint": false,
       "title": null
     },
-    "description": "Adds or removes the X handles and saved X searches one Growth brand watches for reply cards. Removes apply before adds. Handles may start with @ and are stored lowercase. At most 50 handles and 5 searches (200 characters each); anything past a cap is listed in over_cap and anything malformed in invalid, and neither is saved. Nothing is posted.",
+    "description": "Adds or removes the X handles and saved X searches one Growth brand watches for reply cards. Removes apply before adds. Handles may start with @ and are stored lowercase. At most 50 handles and 5 searches (200 characters each); anything past a cap is listed in over_cap and anything malformed in invalid, and neither is saved. Returns the handles and searches after the change. Nothing is posted.",
     "inputSchema": {
+      "additionalProperties": false,
       "properties": {
         "add_handles": {
           "anyOf": [
@@ -300,7 +303,7 @@
       "required": [
         "brand_id"
       ],
-      "title": "growth_update_watch_listArguments",
+      "title": "UpdateWatchListRequest",
       "type": "object"
     },
     "name": "growth_update_watch_list",
