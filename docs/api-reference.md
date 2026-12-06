@@ -11165,6 +11165,7 @@ client or an HTTP write appears there.
   "why": "Answers the question directly.",
   "status": "new",
   "blueprint_version": 3,
+  "origin": "cloud",
   "created_at": "2026-11-14T05:45:10+00:00",
   "updated_at": "2026-11-14T05:45:10+00:00"
 }
@@ -11172,7 +11173,11 @@ client or an HTTP write appears there.
 
 `status` is `new | posted | skipped`. `context` is the target post's text, at
 most 500 characters. A post never gets two cards (unique per workspace,
-profile and post).
+profile and post). `origin` says who made the card: `cloud` for the drafter
+below, `agent` for a card an MCP agent added with `growth_add_reply_cards`
+(below, under the public MCP). Agent cards have their own cap (40 per brand per
+UTC day) and do not count toward `reply_cards_per_day`; cloud cards do not count
+toward the 40.
 
 **How candidates are found.** Only through the capped, read-only X reader
 (`POCKETPAW_GROWTH_X_BEARER_TOKEN`). The watch handles are packed into
@@ -11864,6 +11869,7 @@ procedure it follows for "analyze my project" and "audit my growth".
 | `growth_file_icp_preview` | `growth.write` | `POST /icps/{id}/preview/file`: file the last preview's new rows; `{filed, skipped}` |
 | `growth_list_brands` | `growth.read` | The workspace's brands and which one is active this turn |
 | `growth_get_today` | `growth.read` | Brands, and for `brand_id` (or the only brand) its X watch list, today's reply cards and the last 14 days' `recent_target_post_ids`. Same input and result as the public MCP tool of that name; takes an explicit `brand_id`, not the active brand |
+| `growth_add_reply_cards` | `growth.write` | Add reply cards (`origin: agent`, status `new`) to `brand_id`. Same input, result, rejection reasons and caps as the public MCP tool of that name. Never posts |
 | `growth_create_brand` | `growth.write` | New brand (`company_name`, `website`). Never made active: the result says to switch Growth to it, unless it is the workspace's first brand |
 | `growth_analyze_website` | `growth.write` | Run the website scan on the active brand (optionally setting `website` first) |
 | `growth_get_blueprint` | `growth.read` | Units with their current body and the `base_version` / `base_rev` to save against, approval state, play catalog |
@@ -12554,9 +12560,9 @@ without the field, is refused.
   needs `sites:read` or `growth:read` (the 403 names `sites:read`); then each
   `tools/call` needs its tool's scope: `list_sites`, `get_site` and
   `open_in_paw_os` need `sites:read`, `create_site` and `edit_site`
-  `sites:write`, `publish_site` `sites:publish`, and `growth_get_today`
-  `growth:read` (the 403 names it). `growth:write` is reserved for the Growth
-  write tools and opens nothing yet.
+  `sites:write`, `publish_site` `sites:publish`, `growth_get_today`
+  `growth:read`, and `growth_add_reply_cards` `growth:write` (the 403 names it).
+  A token with `growth:write` but neither read scope cannot open the endpoint.
 - The token's user is inactive or no longer a member of the workspace: `401`.
 - `GET /mcp`: `405` (`Allow: POST`). Responses are stateless JSON; there is no
   SSE stream.
@@ -12688,8 +12694,8 @@ first). With `brand_id`, or when the workspace has exactly one brand, it also ha
 ```
 
 `today` is the brand's reply cards created since 00:00 UTC, newest first;
-`status` is `new`, `posted` or `skipped`; `origin` is `cloud` for every card
-today. `recent_target_post_ids` is the `target_post_id` of every card created in
+`status` is `new`, `posted` or `skipped`; `origin` is `cloud` (the drafter) or
+`agent` (`growth_add_reply_cards`). `recent_target_post_ids` is the `target_post_id` of every card created in
 the last 14 days, so a caller can skip posts that already have a card. Several
 brands and no `brand_id` returns only `brands` plus a `note` asking for a
 `brand_id`. A brand in another workspace, or an unknown id, answers "Brand not
@@ -12698,6 +12704,49 @@ permission error. PocketPaw's own agents get the same input and result from
 `growth_get_today` on the in-process `pocketpaw_growth` server. Both doors read
 through `growth.social.service.get_today_for_agent`, which checks `growth.read`
 itself.
+
+**`growth_add_reply_cards`** hands over X posts worth replying to; each becomes a
+`new` reply card on the brand's Growth Today with `origin: "agent"`. It needs
+`growth:write` and the caller's `growth.write` workspace permission (members and
+up). Annotations: `readOnlyHint: false`, `destructiveHint: false`,
+`openWorldHint: false`. It only adds suggestion cards: nothing posts, sends,
+approves or marks a card `posted`; a person posts each card by hand from its
+`intent_url`.
+
+| Argument | Meaning |
+|----------|---------|
+| `brand_id` | A Growth brand id in the token's workspace |
+| `cards` | List of `{post_url, author, gist, angle, draft_text?}` |
+
+Per card: `post_url` must be an `https` status URL on `x.com` or `twitter.com`
+(also `www.` / `mobile.`), `/<handle>/status/<digits>`; the query string is
+ignored and `target_url` is stored as `https://x.com/<handle>/status/<id>`.
+`gist` becomes the card's `context` and the text a draft is checked against
+(capped at 500 characters), `angle` its `why` (300), `author` its author (64,
+leading `@` stripped); longer values are truncated, not rejected. Control
+characters are dropped; text is stored and shown as plain text. `draft_text` is
+optional; when present it must pass the same check as any reply draft (at most
+280 characters, no em or en dash, no number missing from `gist`), and the
+`intent_url` is built from it (from empty text when there is none).
+
+Result: `{"added": n, "skipped_duplicate": n, "rejected": [{"post_url", "reason"}]}`,
+after a plain line such as "Added 3 reply card(s); 1 already had a card; 1
+rejected." A post that already has a card (from either origin, or earlier in the
+same call) is skipped, not rejected. Rejection reasons:
+
+| Reason | When |
+|--------|------|
+| `bad_url` | `post_url` is not an https x.com / twitter.com status URL |
+| `missing_field` | `gist`, `angle` or `author` is empty |
+| the draft check's reasons, joined by `; ` | `draft_text` breaks the reply rules |
+| `too_many` | past the first 20 cards in one call |
+| `daily_cap` | the brand already has 40 agent cards today (UTC) |
+
+A brand in another workspace, or an unknown id, answers "Brand not found." with
+`isError: true`; a user without `growth.write` gets a plain permission error.
+PocketPaw's own agents get the same tool, input and result on the in-process
+`pocketpaw_growth` server. Both doors write through
+`growth.social.service.add_agent_reply_cards`, which checks `growth.write` itself.
 
 Every `tools/call`, including an unknown tool or bad arguments, is recorded
 through the workspace audit (`workspace.agent.tool_executed`, tool server
