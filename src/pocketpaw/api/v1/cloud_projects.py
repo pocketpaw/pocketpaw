@@ -50,6 +50,7 @@ from pocketpaw.api.v1.schemas.files import (
     RenameRequest,
     WriteFileRequest,
 )
+from pocketpaw.uploads.config import download_headers
 from pocketpaw.uploads.factory import build_adapter
 
 logger = logging.getLogger(__name__)
@@ -682,8 +683,9 @@ async def read_cloud_project_file(
 ):
     """Read a file from a cloud project and return its raw content.
 
-    The path is relative to the project root. The response uses the
-    file's MIME type for syntax highlighting in the browser.
+    The path is relative to the project root. The editor reads this with
+    ``fetch``; opened by URL, anything outside ``INLINE_MIMES`` is a download
+    (``download_headers``), so project HTML or SVG never renders on this origin.
     """
     workspace_id, user_id = scope
     project_key = await _require_project(workspace_id, user_id, project_name)
@@ -710,11 +712,8 @@ async def read_cloud_project_file(
     if len(body) > _MAX_VIEWABLE_BYTES:
         raise HTTPException(status_code=413, detail="File too large to view (max 50 MB)")
 
-    # Guess MIME type from the file name
-    import mimetypes
-
-    mime, _ = mimetypes.guess_type(path)
-    return Response(content=body, media_type=mime or "application/octet-stream")
+    mime = mimetypes.guess_type(path)[0] or "application/octet-stream"
+    return Response(content=body, media_type=mime, headers=download_headers(mime, Path(path).name))
 
 
 @router.post("/cloud/projects/{project_name}/files/write")

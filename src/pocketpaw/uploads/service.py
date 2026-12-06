@@ -14,7 +14,6 @@ import asyncio
 import io
 import logging
 import os
-import re
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -44,7 +43,7 @@ from pocketpaw.uploads.errors import (
 )
 from pocketpaw.uploads.file_store import FileRecord, JSONLFileStore
 from pocketpaw.uploads.keys import new_storage_key
-from pocketpaw.uploads.svg_safety import SVG_MAX_BYTES, SVG_MIME, svg_problem
+from pocketpaw.uploads.svg_safety import OPAQUE_MIME, SVG_MAX_BYTES, may_be_svg, svg_problem
 
 logger = logging.getLogger(__name__)
 
@@ -61,16 +60,6 @@ _THUMB_FORMATS: dict[str, tuple[str, str, str]] = {
 }
 
 _SNIFF_BYTES = 512
-
-#: What an upload that may not render is recorded as.
-OPAQUE_MIME = "application/octet-stream"
-
-#: An ``<svg>`` element (optionally prefixed) in the first bytes of an XML file.
-_SVG_ROOT = re.compile(rb"<(?:[\w.-]+:)?svg[\s/>]")
-
-
-def _is_xml_type(mime: str) -> bool:
-    return mime in ("text/xml", "application/xml") or mime.endswith("+xml")
 
 
 def _sniff_mime(head: bytes, fallback: str, filename: str = "") -> str:
@@ -200,7 +189,7 @@ class UploadService:
             raise UnsupportedMime(f"mime not allowed: {mime}")
 
         first = head
-        if mime == SVG_MIME or (_is_xml_type(mime) and _SVG_ROOT.search(head)):
+        if may_be_svg(mime, head):
             # Only bytes that pass the validator are stored as SVG, and an SVG
             # sent under an XML type gets the same check. The rest (and anything
             # too big to parse) is kept, but as an opaque download: no browser

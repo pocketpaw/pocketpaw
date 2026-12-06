@@ -498,3 +498,79 @@ async def test_router_revert_and_diff(client):
     r = await client.post(f"/api/v1/files/d3/versions/{v1_id}/revert")
     assert r.status_code == 200
     assert r.json()["newVersion"] == 4
+
+
+# ── SVG is recorded as image/svg+xml only for bytes that pass the validator ──
+
+_ACTIVE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>'
+_CLEAN_SVG = '<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>'
+
+
+async def _stored_mime(workspace_id: str, path: str) -> str:
+    doc = await FileUpload.find_one({"file_id": f"{workspace_id}:{path}"})
+    return doc.mime
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mime", ["image/svg+xml", None, "application/xml", "IMAGE/SVG+XML"])
+async def test_write_file_does_not_store_an_active_svg_as_svg(mongo_db, fake_storage, mime):
+    """Neither the client's ``mime`` nor the .svg extension makes script-bearing
+    bytes an image: the row gets the opaque type the upload rail uses."""
+    await service.write_file(
+        _ctx("w1"), WriteFileRequest(path="logo.svg", content=_ACTIVE_SVG, mime=mime)
+    )
+    assert await _stored_mime("w1", "logo.svg") == "application/octet-stream"
+
+
+@pytest.mark.asyncio
+async def test_write_file_keeps_a_clean_svg_as_svg(mongo_db, fake_storage):
+    await service.write_file(_ctx("w1"), WriteFileRequest(path="logo.svg", content=_CLEAN_SVG))
+    assert await _stored_mime("w1", "logo.svg") == "image/svg+xml"
+
+
+@pytest.mark.asyncio
+async def test_an_edit_that_makes_an_svg_active_downgrades_it(mongo_db, fake_storage):
+    """The update path re-puts under the row's mime, so a clean SVG edited into
+    an active one has to lose the type too. It stays editable by its extension."""
+    ctx = _ctx("w1")
+    await service.write_file(ctx, WriteFileRequest(path="logo.svg", content=_CLEAN_SVG))
+    await service.update_file_content(
+        ctx, "logo.svg", UpdateFileContentRequest(content=_ACTIVE_SVG)
+    )
+    assert await _stored_mime("w1", "logo.svg") == "application/octet-stream"
+
+    await service.update_file_content(ctx, "logo.svg", UpdateFileContentRequest(content=_CLEAN_SVG))
+    assert await service.read_current_content(ctx, "logo.svg") == _CLEAN_SVG
+    # One bad save does not cost the file its type for good.
+    assert await _stored_mime("w1", "logo.svg") == "image/svg+xml"
+
+
+@pytest.mark.asyncio
+async def test_an_opaque_file_that_is_not_an_svg_stays_opaque(mongo_db, fake_storage):
+    ctx = _ctx("w1")
+    req = WriteFileRequest(path="blob.json", content="{}", mime="application/octet-stream")
+    await service.write_file(ctx, req)
+    await service.update_file_content(
+        ctx, "blob.json", UpdateFileContentRequest(content=_CLEAN_SVG)
+    )
+    assert await _stored_mime("w1", "blob.json") == "application/octet-stream"
+
+
+@pytest.mark.asyncio
+async def test_annotating_an_svg_does_not_leave_invalid_bytes_typed_as_svg(mongo_db, fake_storage):
+    """annotate_upload rewrites a Library row's bytes under the row's mime too."""
+    await fake_storage.put("lib/logo", service._bytes_iter(_CLEAN_SVG), "image/svg+xml")
+    await FileUpload(
+        file_id="lib-svg",
+        storage_key="lib/logo",
+        filename="logo.svg",
+        mime="image/svg+xml",
+        size=len(_CLEAN_SVG),
+        workspace="w1",
+        owner="u1",
+    ).insert()
+
+    await service.annotate_upload(_ctx("w1"), "lib-svg", "<script>alert(1)</script>")
+
+    doc = await FileUpload.find_one({"file_id": "lib-svg"})
+    assert doc.mime == "application/octet-stream"

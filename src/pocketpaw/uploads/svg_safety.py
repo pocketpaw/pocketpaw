@@ -18,6 +18,10 @@
 # ``_MAX_DEPTH`` so a hostile file cannot make the parse slow.
 # Encoding is pinned to UTF-8 so expat and the browser read the same characters.
 #
+# ``may_be_svg`` says which bytes need the check (the SVG type, or an XML type
+# holding an ``<svg`` element) and ``stored_mime`` applies it to bytes already
+# in memory, so every writer that records a mime shares one decision.
+#
 # This is one layer. The download rails also serve every non-inline type with
 # ``attachment`` + nosniff + a script-free sandbox CSP (config.download_headers).
 
@@ -31,7 +35,13 @@ SVG_MIME = "image/svg+xml"
 #: Larger SVGs are not parsed; they are stored download-only.
 SVG_MAX_BYTES = 1024 * 1024
 
+#: What bytes that may not render are recorded as.
+OPAQUE_MIME = "application/octet-stream"
+
 _MAX_DEPTH = 256
+
+#: An ``<svg>`` element (optionally prefixed) in an XML file.
+_SVG_ROOT = re.compile(rb"<(?:[\w.-]+:)?svg[\s/>]")
 
 _XHTML_NS = "http://www.w3.org/1999/xhtml"
 _XML_NS = "http://www.w3.org/XML/1998/namespace"
@@ -163,3 +173,22 @@ def svg_problem(data: bytes) -> str | None:
     except xml.parsers.expat.ExpatError as exc:
         return f"not well-formed XML ({exc})"
     return None
+
+
+def may_be_svg(mime: str, sample: bytes) -> bool:
+    """Whether bytes claiming ``mime`` must pass ``svg_problem`` before that type
+    is recorded: the SVG type itself, or an XML type with an ``<svg`` in ``sample``."""
+    base = mime.split(";", 1)[0].strip().lower()
+    if base == SVG_MIME:
+        return True
+    is_xml = base in ("text/xml", "application/xml") or base.endswith("+xml")
+    return is_xml and bool(_SVG_ROOT.search(sample))
+
+
+def stored_mime(mime: str, data: bytes) -> str:
+    """The type to record for ``data``: ``mime``, unless it is an SVG that fails
+    validation, which is recorded as ``OPAQUE_MIME`` and can only download.
+    Parses, so call it through ``asyncio.to_thread`` from a coroutine."""
+    if may_be_svg(mime, data) and svg_problem(data):
+        return OPAQUE_MIME
+    return mime

@@ -54,6 +54,7 @@ from pocketpaw.api.v1.schemas.files import (
     RenameRequest,
     WriteFileRequest,
 )
+from pocketpaw.uploads.config import download_headers
 from pocketpaw_ee.cloud._core.deps import current_workspace_id
 from pocketpaw_ee.cloud.daytona.client import DaytonaClient, get_daytona_client
 from pocketpaw_ee.cloud.daytona.config import daytona_enabled
@@ -653,7 +654,12 @@ async def read_vm_project_file(
     path: str = Query(..., description="Relative file path within the project"),
     workspace_id: str = Depends(current_workspace_id),
 ):
-    """Read a file from a project subdirectory in the workspace VM."""
+    """Read a file from a project subdirectory in the workspace VM.
+
+    The editor reads this with ``fetch``. Opened by URL, anything outside
+    ``INLINE_MIMES`` is a download (``download_headers``): VM files are written
+    by the agent and by every member, and must not render on this origin.
+    """
     client, sandbox_id, _, project_abs = await _require_workspace_vm(workspace_id, project_name)
 
     if not path or path.strip("/") == "":
@@ -671,8 +677,10 @@ async def read_vm_project_file(
 
     import mimetypes
 
-    mime, _ = mimetypes.guess_type(path)
-    return Response(content=data, media_type=mime or "application/octet-stream")
+    mime = mimetypes.guess_type(path)[0] or "application/octet-stream"
+    return Response(
+        content=data, media_type=mime, headers=download_headers(mime, posixpath.basename(path))
+    )
 
 
 @router.post("/cloud/projects/{project_name}/vm/files/write")

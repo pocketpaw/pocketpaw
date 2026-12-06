@@ -7,7 +7,10 @@ the control that keeps an uploaded .html or .svg from running on our origin.
 ``download_headers`` / ``download_disposition``, which serve anything outside
 that short set as ``attachment`` with nosniff and a script-free sandbox CSP.
 SVG stays out of ``INLINE_MIMES``; the upload service additionally only records
-``image/svg+xml`` for bytes that pass ``svg_safety.svg_problem``.
+``image/svg+xml`` for bytes that pass ``svg_safety.svg_problem``. Every route
+that returns a stored file by URL uses these helpers, not just ``/uploads``.
+``content_disposition`` is the one builder of that header: header values are
+latin-1 on the wire, so a name outside ASCII rides in RFC 5987 ``filename*``.
 
 ``max_file_bytes`` (25 MiB) bounds one request body; ``security/body_limit.py``
 derives the global ASGI ceiling from it. Large files go through multipart, with
@@ -20,6 +23,7 @@ from __future__ import annotations
 import logging
 import mimetypes
 import os
+import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -95,22 +99,31 @@ def safe_disposition_filename(filename: str | None) -> str:
     return cleaned or "download"
 
 
+def content_disposition(kind: str, filename: str | None) -> str:
+    """A ``Content-Disposition`` value (``kind`` is ``inline`` or ``attachment``)
+    that is always ASCII: a ``filename`` with non-ASCII characters replaced,
+    plus the real name as RFC 5987 ``filename*`` when the two differ."""
+    name = safe_disposition_filename(filename)
+    ascii_name = name.encode("ascii", "replace").decode("ascii")
+    value = f'{kind}; filename="{ascii_name}"'
+    if ascii_name != name:
+        value += f"; filename*=UTF-8''{urllib.parse.quote(name, safe='')}"
+    return value
+
+
 def download_disposition(mime: str, filename: str | None) -> str | None:
     """``Content-Disposition`` to presign a download with: ``None`` (leave the
     object default) for ``INLINE_MIMES``, ``attachment`` for everything else."""
     if mime in INLINE_MIMES:
         return None
-    return f'attachment; filename="{safe_disposition_filename(filename)}"'
+    return content_disposition("attachment", filename)
 
 
 def download_headers(mime: str, filename: str | None) -> dict[str, str]:
-    """Headers for streaming an upload's original bytes from our own origin."""
+    """Headers for serving a stored file's original bytes from our own origin."""
     inline = mime in INLINE_MIMES
     headers = {
-        "Content-Disposition": (
-            f"{'inline' if inline else 'attachment'}; "
-            f'filename="{safe_disposition_filename(filename)}"'
-        ),
+        "Content-Disposition": content_disposition("inline" if inline else "attachment", filename),
         "X-Content-Type-Options": "nosniff",
     }
     if not inline:
