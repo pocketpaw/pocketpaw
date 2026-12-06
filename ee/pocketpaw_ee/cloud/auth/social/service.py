@@ -351,8 +351,15 @@ async def _find_by_email(email: str) -> _UserDoc | None:
     return await _UserDoc.find_one(_UserDoc.email == email.lower())
 
 
-async def _sso_enforced_for(user: _UserDoc) -> bool:
-    """Whether any workspace this user belongs to mandates SSO.
+async def _sso_enforced_for(user: _UserDoc, *, exempt_owner: bool = False) -> bool:
+    """Whether any live workspace this user belongs to mandates SSO.
+
+    Shared by social sign-in and the password/MFA login doors in
+    ``auth/router.py``. Soft-deleted workspaces never enforce: deleting a
+    workspace leaves its memberships behind, and a dead workspace must not lock
+    its former members out. ``exempt_owner`` skips workspaces the user owns —
+    the password door passes it so an owner can still get in and repair or
+    switch off a broken SSO connection (break-glass).
 
     Fails CLOSED: if the workspace lookup errors we treat SSO as enforced
     rather than waving the login through, because the failure mode of guessing
@@ -372,10 +379,13 @@ async def _sso_enforced_for(user: _UserDoc) -> bool:
         return False
     try:
         # global-read: the user's own memberships, resolved by id.
-        async for ws in _WorkspaceDoc.find({"_id": {"$in": ids}}):
+        async for ws in _WorkspaceDoc.find({"_id": {"$in": ids}, "deleted_at": None}):
             cfg = getattr(ws, "sso_config", None)
-            if cfg is not None and getattr(cfg, "enforced", False):
-                return True
+            if cfg is None or not getattr(cfg, "enforced", False):
+                continue
+            if exempt_owner and ws.owner == str(user.id):
+                continue
+            return True
     except Exception:  # noqa: BLE001 — see docstring; fail closed
         logger.exception("social: SSO enforcement check failed; refusing")
         return True
