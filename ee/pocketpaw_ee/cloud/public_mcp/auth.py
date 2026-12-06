@@ -124,9 +124,10 @@ async def _user_workspace(user_id: str, workspace_id: str | None) -> str | None:
 async def authenticate(
     authorization: str | None, needed_scope: str = SCOPE_READ
 ) -> PublicMcpContext | JSONResponse:
-    """``needed_scope`` is the scope a refusal names; for the endpoint default a
+    """Resolve an ``Authorization`` header to a context, or the refusal to send.
+
+    ``needed_scope`` is the scope a refusal names; for the endpoint default a
     token holding any of ``ENDPOINT_SCOPES`` passes."""
-    """Resolve an ``Authorization`` header to a context, or the refusal to send."""
     if not authorization or not authorization.startswith("Bearer "):
         refuse(401, "no_token")
         return unauthorized()
