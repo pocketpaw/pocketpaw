@@ -13,7 +13,14 @@
 #   * a request body cap, ``POCKETPAW_PUBLIC_MCP_MAX_BODY_BYTES`` (default 1 MB)
 #     -> 413, enforced while reading, before the SDK sees the body;
 #   * per-tool scopes: a ``tools/call`` of a tool without its ``TOOL_SCOPES``
-#     scope -> 403 naming the scope.
+#     scope -> 403 naming the scope. A client whose id starts with a prefix in
+#     ``POCKETPAW_PUBLIC_MCP_TOOL_STEPUP_CLIENTS`` (comma-separated, default
+#     none) skips this check and gets the in-call one instead: ``_call`` for
+#     sites, ``run_command`` for catalog commands, answering with ``step_up``, an
+#     error result whose ``_meta["mcp/www_authenticate"]`` carries the same
+#     challenge. Two styles because clients honour one or the other.
+# New clients get the read scopes only; the server ``instructions`` tell agents
+# to ask for no more than a task needs.
 # Two kinds of tool. The sites tools are hand-written (``tools/*.py``) and run
 # through ``_call``: scope re-check, then ``limits.check`` for ``PRECHECKED``.
 # Catalog commands (``cloud.catalog.for_door("public")``) are registered by
@@ -44,7 +51,7 @@ from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.tools.base import Tool
 from mcp.server.fastmcp.utilities.func_metadata import ArgModelBase, FuncMetadata
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
-from mcp.types import CallToolResult
+from mcp.types import CallToolResult, TextContent
 from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -59,6 +66,7 @@ from pocketpaw_ee.cloud.public_mcp.auth import (
     forbidden,
     protected_resource_metadata,
     refuse,
+    www_authenticate,
 )
 from pocketpaw_ee.cloud.public_mcp.results import clean, error_result, tool_result
 from pocketpaw_ee.cloud.public_mcp.tools import (
@@ -74,7 +82,7 @@ logger = logging.getLogger(__name__)
 audit_logger = logging.getLogger("pocketpaw_ee.cloud.public_mcp.audit")
 
 MCP_PATHS = ("/mcp", "/mcp/")
-# The scope each tool needs. The endpoint opens to any read scope
+# The scope each tool needs. The endpoint opens to any public scope
 # (``auth.ENDPOINT_SCOPES``), so every tool names its own, reads included.
 TOOL_SCOPES = {
     "list_sites": "sites:read",
@@ -85,6 +93,12 @@ TOOL_SCOPES = {
     "publish_site": "sites:publish",
     **{cmd.name: cmd.scope for cmd in catalog.for_door("public")},
 }
+INSTRUCTIONS = (
+    "Paw OS: the person's sites and Growth outreach. Ask only for the scopes the task "
+    "needs; reads come first, and a write tool tells you which scope to request when "
+    "the connection lacks it. Nothing here sends a message: outreach is only queued "
+    "for the person to approve in Paw OS."
+)
 SCOPE_KEY = "public_mcp"
 TOOL_SERVER = "public_mcp"
 
@@ -94,6 +108,16 @@ def _env_int(name: str, default: int) -> int:
         return int(os.environ.get(name, default))
     except ValueError:
         return default
+
+
+def _env_list(name: str) -> list[str]:
+    return [item.strip() for item in os.environ.get(name, "").split(",") if item.strip()]
+
+
+def _steps_up_in_call(client_id: str) -> bool:
+    """True for a client that only honours the in-call ``_meta`` challenge."""
+    prefixes = _env_list("POCKETPAW_PUBLIC_MCP_TOOL_STEPUP_CLIENTS")
+    return any(client_id.startswith(prefix) for prefix in prefixes)
 
 
 def _context_of(ctx: Context) -> PublicMcpContext | None:
@@ -129,6 +153,17 @@ def _audit(tool: str, pctx: PublicMcpContext | None, ok: bool) -> None:
     )
 
 
+def step_up(scope: str) -> CallToolResult:
+    """An in-call missing-scope error carrying the step-up challenge."""
+    return CallToolResult(
+        content=[
+            TextContent(type="text", text=f"This connection is missing the {scope} permission.")
+        ],
+        isError=True,
+        _meta={"mcp/www_authenticate": www_authenticate(scope)},
+    )
+
+
 class _AuditedMcp(FastMCP):
     """FastMCP whose every ``tools/call`` leaves one audit record, including
     calls the SDK rejects before a tool runs (unknown name, bad arguments)."""
@@ -155,7 +190,7 @@ async def _call(
         return error_result("Not signed in.")
     needed = TOOL_SCOPES.get(name)
     if needed and needed not in pctx.scopes:  # the body pre-check is not the only gate
-        return error_result(f"This connection is missing the {needed} permission.")
+        return step_up(needed)
     refusal = await limits.check(pctx, name) if name in limits.PRECHECKED else None
     if refusal:
         return error_result(refusal)
@@ -189,6 +224,8 @@ def _command_runner(cmd: Command) -> Callable[..., Awaitable[CallToolResult]]:
             scopes=pctx.scopes,
             limit_check=lambda limit: limits.claim(pctx, limit),
         )
+        if outcome.kind == "scope" and outcome.needed_scope:
+            return step_up(outcome.needed_scope)
         if outcome.kind != "ok":
             return error_result(outcome.message)
         try:
@@ -222,7 +259,7 @@ def _register_commands(mcp: FastMCP, commands: tuple[Command, ...]) -> None:
 
 @lru_cache(maxsize=1)
 def build_mcp() -> FastMCP:
-    mcp = _AuditedMcp(name="Paw OS")
+    mcp = _AuditedMcp(name="Paw OS", instructions=INSTRUCTIONS)
     for tool in (list_sites, get_site, open_in_paw_os, create_site, edit_site, publish_site):
         tool.register(mcp, _call)
     _register_commands(mcp, catalog.for_door("public"))
@@ -339,7 +376,7 @@ def build_app() -> ASGIApp:
 
         names = _tool_calls(body)
         needed = _missing_tool_scope(names, result.scopes)
-        if needed:
+        if needed and not _steps_up_in_call(result.client_id):
             refuse(403, "missing_scope", result.client_id)
             await forbidden(needed)(scope, receive, send)
             return

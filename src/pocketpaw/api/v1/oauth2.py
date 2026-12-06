@@ -9,8 +9,8 @@
 # ``POST /oauth/register`` (RFC 7591, public, per-IP limited by
 # POCKETPAW_OAUTH_DCR_PER_HOUR) or a CIMD https URL. DCR/CIMD clients are
 # untrusted: ``resource`` must be ``<issuer>/mcp``, only ``sites:*`` and
-# ``growth:*`` scopes (``MCP_SCOPES``), a missing scope means the three sites
-# scopes (Growth only when asked for by name), and consent marks them unverified
+# ``growth:*`` scopes (``MCP_SCOPES``), a missing scope means the read scopes
+# (``MCP_READ_SCOPES``; writes only when asked for by name), and consent marks them unverified
 # with the redirect host (DCR) or document domain (CIMD). Each registration is
 # audited (client_id, IP bucket, name length), never the metadata itself.
 #
@@ -58,7 +58,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import ValidationError
 
 from pocketpaw.api.oauth2.clients import InvalidMetadata, resolve_client, validate_metadata
-from pocketpaw.api.oauth2.models import MCP_SCOPES, SITES_SCOPES, OAuthClient
+from pocketpaw.api.oauth2.models import MCP_READ_SCOPES, MCP_SCOPES, OAuthClient
 from pocketpaw.api.v1.schemas.oauth2 import RevokeRequest, TokenRequest
 from pocketpaw.public_url import DEFAULT_PUBLIC_BASE_URL, public_base_url
 
@@ -129,8 +129,9 @@ SCOPE_WORDS = {
     "sites:read": "See your sites",
     "sites:write": "Build and edit your sites",
     "sites:publish": "Publish sites to the web",
-    "growth:read": "Read your Growth brands and reply cards",
-    "growth:write": "Add reply cards and edit who you watch",
+    "growth:read": "Read your Growth brands, prospects, drafts and reply cards",
+    "growth:write": "Add prospects, drafts and reply cards, and edit who you watch",
+    "growth:propose": "Queue outreach for you to approve in Paw OS (nothing sends until you do)",
 }
 _AUTHORIZE_PATH = "/api/v1/oauth/authorize"
 
@@ -372,7 +373,7 @@ async def authorize(
     if client is None or not client.matches_redirect_uri(redirect_uri):
         raise HTTPException(status_code=400, detail="Invalid authorization request")
     if scope is None or (client.untrusted and not scope.strip()):
-        scope = " ".join(SITES_SCOPES) if client.untrusted else "chat sessions"
+        scope = " ".join(MCP_READ_SCOPES) if client.untrusted else "chat sessions"
     if not _untrusted_ok(request, client, scope, resource):
         return _page(*_NOT_ALLOWED_CLIENT)
     if not _grant_allowed(request, who, scope, resource):
@@ -813,6 +814,6 @@ async def register_client(request: Request):
             "grant_types": ["authorization_code", "refresh_token"],
             "response_types": ["code"],
             "token_endpoint_auth_method": "none",
-            "scope": " ".join(SITES_SCOPES),
+            "scope": " ".join(MCP_READ_SCOPES),
         },
     )

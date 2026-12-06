@@ -196,6 +196,150 @@
       "destructiveHint": false,
       "idempotentHint": null,
       "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": null
+    },
+    "description": "Write one channel's outreach copy for a prospect. The draft is saved as `draft`: nothing is queued and nothing sends. `subject` is email-only. `variant` is first_touch (default) or follow_up. When the copy is ready, call growth_propose_send to put it in front of a human.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "description": "The message copy.",
+          "maxLength": 10000,
+          "minLength": 1,
+          "title": "Body",
+          "type": "string"
+        },
+        "channel": {
+          "enum": [
+            "email",
+            "linkedin",
+            "whatsapp"
+          ],
+          "title": "Channel",
+          "type": "string"
+        },
+        "demo_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional demo link to include.",
+          "title": "Demo Url"
+        },
+        "prospect_id": {
+          "minLength": 1,
+          "title": "Prospect Id",
+          "type": "string"
+        },
+        "subject": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Email subject line (email only).",
+          "title": "Subject"
+        },
+        "variant": {
+          "anyOf": [
+            {
+              "enum": [
+                "first_touch",
+                "follow_up"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Variant"
+        }
+      },
+      "required": [
+        "prospect_id",
+        "channel",
+        "body"
+      ],
+      "title": "McpCreateDraftRequest",
+      "type": "object"
+    },
+    "name": "growth_create_draft",
+    "scope": "growth:write",
+    "title": "Write a Growth draft"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": null,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": null
+    },
+    "description": "Read one hunt in full: its criteria, geography, exclusions, cadence, and the result of its last preview (cleared whenever the criteria change).",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "icp_id": {
+          "minLength": 1,
+          "title": "Icp Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "icp_id"
+      ],
+      "title": "McpIcpIdRequest",
+      "type": "object"
+    },
+    "name": "growth_get_icp",
+    "scope": "growth:read",
+    "title": "Get a Growth hunt"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": null,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": null
+    },
+    "description": "Read ONE prospect in full (research brief, emails, LinkedIn URL, WhatsApp number, opt-in and lifecycle status) together with every draft written for it (full copy). Call this before writing or revising copy so the message reflects what is already known and already said.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "prospect_id": {
+          "minLength": 1,
+          "title": "Prospect Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "prospect_id"
+      ],
+      "title": "McpProspectIdRequest",
+      "type": "object"
+    },
+    "name": "growth_get_prospect",
+    "scope": "growth:read",
+    "title": "Get a Growth prospect"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": null,
+      "openWorldHint": false,
       "readOnlyHint": true,
       "title": null
     },
@@ -222,6 +366,376 @@
     "name": "growth_get_today",
     "scope": "growth:read",
     "title": "Get today's Growth reply cards"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": null,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": null
+    },
+    "description": "List the workspace's drafts (newest first) with TRUNCATED body previews, optionally filtered by prospect, channel or status. Use it to collect draft ids, e.g. every draft still in `draft`, before proposing them. `status` is a read filter only; a draft moves status by being proposed and then approved by a human.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "brand_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The Growth brand to work on. Optional when the workspace has one brand or one is open in Growth; growth_list_brands lists them.",
+          "title": "Brand Id"
+        },
+        "channel": {
+          "anyOf": [
+            {
+              "enum": [
+                "email",
+                "linkedin",
+                "whatsapp"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Channel"
+        },
+        "limit": {
+          "default": 25,
+          "ge": 1,
+          "le": 100,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "prospect_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prospect Id"
+        },
+        "status": {
+          "anyOf": [
+            {
+              "enum": [
+                "draft",
+                "proposed",
+                "approved",
+                "sent",
+                "replied",
+                "rejected"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Filter by draft status (a READ filter; it moves nothing).",
+          "title": "Status"
+        }
+      },
+      "title": "McpListDraftsRequest",
+      "type": "object"
+    },
+    "name": "growth_list_drafts",
+    "scope": "growth:read",
+    "title": "List Growth drafts"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": null,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": null
+    },
+    "description": "List the workspace's hunts: the standing descriptions of who it wants to reach, each with its cadence and how many prospects it may file per run.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "brand_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The Growth brand to work on. Optional when the workspace has one brand or one is open in Growth; growth_list_brands lists them.",
+          "title": "Brand Id"
+        },
+        "project_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Project Id"
+        }
+      },
+      "title": "McpListIcpsRequest",
+      "type": "object"
+    },
+    "name": "growth_list_icps",
+    "scope": "growth:read",
+    "title": "List Growth hunts"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": null,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": null
+    },
+    "description": "List the workspace's outbound prospects as COMPACT rows (id, name, company, domain, tier, status, source) plus `total`, the count of every row matching the filters. Filter by `tier`, `status`, `source`, and `q` (a search across name / company / domain / research brief). `sort` is newest (default) / oldest / company / tier. Pass the returned `next_cursor` back to read the next page. Use growth_get_prospect for the full record.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "brand_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The Growth brand to work on. Optional when the workspace has one brand or one is open in Growth; growth_list_brands lists them.",
+          "title": "Brand Id"
+        },
+        "cursor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The previous page's next_cursor.",
+          "title": "Cursor"
+        },
+        "limit": {
+          "default": 25,
+          "description": "Rows per page (default 25).",
+          "ge": 1,
+          "le": 100,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "q": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Search name/company/domain/brief.",
+          "title": "Q"
+        },
+        "sort": {
+          "anyOf": [
+            {
+              "enum": [
+                "newest",
+                "oldest",
+                "company",
+                "tier"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sort"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "enum": [
+                "clay",
+                "directory",
+                "manual"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        },
+        "status": {
+          "anyOf": [
+            {
+              "enum": [
+                "new",
+                "qualified",
+                "drafted",
+                "in_sequence",
+                "replied",
+                "dead"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Filter by prospect lifecycle status (a READ filter).",
+          "title": "Status"
+        },
+        "tier": {
+          "anyOf": [
+            {
+              "enum": [
+                "a",
+                "b",
+                "c",
+                "unqualified"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tier"
+        }
+      },
+      "title": "McpListProspectsRequest",
+      "type": "object"
+    },
+    "name": "growth_list_prospects",
+    "scope": "growth:read",
+    "title": "List Growth prospects"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": null,
+      "openWorldHint": true,
+      "readOnlyHint": false,
+      "title": null
+    },
+    "description": "PROPOSE sending a draft, for HUMAN APPROVAL. This does NOT send anything: it files the draft in the Instinct Tray and moves it to `proposed`. A human approves or rejects it there, and only an approved draft is picked up by the dispatch worker. Returns {status:'proposed', proposal_id}. NEVER tell the user a message was sent, delivered or is on its way: it is only PROPOSED.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "draft_id": {
+          "minLength": 1,
+          "title": "Draft Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "draft_id"
+      ],
+      "title": "McpDraftIdRequest",
+      "type": "object"
+    },
+    "name": "growth_propose_send",
+    "scope": "growth:propose",
+    "title": "Propose sending a Growth draft"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": null,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": null
+    },
+    "description": "Revise a draft's copy: subject, body, demo_url, any subset. Only works while the draft is still `draft`: once it has been proposed, the stored copy is what a human is reviewing and what would be sent, so editing it is refused (draft.not_editable). To change proposed copy, have the human reject it and write a new draft.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "anyOf": [
+            {
+              "maxLength": 10000,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Body"
+        },
+        "demo_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Demo Url"
+        },
+        "draft_id": {
+          "minLength": 1,
+          "title": "Draft Id",
+          "type": "string"
+        },
+        "subject": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Subject"
+        }
+      },
+      "required": [
+        "draft_id"
+      ],
+      "title": "McpUpdateDraftRequest",
+      "type": "object"
+    },
+    "name": "growth_update_draft",
+    "scope": "growth:write",
+    "title": "Revise a Growth draft"
   },
   {
     "annotations": {
@@ -309,6 +823,162 @@
     "name": "growth_update_watch_list",
     "scope": "growth:write",
     "title": "Update Growth watch list"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": null,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": null
+    },
+    "description": "Add a prospect you just researched, or enrich one that already exists. Keyed on the company `domain`: a domain already in the workspace is UPDATED, never duplicated. Fields you leave out keep their stored values. `emails` REPLACES the stored list when you pass it, so include the ones you want to keep. A new prospect needs only the domain and goes under `brand_id` or the active brand. The lifecycle status is managed by the system and cannot be set here.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "brand_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The Growth brand to work on. Optional when the workspace has one brand or one is open in Growth; growth_list_brands lists them.",
+          "title": "Brand Id"
+        },
+        "company": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Company"
+        },
+        "domain": {
+          "description": "Company website domain, the dedupe key.",
+          "minLength": 1,
+          "title": "Domain",
+          "type": "string"
+        },
+        "emails": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Emails"
+        },
+        "linkedin_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Linkedin Url"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Person's real name, only if verified. Leave empty otherwise; never put a role or a placeholder here.",
+          "title": "Name"
+        },
+        "research_brief": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What you found: the fit, the hook, the specific observation.",
+          "title": "Research Brief"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "enum": [
+                "clay",
+                "directory",
+                "manual"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Where the prospect came from (default manual).",
+          "title": "Source"
+        },
+        "tier": {
+          "anyOf": [
+            {
+              "enum": [
+                "a",
+                "b",
+                "c",
+                "unqualified"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Qualification tier; a is the best fit.",
+          "title": "Tier"
+        },
+        "whatsapp_number": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Whatsapp Number"
+        }
+      },
+      "required": [
+        "domain"
+      ],
+      "title": "McpUpsertProspectRequest",
+      "type": "object"
+    },
+    "name": "growth_upsert_prospect",
+    "scope": "growth:write",
+    "title": "Add or enrich a Growth prospect"
   },
   {
     "annotations": {

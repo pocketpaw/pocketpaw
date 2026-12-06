@@ -1183,6 +1183,8 @@ source_modules = [
     "pocketpaw_ee.cloud._core.commands",
     "pocketpaw_ee.cloud.catalog",
     "pocketpaw_ee.cloud.growth.social.commands",
+    "pocketpaw_ee.cloud.growth.commands",
+    "pocketpaw_ee.cloud.growth.service_agent",
     "pocketpaw_ee.cloud.growth.router",
     "pocketpaw_ee.cloud.growth.dto",
     "pocketpaw_ee.cloud.growth.domain",

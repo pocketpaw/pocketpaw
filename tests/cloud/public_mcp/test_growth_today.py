@@ -80,8 +80,13 @@ async def test_metadata_lists_growth_scopes(oauth):
 
     from pocketpaw.api.v1.oauth2 import SCOPE_WORDS
 
-    assert SCOPE_WORDS["growth:read"].lower() == "read your growth brands and reply cards"
-    assert SCOPE_WORDS["growth:write"].lower() == "add reply cards and edit who you watch"
+    assert (
+        SCOPE_WORDS["growth:read"].lower()
+        == "read your growth brands, prospects, drafts and reply cards"
+    )
+    assert SCOPE_WORDS["growth:write"].lower() == (
+        "add prospects, drafts and reply cards, and edit who you watch"
+    )
 
 
 async def test_token_without_growth_read_gets_403_naming_it(ws):
