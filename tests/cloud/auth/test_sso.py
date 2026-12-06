@@ -1,4 +1,11 @@
-"""Tests for OIDC SSO config + login flow (Wave 3 Task 10)."""
+"""Tests for OIDC SSO config + login flow.
+
+The login tests drive the real ``complete_login`` path and mock only the four
+``oidc.*`` calls that talk to the identity provider. The account-binding
+section pins the rule for who an SSO login may sign in: a member of the
+workspace whose config is used, or an address under a domain that workspace
+has DNS-verified.
+"""
 
 from __future__ import annotations
 
@@ -25,7 +32,7 @@ from pocketpaw_ee.cloud.auth.router import router as auth_router
 from pocketpaw_ee.cloud.auth.sso import crypto, oidc
 from pocketpaw_ee.cloud.auth.sso import service as sso_service
 from pocketpaw_ee.cloud.models.user import User, WorkspaceMembership
-from pocketpaw_ee.cloud.models.workspace import Workspace
+from pocketpaw_ee.cloud.models.workspace import VerifiedDomain, Workspace
 
 _ADMIN_EMAIL = "admin@acme.com"
 _ADMIN_PASSWORD = "StrongPass123!"
@@ -157,6 +164,16 @@ async def _fake_userinfo(userinfo_endpoint, access_token):
     return {"email": "newuser@acme.com", "name": "New User", "email_verified": True}
 
 
+async def _mark_domain(ws_id: str, domain: str, *, verified: bool) -> None:
+    """Put a domain claim on the workspace, as ``workspace.domains`` would."""
+    ws = await Workspace.get(PydanticObjectId(ws_id))
+    assert ws is not None
+    ws.verified_domains.append(
+        VerifiedDomain(domain=domain, verification_token="paw-verify=test", verified=verified)
+    )
+    await ws.save()
+
+
 @pytest.mark.asyncio
 async def test_begin_login_stores_state_and_returns_authorize_url(env, monkeypatch):
     _client, _admin_id, ws_id, fake = env
@@ -200,6 +217,7 @@ async def test_complete_login_jit_provisions(env, monkeypatch):
         client_secret_plain="super-secret",
         allowed_domains=["acme.com"],
     )
+    await _mark_domain(ws_id, "acme.com", verified=True)
     monkeypatch.setattr(oidc, "discover", _fake_discover)
     monkeypatch.setattr(oidc, "exchange_code", _fake_exchange_code)
     monkeypatch.setattr(oidc, "parse_id_token", _fake_parse)
@@ -311,14 +329,7 @@ async def test_complete_login_domain_mismatch_no_jit(env, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_complete_login_existing_user_foreign_domain_rejected(env, monkeypatch):
-    """Pre-existing user (any other workspace) cannot squat in via SSO.
-
-    The earlier code unconditionally `_ensure_membership`'d any existing
-    user; an attacker who controlled the IdP identity for a user that
-    happened to exist in our DB could join the SSO-enabled workspace
-    even when their email domain was nowhere near the allowlist. The
-    gate now requires membership-of-this-workspace OR domain-in-allowlist.
-    """
+    """An existing non-member outside the allowlist is refused and not joined."""
     _client, _admin_id, ws_id, fake = env
     await sso_service.upsert_sso_config(
         ws_id,
@@ -371,6 +382,223 @@ async def test_complete_login_existing_user_foreign_domain_rejected(env, monkeyp
     refetched = await User.find_one(User.email == "foreign@outsider.com")
     assert refetched is not None
     assert all(m.workspace != ws_id for m in refetched.workspaces)
+
+
+# ---------------------------------------------------------------------------
+# Account binding — who an SSO login may sign in
+# ---------------------------------------------------------------------------
+
+_OTHER_SLUG = "other"
+
+
+async def _seed_other_workspace(allowed_domains: list[str]) -> str:
+    """A second workspace with its own admin and a self-run OIDC provider."""
+    owner = User(email="owner@other.example", hashed_password="x", is_active=True)
+    await owner.insert()
+    ws = Workspace(name="Other", slug=_OTHER_SLUG, owner=str(owner.id))
+    await ws.insert()
+    owner.workspaces.append(WorkspaceMembership(workspace=str(ws.id), role="owner"))
+    await owner.save()
+    await sso_service.upsert_sso_config(
+        str(ws.id),
+        provider="generic_oidc",
+        issuer="https://idp.other.example",
+        client_id="client-other",
+        client_secret_plain="secret-other",
+        allowed_domains=allowed_domains,
+    )
+    return str(ws.id)
+
+
+def _mock_idp(monkeypatch, email: str, *, userinfo_extra=None, claims_extra=None) -> None:
+    """Stand in for the provider: it asserts ``email`` and nothing else."""
+
+    async def _parse(id_token, jwks_uri, *, audience, issuer, nonce=None):
+        return {"email": email, "aud": audience, "iss": issuer, **(claims_extra or {})}
+
+    async def _userinfo(userinfo_endpoint, access_token):
+        return {"email": email, **(userinfo_extra or {})}
+
+    monkeypatch.setattr(oidc, "discover", _fake_discover)
+    monkeypatch.setattr(oidc, "exchange_code", _fake_exchange_code)
+    monkeypatch.setattr(oidc, "parse_id_token", _parse)
+    monkeypatch.setattr(oidc, "fetch_userinfo", _userinfo)
+
+
+async def _seed_state(fake, ws_id: str, state: str = "st") -> str:
+    import json
+
+    await fake.setex(
+        f"sso_state:{state}",
+        600,
+        json.dumps({"workspace_id": ws_id, "code_verifier": "v", "nonce": None}),
+    )
+    return state
+
+
+async def _workspaces_of(email: str) -> list[str]:
+    user = await User.find_one(User.email == email)
+    assert user is not None
+    return [m.workspace for m in user.workspaces]
+
+
+@pytest.mark.asyncio
+async def test_sso_does_not_sign_in_another_workspaces_user(env, monkeypatch):
+    """A workspace listing a domain it has not proven cannot sign in that
+    domain's existing users. Driven through the HTTP callback so the assertion
+    is on the session cookie, not just a return value."""
+    _client, _admin_id, ws_id, fake = env
+    other_ws_id = await _seed_other_workspace(["acme.com"])
+    _mock_idp(monkeypatch, _ADMIN_EMAIL, userinfo_extra={"email_verified": True})
+    state = await _seed_state(fake, other_ws_id)
+
+    transport = ASGITransport(app=_build_app())
+    async with AsyncClient(transport=transport, base_url="http://t") as anon:
+        resp = await anon.get(f"/api/v1/auth/sso/callback?code=c&state={state}")
+
+    assert resp.status_code == 302
+    assert "set-cookie" not in resp.headers, "SSO issued a session for a non-member"
+    assert resp.headers["location"] == "/auth/error?reason=sso.domain_not_verified"
+    # The account was not attached to the other workspace either.
+    assert await _workspaces_of(_ADMIN_EMAIL) == [ws_id]
+
+
+@pytest.mark.asyncio
+async def test_sso_pending_domain_claim_is_not_proof(env, monkeypatch):
+    """A domain claim whose DNS check has not passed counts for nothing."""
+    _client, _admin_id, ws_id, fake = env
+    other_ws_id = await _seed_other_workspace(["acme.com"])
+    await _mark_domain(other_ws_id, "acme.com", verified=False)
+    _mock_idp(monkeypatch, _ADMIN_EMAIL)
+
+    with pytest.raises(Forbidden) as exc_info:
+        await sso_service.complete_login("c", await _seed_state(fake, other_ws_id))
+    assert exc_info.value.code == "sso.domain_not_verified"
+    assert await _workspaces_of(_ADMIN_EMAIL) == [ws_id]
+
+
+@pytest.mark.asyncio
+async def test_sso_unverified_domain_does_not_jit_provision(env, monkeypatch):
+    _client, _admin_id, _ws_id, fake = env
+    other_ws_id = await _seed_other_workspace(["acme.com"])
+    _mock_idp(monkeypatch, "fresh@acme.com")
+
+    with pytest.raises(Forbidden) as exc_info:
+        await sso_service.complete_login("c", await _seed_state(fake, other_ws_id))
+    assert exc_info.value.code == "sso.domain_not_verified"
+    assert await User.find_one(User.email == "fresh@acme.com") is None
+
+
+@pytest.mark.asyncio
+async def test_sso_verified_domain_needs_the_allowlist_too(env, monkeypatch):
+    """Verifying a domain for auto-join does not by itself open SSO to it."""
+    _client, _admin_id, _ws_id, fake = env
+    other_ws_id = await _seed_other_workspace([])
+    await _mark_domain(other_ws_id, "other.example", verified=True)
+    _mock_idp(monkeypatch, "fresh@other.example")
+
+    with pytest.raises(Forbidden) as exc_info:
+        await sso_service.complete_login("c", await _seed_state(fake, other_ws_id))
+    assert exc_info.value.code == "sso.domain_not_allowed"
+    assert await User.find_one(User.email == "fresh@other.example") is None
+
+
+@pytest.mark.asyncio
+async def test_sso_member_signs_in_without_a_verified_domain(env, monkeypatch):
+    """Membership of the workspace is enough on its own — configs saved before
+    domain verification existed keep working for the people already in."""
+    _client, admin_id, ws_id, fake = env
+    await sso_service.upsert_sso_config(
+        ws_id,
+        provider="okta",
+        issuer="https://acme.okta.com",
+        client_id="client-123",
+        client_secret_plain="super-secret",
+        allowed_domains=["acme.com"],
+    )
+    _mock_idp(monkeypatch, _ADMIN_EMAIL, userinfo_extra={"email_verified": True})
+
+    user = await sso_service.complete_login("c", await _seed_state(fake, ws_id))
+    assert str(user.id) == admin_id
+    assert await _workspaces_of(_ADMIN_EMAIL) == [ws_id]
+
+
+@pytest.mark.asyncio
+async def test_sso_verified_domain_joins_existing_non_member(env, monkeypatch):
+    _client, _admin_id, ws_id, fake = env
+    await sso_service.upsert_sso_config(
+        ws_id,
+        provider="okta",
+        issuer="https://acme.okta.com",
+        client_id="client-123",
+        client_secret_plain="super-secret",
+        allowed_domains=["acme.com"],
+    )
+    await _mark_domain(ws_id, "acme.com", verified=True)
+    colleague = User(email="colleague@acme.com", hashed_password="x", is_active=True)
+    await colleague.insert()
+    _mock_idp(monkeypatch, "colleague@acme.com")  # provider sends no email_verified
+
+    user = await sso_service.complete_login("c", await _seed_state(fake, ws_id))
+    assert user.id == colleague.id
+    assert await _workspaces_of("colleague@acme.com") == [ws_id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("userinfo_extra", "claims_extra"),
+    [
+        ({"email_verified": False}, None),
+        (None, {"email_verified": False}),
+        ({"email_verified": "false"}, None),
+        # One source vouching does not outvote the other denying.
+        ({"email_verified": True}, {"email_verified": False}),
+    ],
+)
+async def test_sso_refuses_unverified_email(env, monkeypatch, userinfo_extra, claims_extra):
+    """Refused even for a member under a verified domain, and before any write."""
+    _client, _admin_id, ws_id, fake = env
+    await sso_service.upsert_sso_config(
+        ws_id,
+        provider="okta",
+        issuer="https://acme.okta.com",
+        client_id="client-123",
+        client_secret_plain="super-secret",
+        allowed_domains=["acme.com"],
+    )
+    await _mark_domain(ws_id, "acme.com", verified=True)
+
+    for email in (_ADMIN_EMAIL, "fresh@acme.com"):
+        _mock_idp(monkeypatch, email, userinfo_extra=userinfo_extra, claims_extra=claims_extra)
+        with pytest.raises(Forbidden) as exc_info:
+            await sso_service.complete_login("c", await _seed_state(fake, ws_id))
+        assert exc_info.value.code == "sso.email_not_verified"
+    assert await User.find_one(User.email == "fresh@acme.com") is None
+
+
+@pytest.mark.asyncio
+async def test_sso_refuses_deactivated_account(env, monkeypatch):
+    _client, _admin_id, ws_id, fake = env
+    await sso_service.upsert_sso_config(
+        ws_id,
+        provider="okta",
+        issuer="https://acme.okta.com",
+        client_id="client-123",
+        client_secret_plain="super-secret",
+        allowed_domains=["acme.com"],
+    )
+    gone = User(
+        email="gone@acme.com",
+        hashed_password="x",
+        is_active=False,
+        workspaces=[WorkspaceMembership(workspace=ws_id, role="member")],
+    )
+    await gone.insert()
+    _mock_idp(monkeypatch, "gone@acme.com")
+
+    with pytest.raises(Forbidden) as exc_info:
+        await sso_service.complete_login("c", await _seed_state(fake, ws_id))
+    assert exc_info.value.code == "sso.account_inactive"
 
 
 # ---------------------------------------------------------------------------
