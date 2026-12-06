@@ -1855,6 +1855,22 @@ class Settings(BaseSettings):
             "the middleware is not added (default deploys are unchanged)."
         ),
     )
+    access_log_max_bytes: int = Field(
+        default=50 * 1024 * 1024,
+        ge=1024,
+        description=(
+            "Size at which the access log rotates: access.log becomes access.log.1 "
+            "and a fresh file starts. Default 50 MB."
+        ),
+    )
+    access_log_backup_count: int = Field(
+        default=3,
+        ge=1,
+        description=(
+            "Rotated access-log files to keep (access.log.1 .. .N); older ones are "
+            "deleted. Default 3, so the log uses at most (N + 1) x access_log_max_bytes."
+        ),
+    )
 
     # paw-lens — the internal Go trace store. The cloud ``/api/v1/lens/*``
     # router proxies its read API, scoped to the caller's workspace. Empty URL

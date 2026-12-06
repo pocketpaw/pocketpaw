@@ -289,3 +289,30 @@ def test_unhandled_exception_logs_500(tmp_path):
     m = _COMBINED_RE.match(_read_last_line(log_file))
     assert m is not None
     assert m.group("status") == "500"
+
+
+# ---------------------------------------------------------------------------
+# Size-based rotation: the log can't fill the disk
+# ---------------------------------------------------------------------------
+
+
+def test_log_rotates_by_size_and_keeps_backup_count(tmp_path):
+    log_file = tmp_path / "access.log"
+    app = FastAPI()
+
+    @app.get("/hello")
+    async def hello():
+        return {"ok": True}
+
+    app.add_middleware(AccessLogMiddleware, log_path=str(log_file), max_bytes=300, backup_count=2)
+    client = TestClient(app)
+    for _ in range(20):  # ~100-byte lines, far past 3 x 300 bytes
+        client.get("/hello")
+
+    names = sorted(p.name for p in tmp_path.iterdir())
+    assert names == ["access.log", "access.log.1", "access.log.2"]
+    for p in tmp_path.iterdir():
+        assert p.stat().st_size <= 300
+        # Every file holds whole, parseable lines.
+        for line in p.read_text().splitlines():
+            assert _COMBINED_RE.match(line), line
