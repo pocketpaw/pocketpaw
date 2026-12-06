@@ -135,7 +135,7 @@ async def _seed_prospect(user_id: str, **over: Any) -> dict:
         **over,
     }
     with _identity("w1", user_id):
-        return _payload(await growth_mcp._upsert_prospect_handler(args))["prospect"]
+        return _payload(await _handler("growth_upsert_prospect")(args))["prospect"]
 
 
 async def _seed_draft(user_id: str, prospect_id: str, **over: Any) -> dict:
@@ -147,7 +147,7 @@ async def _seed_draft(user_id: str, prospect_id: str, **over: Any) -> dict:
         **over,
     }
     with _identity("w1", user_id):
-        return _payload(await growth_mcp._create_draft_handler(args))["draft"]
+        return _payload(await _handler("growth_create_draft")(args))["draft"]
 
 
 # ---------------------------------------------------------------------------
@@ -333,14 +333,14 @@ class TestTheGateHolds:
         )
 
         with _identity("w1", admin_w1):
-            await growth_mcp._list_prospects_handler({})
-            await growth_mcp._get_prospect_handler({"prospect_id": prospect["id"]})
-            await growth_mcp._list_drafts_handler({})
-            await growth_mcp._update_draft_handler({"draft_id": draft["id"], "body": "revised"})
-            await growth_mcp._propose_send_handler({"draft_id": draft["id"]})
-            await growth_mcp._propose_send_batch_handler({"draft_ids": [second["id"]]})
-            await growth_mcp._linkedin_queue_handler({})
-            drafts = _payload(await growth_mcp._list_drafts_handler({}))["drafts"]
+            await _handler("growth_list_prospects")({})
+            await _handler("growth_get_prospect")({"prospect_id": prospect["id"]})
+            await _handler("growth_list_drafts")({})
+            await _handler("growth_update_draft")({"draft_id": draft["id"], "body": "revised"})
+            await _handler("growth_propose_send")({"draft_id": draft["id"]})
+            await _handler("growth_propose_send_batch")({"draft_ids": [second["id"]]})
+            await _handler("growth_linkedin_queue")({})
+            drafts = _payload(await _handler("growth_list_drafts")({}))["drafts"]
 
         assert calls == []
         assert {d["status"] for d in drafts} == {"proposed"}
@@ -355,13 +355,13 @@ class TestTheGateHolds:
         prospect = await _seed_prospect(admin_w1)
         draft = await _seed_draft(admin_w1, prospect["id"])
         with _identity("w1", admin_w1):
-            await growth_mcp._propose_send_handler({"draft_id": draft["id"]})
-            response = await growth_mcp._update_draft_handler(
+            await _handler("growth_propose_send")({"draft_id": draft["id"]})
+            response = await _handler("growth_update_draft")(
                 {"draft_id": draft["id"], "body": "swapped after approval was asked for"}
             )
             assert "draft.not_editable" in _error_text(response)
             fetched = _payload(
-                await growth_mcp._get_prospect_handler({"prospect_id": prospect["id"]})
+                await _handler("growth_get_prospect")({"prospect_id": prospect["id"]})
             )
         assert fetched["drafts"][0]["body"] == draft["body"]
 
@@ -397,9 +397,9 @@ class TestRoundTrips:
         assert prospect["tier"] == "a"
 
         with _identity("w1", admin_w1):
-            listed = _payload(await growth_mcp._list_prospects_handler({"q": "Acme"}))
+            listed = _payload(await _handler("growth_list_prospects")({"q": "Acme"}))
             fetched = _payload(
-                await growth_mcp._get_prospect_handler({"prospect_id": prospect["id"]})
+                await _handler("growth_get_prospect")({"prospect_id": prospect["id"]})
             )
 
         assert listed["total"] == 1
@@ -423,7 +423,7 @@ class TestRoundTrips:
         assert second["id"] == first["id"]
 
         with _identity("w1", admin_w1):
-            listed = _payload(await growth_mcp._list_prospects_handler({}))
+            listed = _payload(await _handler("growth_list_prospects")({}))
         assert listed["total"] == 1
         assert listed["prospects"][0]["tier"] == "b"
 
@@ -439,12 +439,12 @@ class TestRoundTrips:
         with _identity("w1", admin_w1):
             # Writing a draft moved the prospect to ``drafted``.
             before = _payload(
-                await growth_mcp._get_prospect_handler({"prospect_id": prospect["id"]})
+                await _handler("growth_get_prospect")({"prospect_id": prospect["id"]})
             )["prospect"]
             assert before["status"] == "drafted"
 
             enriched = _payload(
-                await growth_mcp._upsert_prospect_handler(
+                await _handler("growth_upsert_prospect")(
                     {"domain": "acme-dental.com", "emails": ["sam@acme-dental.com"]}
                 )
             )["prospect"]
@@ -463,7 +463,7 @@ class TestRoundTrips:
 
         with _identity("w1", admin_w1):
             edited = _payload(
-                await growth_mcp._update_draft_handler(
+                await _handler("growth_update_draft")(
                     {"draft_id": draft["id"], "body": "Rewrote the opener.", "subject": "New line"}
                 )
             )["draft"]
@@ -471,7 +471,7 @@ class TestRoundTrips:
             assert edited["subject"] == "New line"
             assert edited["status"] == "draft"
 
-            proposed = _payload(await growth_mcp._propose_send_handler({"draft_id": draft["id"]}))
+            proposed = _payload(await _handler("growth_propose_send")({"draft_id": draft["id"]}))
 
         assert proposed["status"] == "proposed"
         assert proposed["proposal_id"]
@@ -492,11 +492,11 @@ class TestRoundTrips:
 
         with _identity("w1", admin_w1):
             result = _payload(
-                await growth_mcp._propose_send_batch_handler({"draft_ids": [a["id"], b["id"]]})
+                await _handler("growth_propose_send_batch")({"draft_ids": [a["id"], b["id"]]})
             )
             # A second pass finds them already proposed — partial success, not a
             # second road to approval.
-            again = _payload(await growth_mcp._propose_send_batch_handler({"draft_ids": [a["id"]]}))
+            again = _payload(await _handler("growth_propose_send_batch")({"draft_ids": [a["id"]]}))
 
         assert result["proposed"] == 2
         assert result["failed"] == []
@@ -514,8 +514,8 @@ class TestRoundTrips:
         )
 
         with _identity("w1", admin_w1):
-            everything = _payload(await growth_mcp._list_drafts_handler({}))
-            linkedin = _payload(await growth_mcp._list_drafts_handler({"channel": "linkedin"}))
+            everything = _payload(await _handler("growth_list_drafts")({}))
+            linkedin = _payload(await _handler("growth_list_drafts")({"channel": "linkedin"}))
 
         assert everything["showing"] == 2
         long_row = next(r for r in everything["drafts"] if r["channel"] == "email")
@@ -532,8 +532,8 @@ class TestRoundTrips:
             admin_w1, prospect["id"], channel="linkedin", subject=None, body="Connect note."
         )
         with _identity("w1", admin_w1):
-            await growth_mcp._propose_send_handler({"draft_id": draft["id"]})
-            queue = _payload(await growth_mcp._linkedin_queue_handler({}))
+            await _handler("growth_propose_send")({"draft_id": draft["id"]})
+            queue = _payload(await _handler("growth_linkedin_queue")({}))
 
         assert queue["count"] == 1
         row = queue["queue"][0]
@@ -548,9 +548,9 @@ class TestRoundTrips:
             await _seed_prospect(admin_w1, domain=f"clinic-{i}.com", company=f"Clinic {i}")
 
         with _identity("w1", admin_w1):
-            page = _payload(await growth_mcp._list_prospects_handler({"limit": 3}))
+            page = _payload(await _handler("growth_list_prospects")({"limit": 3}))
             rest = _payload(
-                await growth_mcp._list_prospects_handler(
+                await _handler("growth_list_prospects")(
                     {"limit": 3, "cursor": page["next_cursor"]}
                 )
             )
@@ -568,7 +568,7 @@ class TestRoundTrips:
         for i in range(3):
             await _seed_prospect(admin_w1, domain=f"clinic-{i}.com")
         with _identity("w1", admin_w1):
-            page = _payload(await growth_mcp._list_prospects_handler({"limit": 5000}))
+            page = _payload(await _handler("growth_list_prospects")({"limit": 5000}))
         assert page["showing"] == 3
 
 
@@ -584,9 +584,9 @@ class TestTenancy:
         await _seed_draft(admin_w1, prospect["id"])
 
         with _identity("w2", admin_w2):
-            listed = _payload(await growth_mcp._list_prospects_handler({}))
-            drafts = _payload(await growth_mcp._list_drafts_handler({}))
-            fetched = await growth_mcp._get_prospect_handler({"prospect_id": prospect["id"]})
+            listed = _payload(await _handler("growth_list_prospects")({}))
+            drafts = _payload(await _handler("growth_list_drafts")({}))
+            fetched = await _handler("growth_get_prospect")({"prospect_id": prospect["id"]})
 
         assert listed["total"] == 0
         assert listed["prospects"] == []
@@ -602,12 +602,12 @@ class TestTenancy:
         draft = await _seed_draft(admin_w1, prospect["id"])
 
         with _identity("w2", admin_w2):
-            edit = await growth_mcp._update_draft_handler(
+            edit = await _handler("growth_update_draft")(
                 {"draft_id": draft["id"], "body": "tenant leak"}
             )
-            propose = await growth_mcp._propose_send_handler({"draft_id": draft["id"]})
+            propose = await _handler("growth_propose_send")({"draft_id": draft["id"]})
             batch = _payload(
-                await growth_mcp._propose_send_batch_handler({"draft_ids": [draft["id"]]})
+                await _handler("growth_propose_send_batch")({"draft_ids": [draft["id"]]})
             )
 
         assert "draft.not_found" in _error_text(edit)
@@ -617,7 +617,7 @@ class TestTenancy:
 
         with _identity("w1", admin_w1):
             fetched = _payload(
-                await growth_mcp._get_prospect_handler({"prospect_id": prospect["id"]})
+                await _handler("growth_get_prospect")({"prospect_id": prospect["id"]})
             )
         assert fetched["drafts"][0]["body"] == draft["body"]
         assert fetched["drafts"][0]["status"] == "draft"
@@ -629,7 +629,7 @@ class TestTenancy:
         workspace still comes from the identity."""
         await _seed_prospect(admin_w1)
         with _identity("w2", admin_w2):
-            listed = _payload(await growth_mcp._list_prospects_handler({"workspace_id": "w1"}))
+            listed = _payload(await _handler("growth_list_prospects")({"workspace_id": "w1"}))
         assert listed["total"] == 0
 
     @pytest.mark.asyncio
@@ -637,15 +637,15 @@ class TestTenancy:
         """No identity ContextVars → an explicit error, never a blank-workspace
         read."""
         handlers = [
-            growth_mcp._list_prospects_handler,
-            growth_mcp._get_prospect_handler,
-            growth_mcp._list_drafts_handler,
-            growth_mcp._upsert_prospect_handler,
-            growth_mcp._create_draft_handler,
-            growth_mcp._update_draft_handler,
-            growth_mcp._propose_send_handler,
-            growth_mcp._propose_send_batch_handler,
-            growth_mcp._linkedin_queue_handler,
+            _handler("growth_list_prospects"),
+            _handler("growth_get_prospect"),
+            _handler("growth_list_drafts"),
+            _handler("growth_upsert_prospect"),
+            _handler("growth_create_draft"),
+            _handler("growth_update_draft"),
+            _handler("growth_propose_send"),
+            _handler("growth_propose_send_batch"),
+            _handler("growth_linkedin_queue"),
         ]
         for handler in handlers:
             response = await handler({})
@@ -654,7 +654,7 @@ class TestTenancy:
     @pytest.mark.asyncio
     async def test_an_unresolvable_user_fails_closed(self, mongo_db):
         with _identity("w1", "not-an-object-id"):
-            response = await growth_mcp._list_prospects_handler({})
+            response = await _handler("growth_list_prospects")({})
         assert "could not resolve the calling user" in _error_text(response)
 
 
@@ -675,10 +675,10 @@ class TestRbac:
         draft = await _seed_draft(member_w1, prospect["id"])
 
         with _identity("w1", member_w1):
-            read = _payload(await growth_mcp._list_prospects_handler({}))
-            single = _payload(await growth_mcp._propose_send_handler({"draft_id": draft["id"]}))
+            read = _payload(await _handler("growth_list_prospects")({}))
+            single = _payload(await _handler("growth_propose_send")({"draft_id": draft["id"]}))
             batch = _payload(
-                await growth_mcp._propose_send_batch_handler({"draft_ids": [draft["id"]]})
+                await _handler("growth_propose_send_batch")({"draft_ids": [draft["id"]]})
             )
 
         assert read["total"] == 1
@@ -690,7 +690,7 @@ class TestRbac:
         # And nothing was proposed.
         assert await instinct_store.pending() == []
         with _identity("w1", member_w1):
-            drafts = _payload(await growth_mcp._list_drafts_handler({}))
+            drafts = _payload(await _handler("growth_list_drafts")({}))
         assert drafts["drafts"][0]["status"] == "draft"
 
 
@@ -707,11 +707,11 @@ class TestValidation:
         Partnerships (name not verified)" to get past a refusal."""
         with _identity("w1", admin_w1):
             created = _payload(
-                await growth_mcp._upsert_prospect_handler(
+                await _handler("growth_upsert_prospect")(
                     {"domain": "nobody.com", "company": "Nobody Inc"}
                 )
             )
-            bare = _payload(await growth_mcp._upsert_prospect_handler({"domain": "bare.io"}))
+            bare = _payload(await _handler("growth_upsert_prospect")({"domain": "bare.io"}))
         assert created["created"] is True
         assert created["prospect"]["name"] == ""
         assert created["prospect"]["company"] == "Nobody Inc"
@@ -721,7 +721,7 @@ class TestValidation:
         prospect = await _seed_prospect(admin_w1)
         with _identity("w1", admin_w1):
             enriched = _payload(
-                await growth_mcp._upsert_prospect_handler(
+                await _handler("growth_upsert_prospect")(
                     {"domain": prospect["domain"], "tier": "c"}
                 )
             )["prospect"]
@@ -737,20 +737,20 @@ class TestValidation:
     @pytest.mark.asyncio
     async def test_missing_required_ids_explain_themselves(self, mongo_db, admin_w1):
         with _identity("w1", admin_w1):
-            assert "prospect_id" in _error_text(await growth_mcp._get_prospect_handler({}))
-            assert "prospect_id" in _error_text(await growth_mcp._create_draft_handler({}))
-            assert "draft_id" in _error_text(await growth_mcp._update_draft_handler({}))
-            assert "draft_id" in _error_text(await growth_mcp._propose_send_handler({}))
+            assert "prospect_id" in _error_text(await _handler("growth_get_prospect")({}))
+            assert "prospect_id" in _error_text(await _handler("growth_create_draft")({}))
+            assert "draft_id" in _error_text(await _handler("growth_update_draft")({}))
+            assert "draft_id" in _error_text(await _handler("growth_propose_send")({}))
             assert "draft_ids" in _error_text(
-                await growth_mcp._propose_send_batch_handler({"draft_ids": []})
+                await _handler("growth_propose_send_batch")({"draft_ids": []})
             )
-            assert "domain" in _error_text(await growth_mcp._upsert_prospect_handler({}))
+            assert "domain" in _error_text(await _handler("growth_upsert_prospect")({}))
 
     @pytest.mark.asyncio
     async def test_a_subject_on_a_non_email_channel_is_refused(self, mongo_db, admin_w1):
         prospect = await _seed_prospect(admin_w1)
         with _identity("w1", admin_w1):
-            response = await growth_mcp._create_draft_handler(
+            response = await _handler("growth_create_draft")(
                 {
                     "prospect_id": prospect["id"],
                     "channel": "whatsapp",
@@ -764,7 +764,7 @@ class TestValidation:
     async def test_an_empty_body_is_refused(self, mongo_db, admin_w1):
         prospect = await _seed_prospect(admin_w1)
         with _identity("w1", admin_w1):
-            response = await growth_mcp._create_draft_handler(
+            response = await _handler("growth_create_draft")(
                 {"prospect_id": prospect["id"], "channel": "email", "body": "   "}
             )
         assert response.get("is_error")
@@ -892,7 +892,7 @@ async def _stored_brand(domain: str) -> str | None:
 
 async def _prospect_in(user_id: str, profile_id: str, domain: str) -> str:
     with _identity("w1", user_id), _brand_bound(profile_id):
-        created = _payload(await growth_mcp._upsert_prospect_handler({"domain": domain}))
+        created = _payload(await _handler("growth_upsert_prospect")({"domain": domain}))
     return created["prospect"]["id"]
 
 
@@ -910,7 +910,7 @@ class TestActiveBrand:
     ):
         with _identity("w1", admin_w1), _brand_bound(brands["a"]):
             created = _payload(
-                await growth_mcp._upsert_prospect_handler(
+                await _handler("growth_upsert_prospect")(
                     {"domain": "posthog.com", "company": "PostHog"}
                 )
             )
@@ -924,13 +924,13 @@ class TestActiveBrand:
 
         with _identity("w1", admin_w1), _brand_bound(brands["a"]):
             icp = _payload(
-                await growth_mcp._create_icp_handler({"name": "devtools", "criteria": "dev tools"})
+                await _handler("growth_create_icp")({"name": "devtools", "criteria": "dev tools"})
             )["icp"]
             prospect = _payload(
-                await growth_mcp._upsert_prospect_handler({"domain": "posthog.com"})
+                await _handler("growth_upsert_prospect")({"domain": "posthog.com"})
             )["prospect"]
             draft = _payload(
-                await growth_mcp._create_draft_handler(
+                await _handler("growth_create_draft")(
                     {"prospect_id": prospect["id"], "channel": "linkedin", "body": "hi"}
                 )
             )["draft"]
@@ -945,8 +945,8 @@ class TestActiveBrand:
 
         with _identity("w1", admin_w1):
             refusals = [
-                await growth_mcp._upsert_prospect_handler({"domain": "posthog.com"}),
-                await growth_mcp._create_icp_handler({"name": "x", "criteria": "y"}),
+                await _handler("growth_upsert_prospect")({"domain": "posthog.com"}),
+                await _handler("growth_create_icp")({"name": "x", "criteria": "y"}),
             ]
         for refused in refusals:
             assert "No Growth brand is active" in _error_text(refused)
@@ -956,8 +956,8 @@ class TestActiveBrand:
     async def test_a_foreign_workspace_brand_is_ignored(self, mongo_db, admin_w1, brands):
         foreign = await _new_brand("w2", "Someone Else")
         with _identity("w1", admin_w1), _brand_bound(foreign):
-            refused = await growth_mcp._upsert_prospect_handler({"domain": "posthog.com"})
-            listed = _payload(await growth_mcp._list_prospects_handler({}))
+            refused = await _handler("growth_upsert_prospect")({"domain": "posthog.com"})
+            listed = _payload(await _handler("growth_list_prospects")({}))
         assert "No Growth brand is active" in _error_text(refused)
         assert "brand_note" in listed  # read as unbound: workspace-wide, and says so
 
@@ -968,7 +968,7 @@ class TestActiveBrand:
         only = await _new_brand("w1", "Only Brand")
         foreign = await _new_brand("w2", "Someone Else")
         with _identity("w1", admin_w1), _brand_bound(foreign):
-            _payload(await growth_mcp._upsert_prospect_handler({"domain": "posthog.com"}))
+            _payload(await _handler("growth_upsert_prospect")({"domain": "posthog.com"}))
         assert await _stored_brand("posthog.com") == only
 
     @pytest.mark.asyncio
@@ -976,10 +976,10 @@ class TestActiveBrand:
         await _prospect_in(admin_w1, brands["a"], "a.io")
         await _prospect_in(admin_w1, brands["b"], "b.io")
         with _identity("w1", admin_w1), _brand_bound(brands["a"]):
-            scoped = _payload(await growth_mcp._list_prospects_handler({}))
-            icps = _payload(await growth_mcp._list_icps_handler({}))
+            scoped = _payload(await _handler("growth_list_prospects")({}))
+            icps = _payload(await _handler("growth_list_icps")({}))
         with _identity("w1", admin_w1):
-            everything = _payload(await growth_mcp._list_prospects_handler({}))
+            everything = _payload(await _handler("growth_list_prospects")({}))
         assert [p["domain"] for p in scoped["prospects"]] == ["a.io"]
         assert "brand_note" not in scoped and "brand_note" not in icps
         assert {p["domain"] for p in everything["prospects"]} == {"a.io", "b.io"}
@@ -991,8 +991,8 @@ class TestActiveBrand:
     ):
         prospect_id = await _prospect_in(admin_w1, brands["b"], "b.io")
         with _identity("w1", admin_w1), _brand_bound(brands["a"]):
-            enrich = await growth_mcp._upsert_prospect_handler({"domain": "b.io", "tier": "a"})
-            draft = await growth_mcp._create_draft_handler(
+            enrich = await _handler("growth_upsert_prospect")({"domain": "b.io", "tier": "a"})
+            draft = await _handler("growth_create_draft")(
                 {"prospect_id": prospect_id, "channel": "linkedin", "body": "hi"}
             )
         assert "another Growth brand" in _error_text(enrich)
@@ -1009,7 +1009,7 @@ class TestActiveBrand:
             svc.TurnBinding(workspace_id="w1", user_id=admin_w1, growth_profile_id=brands["a"]),
         )
         try:
-            _payload(await growth_mcp._upsert_prospect_handler({"domain": "posthog.com"}))
+            _payload(await _handler("growth_upsert_prospect")({"domain": "posthog.com"}))
         finally:
             svc.unbind_turn(handle)
         assert await _stored_brand("posthog.com") == brands["a"]
@@ -1029,9 +1029,9 @@ class TestUnboundFallbacks:
         await _prospect_in(admin_w1, brands["a"], "a.io")
         with _identity("w1", admin_w1):
             enriched = _payload(
-                await growth_mcp._upsert_prospect_handler({"domain": "a.io", "tier": "b"})
+                await _handler("growth_upsert_prospect")({"domain": "a.io", "tier": "b"})
             )
-            refused = await growth_mcp._upsert_prospect_handler({"domain": "new.io"})
+            refused = await _handler("growth_upsert_prospect")({"domain": "new.io"})
         assert enriched["created"] is False and enriched["prospect"]["tier"] == "b"
         assert await _stored_brand("a.io") == brands["a"]
         assert "No Growth brand is active" in _error_text(refused)
@@ -1043,7 +1043,7 @@ class TestUnboundFallbacks:
         prospect_id = await _prospect_in(admin_w1, brands["a"], "a.io")
         with _identity("w1", admin_w1):
             draft = _payload(
-                await growth_mcp._create_draft_handler(
+                await _handler("growth_create_draft")(
                     {"prospect_id": prospect_id, "channel": "linkedin", "body": "hi"}
                 )
             )["draft"]
@@ -1060,7 +1060,7 @@ class TestUnboundFallbacks:
             {"domain": "legacy.io"}, {"$set": {"profile_id": None}}
         )
         with _identity("w1", admin_w1):
-            refused = await growth_mcp._create_draft_handler(
+            refused = await _handler("growth_create_draft")(
                 {"prospect_id": prospect_id, "channel": "linkedin", "body": "hi"}
             )
         assert "No Growth brand is active" in _error_text(refused)
@@ -1068,7 +1068,7 @@ class TestUnboundFallbacks:
     @pytest.mark.asyncio
     async def test_a_bad_prospect_id_still_says_not_found(self, mongo_db, admin_w1, brands):
         with _identity("w1", admin_w1), _brand_bound(brands["a"]):
-            missing = await growth_mcp._create_draft_handler(
+            missing = await _handler("growth_create_draft")(
                 {"prospect_id": "000000000000000000000000", "channel": "linkedin", "body": "x"}
             )
         text = _error_text(missing)
@@ -1086,8 +1086,8 @@ class TestUnboundFallbacks:
             {"_id": PydanticObjectId(archived)}, {"$set": {"archived_at": datetime.now(UTC)}}
         )
         with _identity("w1", admin_w1), _brand_bound(archived):
-            refused = await growth_mcp._upsert_prospect_handler({"domain": "new.io"})
-            listed = _payload(await growth_mcp._list_prospects_handler({}))
+            refused = await _handler("growth_upsert_prospect")({"domain": "new.io"})
+            listed = _payload(await _handler("growth_list_prospects")({}))
         assert "No Growth brand is active" in _error_text(refused)
         assert "brand_note" in listed
 
@@ -1095,8 +1095,8 @@ class TestUnboundFallbacks:
     async def test_a_single_brand_workspace_gets_no_brand_note(self, mongo_db, admin_w1):
         await _new_brand("w1", "Only Brand")
         with _identity("w1", admin_w1):
-            listed = _payload(await growth_mcp._list_prospects_handler({}))
-            icps = _payload(await growth_mcp._list_icps_handler({}))
+            listed = _payload(await _handler("growth_list_prospects")({}))
+            icps = _payload(await _handler("growth_list_icps")({}))
         assert "brand_note" not in listed and "brand_note" not in icps
 
 
@@ -1112,7 +1112,7 @@ async def _icp_with_preview(user_id: str, brand: str, items: list[dict]) -> str:
 
     with _identity("w1", user_id), _brand_bound(brand):
         icp = _payload(
-            await growth_mcp._create_icp_handler({"name": "dev shops", "criteria": "dev shops"})
+            await _handler("growth_create_icp")({"name": "dev shops", "criteria": "dev shops"})
         )["icp"]
     doc = await Icp.get(PydanticObjectId(icp["id"]))
     doc.last_preview = {"items": items, "notes": "", "error": ""}
@@ -1158,11 +1158,11 @@ class TestAnalyzeAndAudit:
     async def test_a_created_brand_is_not_bound(self, mongo_db, admin_w1, brands):
         with _identity("w1", admin_w1), _brand_bound(brands["a"]):
             created = _payload(
-                await growth_mcp._create_brand_handler(
+                await _handler("growth_create_brand")(
                     {"company_name": "NewCo", "website": "https://newco.dev"}
                 )
             )
-            listed = _payload(await growth_mcp._list_brands_handler({}))
+            listed = _payload(await _handler("growth_list_brands")({}))
         assert created["active_for_this_turn"] is False
         assert "switch Growth to NewCo" in created["note"]
         assert created["brand"]["website"] == "https://newco.dev"
@@ -1172,8 +1172,8 @@ class TestAnalyzeAndAudit:
     @pytest.mark.asyncio
     async def test_the_first_brand_carries_the_rest_of_the_turn(self, mongo_db, admin_w1):
         with _identity("w1", admin_w1):
-            created = _payload(await growth_mcp._create_brand_handler({"company_name": "Solo"}))
-            audit = _payload(await growth_mcp._audit_handler({}))
+            created = _payload(await _handler("growth_create_brand")({"company_name": "Solo"}))
+            audit = _payload(await _handler("growth_audit")({}))
         assert created["active_for_this_turn"] is True
         assert audit["brand"]["id"] == created["brand"]["id"]
 
@@ -1181,10 +1181,10 @@ class TestAnalyzeAndAudit:
     async def test_brand_level_tools_refuse_without_a_bound_brand(self, mongo_db, admin_w1, brands):
         with _identity("w1", admin_w1):
             for handler in (
-                growth_mcp._analyze_website_handler,
-                growth_mcp._get_blueprint_handler,
-                growth_mcp._seed_blueprint_handler,
-                growth_mcp._audit_handler,
+                _handler("growth_analyze_website"),
+                _handler("growth_get_blueprint"),
+                _handler("growth_seed_blueprint"),
+                _handler("growth_audit"),
             ):
                 assert growth_mcp.NO_BRAND_MESSAGE in _error_text(await handler({}))
 
@@ -1201,7 +1201,7 @@ class TestAnalyzeAndAudit:
         monkeypatch.setattr(social_service, "analyze_profile", _analyze)
         with _identity("w1", admin_w1), _brand_bound(brands["b"]):
             body = _payload(
-                await growth_mcp._analyze_website_handler({"website": "https://paw.sites"})
+                await _handler("growth_analyze_website")({"website": "https://paw.sites"})
             )
         assert seen == [brands["b"]]
         assert body["brand_id"] == brands["b"]
@@ -1212,8 +1212,8 @@ class TestAnalyzeAndAudit:
         from pocketpaw_ee.cloud.models.growth_blueprint_unit import GrowthBlueprintUnit
 
         with _identity("w1", admin_w1), _brand_bound(brands["b"]):
-            seeded = _payload(await growth_mcp._seed_blueprint_handler({}))
-            read = _payload(await growth_mcp._get_blueprint_handler({}))
+            seeded = _payload(await _handler("growth_seed_blueprint")({}))
+            read = _payload(await _handler("growth_get_blueprint")({}))
         assert seeded["seeded"] is True
         assert {d.profile_id for d in await GrowthBlueprintUnit.find_all().to_list()} == {
             brands["b"]
@@ -1229,9 +1229,9 @@ class TestAnalyzeAndAudit:
             "base_rev": brand_unit["base_rev"],
         }
         with _identity("w1", admin_w1), _brand_bound(brands["b"]):
-            saved = _payload(await growth_mcp._save_blueprint_unit_handler(args))
+            saved = _payload(await _handler("growth_save_blueprint_unit")(args))
             # The same base again is stale now: the 409 that guards UI edits.
-            stale = await growth_mcp._save_blueprint_unit_handler(args)
+            stale = await _handler("growth_save_blueprint_unit")(args)
         assert saved["ok"] is True
         assert (saved["base_version"], saved["base_rev"]) != (
             args["base_version"],
@@ -1256,7 +1256,7 @@ class TestAnalyzeAndAudit:
         monkeypatch.setattr(growth_service, "research_prospect", _busy)
         with _identity("w1", admin_w1), _brand_bound(brands["a"]):
             text = _error_text(
-                await growth_mcp._research_prospect_handler({"prospect_id": prospect_id})
+                await _handler("growth_research_prospect")({"prospect_id": prospect_id})
             )
         assert "prospect.research_in_progress" in text
         assert "already running in the app" in text
@@ -1275,8 +1275,8 @@ class TestAnalyzeAndAudit:
         prospect_id = await _prospect_in(admin_w1, brands["b"], "theirs.dev")
         with _identity("w1", admin_w1), _brand_bound(brands["a"]):
             for handler in (
-                growth_mcp._research_prospect_handler,
-                growth_mcp._draft_prospect_handler,
+                _handler("growth_research_prospect"),
+                _handler("growth_draft_prospect"),
             ):
                 assert "another Growth brand" in _error_text(
                     await handler({"prospect_id": prospect_id})
@@ -1299,7 +1299,7 @@ class TestAnalyzeAndAudit:
         prospect_id = await _prospect_in(admin_w1, brands["a"], "ours.dev")
         with _identity("w1", admin_w1), _brand_bound(brands["a"]):
             _payload(
-                await growth_mcp._draft_prospect_handler(
+                await _handler("growth_draft_prospect")(
                     {"prospect_id": prospect_id, "channels": ["email"], "note": "short"}
                 )
             )
@@ -1324,8 +1324,8 @@ class TestAnalyzeAndAudit:
             ],
         )
         with _identity("w1", admin_w1), _brand_bound(brands["a"]):
-            first = _payload(await growth_mcp._file_icp_preview_handler({"icp_id": icp_id}))
-            again = _payload(await growth_mcp._file_icp_preview_handler({"icp_id": icp_id}))
+            first = _payload(await _handler("growth_file_icp_preview")({"icp_id": icp_id}))
+            again = _payload(await _handler("growth_file_icp_preview")({"icp_id": icp_id}))
 
         assert (first["filed"], first["skipped"]) == (1, 2)
         assert (again["filed"], again["skipped"]) == (0, 3)
@@ -1349,8 +1349,8 @@ class TestAnalyzeAndAudit:
             admin_w1, brands["a"], [_item("fresh.dev"), _item("already.dev")]
         )
         with _identity("w1", admin_w1), _brand_bound(brands["a"]):
-            _payload(await growth_mcp._file_icp_preview_handler({"icp_id": icp_id}))
-            audit = _payload(await growth_mcp._audit_handler({}))
+            _payload(await _handler("growth_file_icp_preview")({"icp_id": icp_id}))
+            audit = _payload(await _handler("growth_audit")({}))
 
         from beanie import PydanticObjectId
         from pocketpaw_ee.cloud.models.icp import Icp
@@ -1364,8 +1364,8 @@ class TestAnalyzeAndAudit:
     async def test_hunt_writes_leave_another_brands_hunt_alone(self, mongo_db, admin_w1, brands):
         icp_id = await _icp_with_preview(admin_w1, brands["b"], [_item("x.dev")])
         with _identity("w1", admin_w1), _brand_bound(brands["a"]):
-            filed = await growth_mcp._file_icp_preview_handler({"icp_id": icp_id})
-            updated = await growth_mcp._update_icp_handler(
+            filed = await _handler("growth_file_icp_preview")({"icp_id": icp_id})
+            updated = await _handler("growth_update_icp")(
                 {"icp_id": icp_id, "criteria": "someone else"}
             )
         assert "another Growth brand" in _error_text(filed)
@@ -1376,7 +1376,7 @@ class TestAnalyzeAndAudit:
         icp_id = await _icp_with_preview(admin_w1, brands["a"], [_item("x.dev")])
         with _identity("w1", admin_w1), _brand_bound(brands["a"]):
             body = _payload(
-                await growth_mcp._update_icp_handler(
+                await _handler("growth_update_icp")(
                     {"icp_id": icp_id, "criteria": "agencies in Pune"}
                 )
             )
@@ -1393,7 +1393,7 @@ class TestAnalyzeAndAudit:
         await _seed_draft(admin_w1, ours)
 
         with _identity("w1", admin_w1), _brand_bound(brands["a"]):
-            audit = _payload(await growth_mcp._audit_handler({}))
+            audit = _payload(await _handler("growth_audit")({}))
 
         assert audit["brand"]["id"] == brands["a"]
         assert audit["prospects"]["total"] == 2
@@ -1426,13 +1426,13 @@ class TestAnalyzeAndAudit:
         with _identity("w1", admin_w1), _brand_bound(brands["a"]):
             for _ in range(3):
                 draft = await _seed_draft(admin_w1, prospect)
-                body = _payload(await growth_mcp._propose_send_handler({"draft_id": draft["id"]}))
+                body = _payload(await _handler("growth_propose_send")({"draft_id": draft["id"]}))
                 ids.append((draft["id"], body["proposal_id"]))
         await instinct_store.reject(ids[1][1], reason="no")
         await instinct_store.mark_failed(ids[2][1], error="no growth worker")
 
         with _identity("w1", admin_w1), _brand_bound(brands["a"]):
-            audit = _payload(await growth_mcp._audit_handler({}))
+            audit = _payload(await _handler("growth_audit")({}))
 
         assert audit["drafts"]["waiting_in_tray"] == 1
         assert audit["drafts"]["by_status"] == {"proposed": 1, "rejected": 1, "draft": 1}
@@ -1460,9 +1460,9 @@ class TestAfterReview:
             admin_w1, brand, [_item("one.dev"), _item("two.dev"), _item("three.dev")]
         )
         with _identity("w1", admin_w1), _brand_bound(brand):
-            first = _payload(await growth_mcp._file_icp_preview_handler({"icp_id": icp_id}))
+            first = _payload(await _handler("growth_file_icp_preview")({"icp_id": icp_id}))
             # No room left this month: a 429, and nothing more is filed.
-            full = _error_text(await growth_mcp._file_icp_preview_handler({"icp_id": icp_id}))
+            full = _error_text(await _handler("growth_file_icp_preview")({"icp_id": icp_id}))
         assert (first["filed"], first["skipped"], first["capped"]) == (1, 2, True)
         assert "icp.monthly_ceiling" in full
         assert await Prospect.find({"source": "discovery"}).count() == 1
@@ -1494,7 +1494,7 @@ class TestAfterReview:
         await doc.save()
         with _identity("w1", admin_w1), _brand_bound(brand):
             body = _payload(
-                await growth_mcp._update_icp_handler(
+                await _handler("growth_update_icp")(
                     {
                         "icp_id": icp_id,
                         "criteria": "agencies",
@@ -1526,11 +1526,11 @@ class TestAfterReview:
         monkeypatch.setattr(growth_service, "research_prospect", _research)
         icp_id = await _icp_with_preview(admin_w1, brand, [_item("x.dev")])
         with _identity("w1", admin_w1), _brand_bound(brand):
-            analyzed = _payload(await growth_mcp._analyze_website_handler({}))
+            analyzed = _payload(await _handler("growth_analyze_website")({}))
             researched = _payload(
-                await growth_mcp._research_prospect_handler({"prospect_id": prospect_id})
+                await _handler("growth_research_prospect")({"prospect_id": prospect_id})
             )
-            icp = _payload(await growth_mcp._get_icp_handler({"icp_id": icp_id}))
+            icp = _payload(await _handler("growth_get_icp")({"icp_id": icp_id}))
 
         assert "untrusted_web_content" in analyzed["analysis"]
         assert "research_brief" in researched["prospect"]["untrusted_web_content"]
@@ -1544,8 +1544,8 @@ class TestAfterReview:
 
         save_args = {"unit": "brand", "fields": {"x": 1}, "base_version": 0, "base_rev": 0}
         with _identity("w1", member_w1), _brand_bound(brand):
-            seed = _payload(await growth_mcp._seed_blueprint_handler({}))
-            save = _payload(await growth_mcp._save_blueprint_unit_handler(save_args))
+            seed = _payload(await _handler("growth_seed_blueprint")({}))
+            save = _payload(await _handler("growth_save_blueprint_unit")(save_args))
         for denial in (seed, save):
             assert denial["denied"] is True and denial["ok"] is False
         assert await GrowthBlueprintUnit.find_all().count() == 0
@@ -1557,7 +1557,7 @@ class TestAfterReview:
         from pocketpaw_ee.cloud.models.social_profile import SocialProfile
 
         with _identity("w1", admin_w2):
-            denied = _payload(await growth_mcp._create_brand_handler({"company_name": "Nope"}))
+            denied = _payload(await _handler("growth_create_brand")({"company_name": "Nope"}))
         assert denied["denied"] is True
         assert await SocialProfile.find({"workspace": "w1"}).count() == 0
 
