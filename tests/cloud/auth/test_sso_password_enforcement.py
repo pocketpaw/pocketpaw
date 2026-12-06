@@ -20,6 +20,7 @@ import pytest_asyncio
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from pocketpaw_ee.cloud._core.http import add_error_handler
+from pocketpaw_ee.cloud.auth import mfa as mfa_service
 from pocketpaw_ee.cloud.auth.core import UserCreate, UserManager, get_user_db
 from pocketpaw_ee.cloud.auth.router import router as auth_router
 from pocketpaw_ee.cloud.auth.social import service as social_service
@@ -31,6 +32,7 @@ _MEMBER = "member@acme.com"
 _MFA_MEMBER = "mfa-member@acme.com"
 _PASSWORD = "StrongPass123!"
 _TOTP_SECRET = "JBSWY3DPEHPK3PXP"
+_BACKUP_CODE = "backup-code-0001"
 _COOKIE = "/api/v1/auth/login"
 _BEARER = "/api/v1/auth/bearer/login"
 
@@ -50,6 +52,7 @@ async def _seed() -> Workspace:
         if email == _MFA_MEMBER:
             user.mfa_totp_secret = _TOTP_SECRET
             user.mfa_enabled = True
+            user.mfa_backup_codes = [mfa_service.hash_backup_code(_BACKUP_CODE)]
         await user.save()
     return ws
 
@@ -135,6 +138,31 @@ async def test_mfa_challenge_refused_when_sso_enforced_after_the_password_step(e
     _assert_refused(resp)
 
 
+async def test_refused_mfa_challenge_does_not_burn_a_backup_code(env) -> None:
+    # The SSO refusal has to come before the code is checked: a backup code is
+    # single-use, and spending one on a login that is refused anyway loses it.
+    client, ws = env
+    token = (await _login(client, _MFA_MEMBER)).json()["mfa_token"]
+    await _enforce(ws)
+    resp = await client.post(
+        "/api/v1/auth/mfa/challenge", json={"mfa_token": token, "code": _BACKUP_CODE}
+    )
+    _assert_refused(resp)
+    member = await User.find_one(User.email == _MFA_MEMBER)
+    assert member.mfa_backup_codes == [mfa_service.hash_backup_code(_BACKUP_CODE)]
+
+
+async def test_backup_code_still_completes_login_when_not_enforced(env) -> None:
+    client, _ws = env
+    token = (await _login(client, _MFA_MEMBER)).json()["mfa_token"]
+    resp = await client.post(
+        "/api/v1/auth/mfa/challenge", json={"mfa_token": token, "code": _BACKUP_CODE}
+    )
+    assert resp.status_code in (200, 204), resp.text
+    member = await User.find_one(User.email == _MFA_MEMBER)
+    assert member.mfa_backup_codes == []
+
+
 async def test_wrong_password_stays_bad_credentials_when_enforced(env) -> None:
     # The SSO refusal must not become an oracle for "this password is right"
     # being skipped: a wrong password still answers 400, never 403.
@@ -166,8 +194,9 @@ async def test_session_issued_before_enforcement_keeps_working(env) -> None:
 
 
 async def test_soft_deleted_workspace_no_longer_enforces(env) -> None:
-    # Deleting a workspace leaves its memberships behind; a dead workspace
-    # must not lock its former members out of password login forever.
+    # delete() strips memberships, so this is the leftover case: a membership
+    # that outlived its workspace (cascade interrupted, or deleted_at set by
+    # another path) must not lock that member out of password login.
     client, ws = env
     await _enforce(ws)
     ws.deleted_at = datetime.now(UTC)

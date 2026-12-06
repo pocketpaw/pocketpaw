@@ -11,7 +11,9 @@ sub-routers, because route order is the override.
 Every password-backed session is minted by ``_finish_password_login``, which
 refuses with 403 ``auth.sso_enforced`` when a workspace the user belongs to (and
 does not own) enforces SSO. The two login routes also run that check before
-handing out an MFA pending token, so nobody is asked for a code they cannot use.
+handing out an MFA pending token, so nobody is asked for a code they cannot use,
+and the MFA challenge runs it before verifying the code, so a refused login
+never spends a backup code.
 The SSO callback, social sign-in and guest mint do not go through it; API keys
 and sessions that already exist are not re-checked.
 
@@ -235,6 +237,10 @@ async def mfa_challenge(
         raise HTTPException(status_code=401, detail="invalid_mfa_token") from exc
     if not user.is_active or not user.mfa_enabled:
         raise HTTPException(status_code=401, detail="invalid_mfa_token")
+
+    # Before the code is checked: a backup code is single-use, and a login that
+    # is going to be refused must not spend one.
+    await _refuse_if_sso_enforced(user)
 
     ok = False
     if user.mfa_totp_secret and mfa_service.verify_totp(user.mfa_totp_secret, body.code):

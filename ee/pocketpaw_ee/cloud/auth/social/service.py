@@ -355,9 +355,11 @@ async def _sso_enforced_for(user: _UserDoc, *, exempt_owner: bool = False) -> bo
     """Whether any live workspace this user belongs to mandates SSO.
 
     Shared by social sign-in and the password/MFA login doors in
-    ``auth/router.py``. Soft-deleted workspaces never enforce: deleting a
-    workspace leaves its memberships behind, and a dead workspace must not lock
-    its former members out. ``exempt_owner`` skips workspaces the user owns —
+    ``auth/router.py``. Soft-deleted workspaces never enforce. Workspace
+    delete strips memberships, so this only matters for one that outlived its
+    workspace (an interrupted cascade, or ``deleted_at`` set by another path):
+    a dead workspace must not lock anyone out. ``exempt_owner`` skips workspaces
+    the user owns —
     the password door passes it so an owner can still get in and repair or
     switch off a broken SSO connection (break-glass).
 
