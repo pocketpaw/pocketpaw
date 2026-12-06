@@ -7,10 +7,15 @@
 #
 # Validate-and-reject, never sanitize-and-rewrite: we never serialize a cleaned
 # copy, so a parser/serializer mismatch cannot reintroduce a payload. The parse
-# is stdlib expat, which is what defusedxml wraps: a DOCTYPE with an internal
-# subset is refused as it opens, before any entity is declared or expanded (no
-# XXE, no billion laughs); entity declarations and processing instructions
-# (xml-stylesheet) are refused too. A bare public DOCTYPE (Illustrator) passes.
+# is stdlib expat, which is what defusedxml wraps. The only DOCTYPE allowed is
+# the bare SVG one Illustrator writes (root ``svg``, public id
+# ``-//W3C//DTD SVG...``, no internal subset); anything else is refused as it
+# opens, before an entity is declared or expanded (no XXE, no billion laughs).
+# Any named entity other than the five XML ones is refused before parsing,
+# because expat silently drops an undeclared one inside an attribute while a
+# browser that knows a DTD (Firefox maps XHTML's) would expand it. Processing
+# instructions (xml-stylesheet) are refused, and nesting is capped at
+# ``_MAX_DEPTH`` so a hostile file cannot make the parse slow.
 # Encoding is pinned to UTF-8 so expat and the browser read the same characters.
 #
 # This is one layer. The download rails also serve every non-inline type with
@@ -26,6 +31,8 @@ SVG_MIME = "image/svg+xml"
 #: Larger SVGs are not parsed; they are stored download-only.
 SVG_MAX_BYTES = 1024 * 1024
 
+_MAX_DEPTH = 256
+
 _XHTML_NS = "http://www.w3.org/1999/xhtml"
 _XML_NS = "http://www.w3.org/XML/1998/namespace"
 
@@ -40,9 +47,11 @@ _ANIMATION_ELEMENTS = frozenset({"set", "animate", "animatemotion", "animatetran
 # The only hrefs allowed: same-document fragments and inline raster images.
 _RASTER_DATA_URL = re.compile(r"data:image/(?:png|jpeg|gif|webp);base64,[a-z0-9+/=]*", re.I)
 # A url(...) that is not a same-document fragment, or a CSS @import.
-_EXTERNAL_CSS = re.compile(r"@import|url\s*\(\s*['\"]?(?!\s*#)", re.I)
+_EXTERNAL_CSS = re.compile(r"@import|url\s*\((?![\s'\"]*#)", re.I)
 # Browsers drop whitespace and control characters inside a URL scheme.
 _URL_NOISE = re.compile(r"[\x00-\x20\x7f]+")
+# A named entity reference other than the five XML predefines.
+_NAMED_ENTITY = re.compile(rb"&(?!(?:amp|lt|gt|quot|apos);)[A-Za-z_:][\w.:-]*;")
 
 
 class _Unsafe(Exception):
@@ -86,8 +95,12 @@ def svg_problem(data: bytes) -> str | None:
     except UnicodeDecodeError:
         return "not UTF-8"
 
+    if _NAMED_ENTITY.search(data):
+        return "named entity other than the XML five"
+
     parser = xml.parsers.expat.ParserCreate(namespace_separator=" ")
-    stack: list[str] = []
+    depth = 0
+    style_depth = 0
     style_text: list[str] = []
 
     def xml_decl(_version, encoding, _standalone):
@@ -101,31 +114,38 @@ def svg_problem(data: bytes) -> str | None:
         return handler
 
     def start(name, attrs):
+        nonlocal depth, style_depth
         ns, local = _local(name)
-        if not stack and local != "svg":
+        if depth == 0 and local != "svg":
             raise _Unsafe(f"root element is {local!r}, not svg")
+        depth += 1
+        if depth > _MAX_DEPTH:
+            raise _Unsafe(f"nesting too deep (over {_MAX_DEPTH})")
         if local in _BANNED_ELEMENTS or ns == _XHTML_NS:
             raise _Unsafe(f"element {local!r}")
         for attr, value in attrs.items():
             _check_attr(local, attr, value)
-        stack.append(local)
+        if local == "style":
+            style_depth += 1
 
-    def end(_name):
-        if stack.pop() == "style":
+    def end(name):
+        nonlocal depth, style_depth
+        depth -= 1
+        if _local(name)[1] == "style":
+            style_depth -= 1
             if _EXTERNAL_CSS.search("".join(style_text)):
                 raise _Unsafe("external url() or @import in <style>")
             style_text.clear()
 
     def chars(text):
-        if "style" in stack:
+        if style_depth:
             style_text.append(text)
 
-    def doctype(_name, _sysid, _pubid, has_internal_subset):
-        # Illustrator writes <!DOCTYPE svg PUBLIC ...>. With no internal subset
-        # it declares nothing and neither expat nor a browser fetches the DTD;
-        # an internal subset is where entities (XXE, billion laughs) live.
-        if has_internal_subset:
-            raise _Unsafe("DOCTYPE with an internal subset")
+    def doctype(name, _sysid, pubid, has_internal_subset):
+        # Only the bare SVG DOCTYPE Illustrator writes. With no internal subset
+        # it declares nothing, and neither expat nor a browser fetches the DTD.
+        if has_internal_subset or name != "svg" or not (pubid or "").startswith("-//W3C//DTD SVG"):
+            raise _Unsafe("DOCTYPE other than a bare SVG one")
 
     parser.XmlDeclHandler = xml_decl
     parser.StartDoctypeDeclHandler = doctype

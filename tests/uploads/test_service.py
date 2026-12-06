@@ -289,3 +289,43 @@ class TestSvgUploads:
         )
         await svc.presigned_get(rec.id, "u1", 60)
         assert seen["disposition"] == 'attachment; filename="logo.svg"'
+
+
+class TestSvgUnderXmlTypes:
+    @pytest.mark.parametrize(
+        ("name", "declared"),
+        [("logo.xml", "text/xml"), ("logo.xml", "application/xml"), ("x", "image/foo+xml")],
+    )
+    async def test_active_svg_under_an_xml_type_is_download_only(self, service, name, declared):
+        svc, adapter, _ = service
+        rec = await svc.upload(_upload(ACTIVE_SVG, name, declared), owner_id="u1", chat_id=None)
+        assert rec.mime == "application/octet-stream"
+        assert adapter.blobs[rec.storage_key] == ACTIVE_SVG
+
+    async def test_non_svg_xml_keeps_its_type(self, service):
+        svc, _, _ = service
+        rec = await svc.upload(
+            _upload(b"<feed><entry/></feed>", "f.xml", "application/xml"),
+            owner_id="u1",
+            chat_id=None,
+        )
+        assert rec.mime == "application/xml"
+
+
+async def test_svg_validation_runs_off_the_event_loop(service, monkeypatch):
+    """A large SVG parse must not block the loop serving other requests."""
+    import threading
+
+    import pocketpaw.uploads.service as service_module
+
+    seen: list[bool] = []
+    real = service_module.svg_problem
+
+    def spy(data):
+        seen.append(threading.current_thread() is threading.main_thread())
+        return real(data)
+
+    monkeypatch.setattr(service_module, "svg_problem", spy)
+    svc, _, _ = service
+    await svc.upload(_upload(CLEAN_SVG, "logo.svg", "image/svg+xml"), owner_id="u1", chat_id=None)
+    assert seen == [False]

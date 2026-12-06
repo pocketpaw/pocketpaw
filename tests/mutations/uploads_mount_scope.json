@@ -2,8 +2,8 @@
   {
     "label": "re-root the mount at the whole uploads tree, the shipped state",
     "file": "ee/pocketpaw_ee/cloud/__init__.py",
-    "find": "    avatars_dir = Path.home() / \".pocketpaw\" / \"uploads\" / \"avatars\"\n    avatars_dir.mkdir(parents=True, exist_ok=True)\n    app.mount(\"/uploads/avatars\", StaticFiles(directory=str(avatars_dir)), name=\"uploads\")",
-    "replace": "    avatars_dir = Path.home() / \".pocketpaw\" / \"uploads\"\n    avatars_dir.mkdir(parents=True, exist_ok=True)\n    app.mount(\"/uploads\", StaticFiles(directory=str(avatars_dir)), name=\"uploads\")",
+    "find": "    avatars_dir = Path.home() / \".pocketpaw\" / \"uploads\" / \"avatars\"\n    avatars_dir.mkdir(parents=True, exist_ok=True)\n    app.mount(\"/uploads/avatars\", AvatarStaticFiles(directory=str(avatars_dir)), name=\"uploads\")",
+    "replace": "    avatars_dir = Path.home() / \".pocketpaw\" / \"uploads\"\n    avatars_dir.mkdir(parents=True, exist_ok=True)\n    app.mount(\"/uploads\", AvatarStaticFiles(directory=str(avatars_dir)), name=\"uploads\")",
     "tests": ["tests/cloud/test_uploads_mount_scope.py"]
   },
   {

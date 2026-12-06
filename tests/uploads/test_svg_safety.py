@@ -50,6 +50,25 @@ UNSAFE = {
     "xml-stylesheet PI": b'<?xml-stylesheet type="text/xsl" href="data:,x"?>' + _svg(""),
     "style @import": _svg("<style>@import url(https://evil.example/a.css);</style>"),
     "style external url": _svg("<style>rect{fill:url(https://evil.example/a)}</style>"),
+    "xhtml public doctype + &colon;": (
+        b'<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" '
+        b'"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">'
+        + _svg('<a><set attributeName="xlink&colon;href" to="javascript&colon;alert(1)"/></a>')
+    ),
+    "svg public doctype + &colon;": (
+        b'<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" '
+        b'"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">'
+        + _svg('<a><set attributeName="xlink&colon;href" to="javascript&colon;alert(1)"/></a>')
+    ),
+    "doctype naming another root": (
+        b'<!DOCTYPE html PUBLIC "-//W3C//DTD SVG 1.1//EN" "svg11.dtd">' + _svg("")
+    ),
+    "system-only doctype": b'<!DOCTYPE svg SYSTEM "svg11.dtd">' + _svg(""),
+    "svg public doctype with an internal subset": (
+        b'<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "svg11.dtd" '
+        b'[<!ATTLIST svg data-x CDATA "1">]>' + _svg("")
+    ),
+    "nesting past the depth cap": _svg("<g>" * 300 + "</g>" * 300),
     "internal subset, comment only": b"<!DOCTYPE svg [<!-- x -->]>" + _svg(""),
     "ATTLIST default onload": (
         b'<!DOCTYPE svg [<!ATTLIST svg onload CDATA "alert(1)">]>' + _svg("")
@@ -130,9 +149,24 @@ SAFE = {
     "inkscape export": INKSCAPE,
     "figma export": FIGMA,
     "local fragment link": _svg('<a href="#top"><text>x</text></a>'),
+    "quoted fragment url()": _svg(
+        """<style>.a{fill:url('#g')}</style><rect fill='url("#g")' style="fill:url( '#g' )"/>"""
+    ),
+    "nesting at the depth cap": _svg("<g>" * 255 + "</g>" * 255),
 }
 
 
 @pytest.mark.parametrize("payload", SAFE.values(), ids=SAFE.keys())
 def test_clean_svg_is_accepted(payload: bytes) -> None:
     assert svg_problem(payload) is None
+
+
+def test_deep_nesting_with_lots_of_text_is_refused_quickly() -> None:
+    """100k nested elements with text between them used to cost O(depth) per
+    text callback; the depth cap stops the parse early."""
+    import time
+
+    payload = _svg("<style>" + "<a>\n" * 100_000 + "</a>" * 100_000 + "</style>")
+    start = time.monotonic()
+    assert "deep" in (svg_problem(payload) or "")
+    assert time.monotonic() - start < 2

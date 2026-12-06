@@ -165,3 +165,34 @@ def test_the_agent_avatar_url_still_matches_the_mount():
     assert "/uploads/avatars/{filename}" in text, (
         "the agent avatar URL changed; the mount path must change with it"
     )
+
+
+# --- What the mount will serve: images only, never sniffed ---------------
+
+
+@pytest.fixture()
+def avatar_client(tmp_path):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from pocketpaw_ee.cloud.agents.avatar_static import AvatarStaticFiles
+
+    (tmp_path / "a1.png").write_bytes(b"\x89PNG\r\n\x1a\nbody")
+    (tmp_path / "old.svg").write_bytes(b"<svg onload='alert(1)'/>")
+    (tmp_path / "old.html").write_bytes(b"<script>alert(1)</script>")
+    (tmp_path / "old.SVG").write_bytes(b"<svg onload='alert(1)'/>")
+    app = FastAPI()
+    app.mount("/uploads/avatars", AvatarStaticFiles(directory=str(tmp_path)), name="uploads")
+    return TestClient(app)
+
+
+def test_avatar_mount_serves_images_with_nosniff(avatar_client):
+    r = avatar_client.get("/uploads/avatars/a1.png")
+    assert r.status_code == 200
+    assert r.headers["x-content-type-options"] == "nosniff"
+
+
+@pytest.mark.parametrize("name", ["old.svg", "old.html", "old.SVG"])
+def test_avatar_mount_refuses_stored_active_content(avatar_client, name):
+    """Avatars written before the extension fix may be .svg or .html. They
+    exist on disk; the mount must still never serve them."""
+    assert avatar_client.get(f"/uploads/avatars/{name}").status_code == 404

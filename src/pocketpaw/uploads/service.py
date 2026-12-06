@@ -2,16 +2,19 @@
 
 The type gate is ``config.mime_allowed`` (``*/*`` and ``type/*`` aware), and
 ``_sniff_mime`` reads magic bytes, then the client's type, then the filename.
-An upload that resolves to ``image/svg+xml`` is buffered (up to
-``SVG_MAX_BYTES``) and parsed by ``svg_safety.svg_problem``; if it fails, it is
-still stored, but as ``application/octet-stream``, so it can only download.
+An upload that resolves to ``image/svg+xml``, or to an XML type whose first
+bytes hold an ``<svg`` element, is buffered (up to ``SVG_MAX_BYTES``) and parsed
+by ``svg_safety.svg_problem`` in a worker thread; if it fails, it is still
+stored, but as ``application/octet-stream``, so it can only download.
 """
 
 from __future__ import annotations
 
+import asyncio
 import io
 import logging
 import os
+import re
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -61,6 +64,13 @@ _SNIFF_BYTES = 512
 
 #: What an upload that may not render is recorded as.
 OPAQUE_MIME = "application/octet-stream"
+
+#: An ``<svg>`` element (optionally prefixed) in the first bytes of an XML file.
+_SVG_ROOT = re.compile(rb"<(?:[\w.-]+:)?svg[\s/>]")
+
+
+def _is_xml_type(mime: str) -> bool:
+    return mime in ("text/xml", "application/xml") or mime.endswith("+xml")
 
 
 def _sniff_mime(head: bytes, fallback: str, filename: str = "") -> str:
@@ -190,16 +200,18 @@ class UploadService:
             raise UnsupportedMime(f"mime not allowed: {mime}")
 
         first = head
-        if mime == SVG_MIME:
-            # Only bytes that pass the validator are stored as SVG. The rest
-            # (and anything too big to parse) is kept, but as an opaque
-            # download: no browser will render it from any of our URLs.
+        if mime == SVG_MIME or (_is_xml_type(mime) and _SVG_ROOT.search(head)):
+            # Only bytes that pass the validator are stored as SVG, and an SVG
+            # sent under an XML type gets the same check. The rest (and anything
+            # too big to parse) is kept, but as an opaque download: no browser
+            # will render it from any of our URLs. The parse runs in a thread so
+            # a slow file cannot stall the event loop.
             while len(first) <= SVG_MAX_BYTES:
                 chunk = await file.read(64 * 1024)
                 if not chunk:
                     break
                 first += chunk
-            problem = svg_problem(first)
+            problem = await asyncio.to_thread(svg_problem, first)
             if problem:
                 logger.info("upload %r stored download-only: %s", filename, problem)
                 mime = OPAQUE_MIME
