@@ -1,0 +1,122 @@
+[
+  {
+    "label": "(a) growth_propose_send is declared without Instinct approval",
+    "file": "ee/pocketpaw_ee/cloud/growth/commands.py",
+    "find": "        approval=\"instinct\" if effect == \"external\" else \"none\",",
+    "replace": "        approval=\"none\",",
+    "tests": [
+      "tests/cloud/public_mcp/test_growth_outreach.py"
+    ]
+  },
+  {
+    "label": "(a2) growth_propose_send is no longer an external, approved effect",
+    "file": "ee/pocketpaw_ee/cloud/growth/commands.py",
+    "find": "        M,\n        \"external\",\n        doors=PUBLIC,\n        scope=\"growth:propose\",",
+    "replace": "        M,\n        \"write\",\n        doors=PUBLIC,\n        scope=\"growth:propose\",",
+    "tests": [
+      "tests/cloud/public_mcp/test_growth_outreach.py"
+    ]
+  },
+  {
+    "label": "(b) a public write command loses its limit",
+    "file": "ee/pocketpaw_ee/cloud/growth/commands.py",
+    "find": "        scope=\"growth:write\",\n        limit=Limit(\n            meter=DailyMeter.PUBLIC_MCP_PROSPECT_UPSERTS_HOUR,",
+    "replace": "        scope=\"growth:write\",\n        limit=None and Limit(\n            meter=DailyMeter.PUBLIC_MCP_PROSPECT_UPSERTS_HOUR,",
+    "tests": [
+      "tests/cloud/public_mcp/test_growth_outreach.py"
+    ]
+  },
+  {
+    "label": "(b2) the propose limit is raised a hundredfold",
+    "file": "ee/pocketpaw_ee/cloud/growth/commands.py",
+    "find": "PROPOSALS_PER_DAY = 20\n",
+    "replace": "PROPOSALS_PER_DAY = 2000\n",
+    "tests": [
+      "tests/cloud/public_mcp/test_growth_outreach.py"
+    ]
+  },
+  {
+    "label": "(c) the no-scope default widens to include a write scope",
+    "file": "src/pocketpaw/api/oauth2/models.py",
+    "find": "MCP_READ_SCOPES: tuple[str, ...] = (\"sites:read\", \"growth:read\")",
+    "replace": "MCP_READ_SCOPES: tuple[str, ...] = (\"sites:read\", \"growth:read\", \"growth:write\")",
+    "tests": [
+      "tests/cloud/test_mcp_contract.py",
+      "tests/test_oauth_dcr.py"
+    ]
+  },
+  {
+    "label": "(d) the in-call scope error loses its step-up _meta",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/server.py",
+    "find": "        _meta={\"mcp/www_authenticate\": www_authenticate(scope)},\n",
+    "replace": "",
+    "tests": [
+      "tests/cloud/public_mcp/test_growth_outreach.py"
+    ]
+  },
+  {
+    "label": "(d2) a catalog command's in-call scope error is a plain error again",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/server.py",
+    "find": "        if outcome.kind == \"scope\" and outcome.needed_scope:\n            return step_up(outcome.needed_scope)\n",
+    "replace": "",
+    "tests": [
+      "tests/cloud/public_mcp/test_growth_outreach.py"
+    ]
+  },
+  {
+    "label": "(d3) a sites tool's in-call scope error is a plain error again",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/server.py",
+    "find": "        return step_up(needed)\n",
+    "replace": "        return error_result(f\"This connection is missing the {needed} permission.\")\n",
+    "tests": [
+      "tests/cloud/public_mcp/test_growth_outreach.py"
+    ]
+  },
+  {
+    "label": "(e) a Growth command's service skips its RBAC check",
+    "file": "ee/pocketpaw_ee/cloud/growth/service_agent.py",
+    "find": "    \"\"\"Files ONE Instinct proposal for a human; sends nothing.\"\"\"\n    await _require(ctx, MANAGE)\n",
+    "replace": "    \"\"\"Files ONE Instinct proposal for a human; sends nothing.\"\"\"\n",
+    "tests": [
+      "tests/cloud/test_mcp_catalog.py",
+      "tests/cloud/public_mcp/test_growth_outreach.py"
+    ]
+  },
+  {
+    "label": "(e2) a Growth command checks a weaker action than it declares",
+    "file": "ee/pocketpaw_ee/cloud/growth/service_agent.py",
+    "find": "    \"\"\"One Instinct proposal per draft; a human approves each. Sends nothing.\"\"\"\n    await _require(ctx, MANAGE)\n",
+    "replace": "    \"\"\"One Instinct proposal per draft; a human approves each. Sends nothing.\"\"\"\n    await _require(ctx, WRITE)\n",
+    "tests": [
+      "tests/cloud/test_mcp_catalog.py"
+    ]
+  },
+  {
+    "label": "(f) growth.py imports gate_transition",
+    "file": "ee/pocketpaw_ee/agent/mcp_servers/growth.py",
+    "find": "SERVER_NAME = \"pocketpaw_growth\"\n",
+    "replace": "from pocketpaw_ee.cloud.growth.service import gate_transition  # noqa: F401\n\nSERVER_NAME = \"pocketpaw_growth\"\n",
+    "tests": [
+      "tests/cloud/growth/test_mcp_server.py::TestTheGateHolds::test_the_module_never_reaches_the_gate_seam",
+      "tests/cloud/test_mcp_contract.py"
+    ]
+  },
+  {
+    "label": "(f2) the Growth service_agent imports gate_transition",
+    "file": "ee/pocketpaw_ee/cloud/growth/service_agent.py",
+    "find": "logger = logging.getLogger(__name__)\n",
+    "replace": "from pocketpaw_ee.cloud.growth.service import gate_transition  # noqa: F401\n\nlogger = logging.getLogger(__name__)\n",
+    "tests": [
+      "tests/cloud/test_mcp_contract.py"
+    ]
+  },
+  {
+    "label": "(f3) the Growth commands module names mark_linkedin_sent",
+    "file": "ee/pocketpaw_ee/cloud/growth/commands.py",
+    "find": "AGENT = frozenset({\"agent\"})\n",
+    "replace": "AGENT = frozenset({\"agent\"})\n_SEAM = \"mark_linkedin_sent\"\n",
+    "tests": [
+      "tests/cloud/test_mcp_contract.py"
+    ]
+  }
+]

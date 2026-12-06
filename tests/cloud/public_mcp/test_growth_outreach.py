@@ -17,7 +17,6 @@ from pathlib import Path
 
 import pytest
 from pocketpaw_ee.cloud import catalog
-from pocketpaw_ee.cloud.growth import commands as growth_commands
 from pocketpaw_ee.cloud.metering.domain import DailyMeter
 
 from pocketpaw.instinct.store import InstinctStore
@@ -223,25 +222,25 @@ def test_public_writes_declare_their_limits():
     } == {
         "growth_upsert_prospect": (
             DailyMeter.PUBLIC_MCP_PROSPECT_UPSERTS_HOUR,
-            growth_commands.UPSERTS_PER_HOUR,
+            30,
             "hour",
             "caller",
         ),
         "growth_create_draft": (
             DailyMeter.PUBLIC_MCP_DRAFT_WRITES_HOUR,
-            growth_commands.DRAFT_WRITES_PER_HOUR,
+            20,
             "hour",
             "caller",
         ),
         "growth_update_draft": (
             DailyMeter.PUBLIC_MCP_DRAFT_WRITES_HOUR,
-            growth_commands.DRAFT_WRITES_PER_HOUR,
+            20,
             "hour",
             "caller",
         ),
         "growth_propose_send": (
             DailyMeter.PUBLIC_MCP_PROPOSALS_DAY,
-            growth_commands.PROPOSALS_PER_DAY,
+            20,
             "day",
             "person",
         ),

@@ -272,7 +272,7 @@
   {
     "label": "untrusted client with no scope gets chat sessions",
     "file": "src/pocketpaw/api/v1/oauth2.py",
-    "find": "        scope = \" \".join(SITES_SCOPES) if client.untrusted else \"chat sessions\"",
+    "find": "        scope = \" \".join(MCP_READ_SCOPES) if client.untrusted else \"chat sessions\"",
     "replace": "        scope = \"chat sessions\"",
     "tests": [
       "tests/test_oauth_dcr.py"

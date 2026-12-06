@@ -43,9 +43,9 @@
   },
   {
     "label": "the agent can set a cadence again (schedules its own spend)",
-    "file": "ee/pocketpaw_ee/agent/mcp_servers/growth.py",
-    "find": "                \"max_per_run\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 100},",
-    "replace": "                \"max_per_run\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 100},\n                \"cadence\": {\"type\": \"string\"},",
+    "file": "ee/pocketpaw_ee/cloud/growth/dto.py",
+    "find": "    max_per_run: int = Field(DEFAULT_ICP_MAX_PER_RUN, ge=1, le=MAX_ICP_MAX_PER_RUN)\n",
+    "replace": "    max_per_run: int = Field(DEFAULT_ICP_MAX_PER_RUN, ge=1, le=MAX_ICP_MAX_PER_RUN)\n    cadence: _Text = None\n",
     "tests": "tests/cloud/growth/test_mcp_server.py::TestTheGateHolds::test_no_tool_can_switch_a_hunt_on"
   },
   {
@@ -278,30 +278,30 @@
   },
   {
     "label": "blueprint: the MCP draft row drops blueprint_version",
-    "file": "ee/pocketpaw_ee/agent/mcp_servers/growth.py",
+    "file": "ee/pocketpaw_ee/cloud/growth/service_agent.py",
     "find": "        \"blueprint_version\": d.blueprint_version,\n",
     "replace": "",
     "tests": "tests/cloud/growth/test_mcp_server.py::test_draft_row_carries_blueprint_version"
   },
   {
     "label": "an unbound chat write falls back to the oldest brand again",
-    "file": "ee/pocketpaw_ee/agent/mcp_servers/growth.py",
-    "find": "    if count > 1:\n        return _error_response(NO_BRAND_MESSAGE)",
-    "replace": "    if False:\n        return _error_response(NO_BRAND_MESSAGE)",
+    "file": "ee/pocketpaw_ee/cloud/growth/service_agent.py",
+    "find": "    if count > 1:\n        raise PreconditionFailed(\"growth.no_brand\", NO_BRAND_MESSAGE)\n    return None",
+    "replace": "    if False:\n        raise PreconditionFailed(\"growth.no_brand\", NO_BRAND_MESSAGE)\n    return None",
     "tests": "tests/cloud/growth/test_mcp_server.py::TestActiveBrand::test_no_brand_bound_refuses_every_new_row"
   },
   {
     "label": "a bound brand is ignored and the write takes the service default",
-    "file": "ee/pocketpaw_ee/agent/mcp_servers/growth.py",
-    "find": "            domain=probe.domain,\n            profile_id=brand,\n",
-    "replace": "            domain=probe.domain,\n",
+    "file": "ee/pocketpaw_ee/cloud/growth/service_agent.py",
+    "find": "        domain=body.domain,\n        profile_id=brand,\n",
+    "replace": "        domain=body.domain,\n",
     "tests": "tests/cloud/growth/test_mcp_server.py::TestActiveBrand::test_a_prospect_lands_in_the_bound_brand_not_the_oldest"
   },
   {
     "label": "growth_update_icp passes status and cadence through: the agent can switch a hunt on",
-    "file": "ee/pocketpaw_ee/agent/mcp_servers/growth.py",
-    "find": "_ICP_EDITABLE = (\"name\", \"criteria\", \"geography\", \"exclusions\")",
-    "replace": "_ICP_EDITABLE = (\"name\", \"criteria\", \"geography\", \"exclusions\", \"status\", \"cadence\")",
+    "file": "ee/pocketpaw_ee/cloud/growth/dto.py",
+    "find": "class McpUpdateIcpRequest(_BrandArgs):\n    icp_id: _Id = Field(min_length=1)\n",
+    "replace": "class McpUpdateIcpRequest(_BrandArgs):\n    icp_id: _Id = Field(min_length=1)\n    status: _Text = None\n    cadence: _Text = None\n",
     "tests": "tests/cloud/growth/test_mcp_server.py::TestAfterReview::test_update_icp_ignores_status_and_cadence"
   }
 ]

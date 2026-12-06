@@ -627,12 +627,8 @@ async def update_icp(ctx: Any, body: Any) -> dict[str, Any]:
     from pocketpaw_ee.cloud.growth import service
     from pocketpaw_ee.cloud.growth.dto import UpdateIcpRequest
 
-    # Wording and size only: no cadence, no status.
-    changes = {
-        k: v
-        for k in ("name", "criteria", "geography", "exclusions", "max_per_run")
-        if (v := getattr(body, k)) is not None
-    }
+    # Wording and size only: the request model has no cadence and no status.
+    changes = body.model_dump(exclude_none=True, exclude={"icp_id", "brand_id"})
     if not changes:
         raise ValidationError("growth.invalid", "growth_update_icp needs a field to change.")
     icp = await service.get_icp(ctx, body.icp_id)

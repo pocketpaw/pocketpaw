@@ -94,7 +94,7 @@
   {
     "label": "(i) the agent adapter drops the CloudError detail",
     "file": "ee/pocketpaw_ee/agent/mcp_servers/_commands.py",
-    "find": "    if outcome.kind == \"error\" and outcome.detail:\n",
+    "find": "    if outcome.kind in (\"error\", \"not_found\") and outcome.detail:\n",
     "replace": "    if False:\n",
     "tests": [
       "tests/cloud/test_mcp_catalog.py"

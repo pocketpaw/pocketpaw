@@ -20,7 +20,7 @@
   {
     "label": "scopes: SCOPE_WORDS drops growth:write",
     "file": "src/pocketpaw/api/v1/oauth2.py",
-    "find": "    \"growth:write\": \"Add reply cards and edit who you watch\",\n",
+    "find": "    \"growth:write\": \"Add prospects, drafts and reply cards, and edit who you watch\",\n",
     "replace": "",
     "tests": [
       "tests/cloud/test_mcp_contract.py"
