@@ -4,7 +4,7 @@
 # there. This module owns the value objects:
 #   - ``SurfaceKind``: every chat-bearing surface (home, pockets, sites, studio,
 #     the studio editors incl. the craft studios vector / photo / design, code,
-#     belt, ship, browser, other-hand, concierge, ...). The route contract is
+#     belt, ship, browser, other-hand, concierge, growth, ...). The route contract is
 #     ``"/" + value`` (surface_registry._route_for).
 #   - ``SurfaceMeta``: client-supplied per-turn hints (pocket / site ids, the
 #     sites ``engine``, belt ``repo`` / ``base_branch``, the active Growth
@@ -93,6 +93,10 @@ class SurfaceKind(StrEnum):
     # The ONLY surface whose profile grants the surface-scoped ``pocketpaw_lens``
     # read tools; ``meta.run_id`` is the run the user has open, if any.
     AGENT_HEALTH = "agent_health"
+    # /growth — the outbound engine's rail. Its MCP allow-list is generated from
+    # the command catalog (every agent-door command with ``surface="growth"``),
+    # so a new Growth command reaches the rail with no profile edit.
+    GROWTH = "growth"
     GENERIC = "generic"  # any unknown surface — agent still gets a usable preamble
 
 
