@@ -582,6 +582,8 @@ def _growth_allow(shared: frozenset[str]) -> frozenset[str] | None:
     try:
         from pocketpaw_ee.agent.mcp_servers.growth import HAND_WRITTEN, SERVER_NAME
         from pocketpaw_ee.cloud import catalog
+
+        names = {c.name for c in catalog.for_door("agent") if c.surface == "growth"}
     except Exception:  # noqa: BLE001 — degrade to no restriction, never break chat
         import logging
 
@@ -590,7 +592,6 @@ def _growth_allow(shared: frozenset[str]) -> frozenset[str] | None:
             exc_info=True,
         )
         return None
-    names = {c.name for c in catalog.for_door("agent") if c.surface == "growth"}
     return frozenset(f"mcp__{SERVER_NAME}__{n}" for n in names | set(HAND_WRITTEN)) | shared
 
 

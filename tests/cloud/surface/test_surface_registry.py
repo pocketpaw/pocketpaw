@@ -8,8 +8,11 @@
 # every sites tool, forks ripple on the site's own engine and loads an exact
 # per-engine skill allowlist (the design skills, ``pocketpaw-site``, and only the
 # extra skills an engine needs); import-create is a create (the deny, its own exact allowlist).
-# Also pins the /sites authoring toolbelt allow-list and that every skill a profile
-# names resolves to a real skill.
+# Also pins the /sites authoring toolbelt allow-list, that every skill a profile
+# names resolves to a real skill, and the /growth allow-list: generated from the
+# command catalog plus ask_user, a new command reaches it with no profile edit, a
+# catalog failure degrades only /growth, and a real default turn exposes at most
+# ``_GROWTH_TURN_MCP_TOOL_CAP`` MCP tools. Mutations: tests/mutations/mcp_context.json.
 
 from __future__ import annotations
 
@@ -937,3 +940,106 @@ def test_sites_external_grant_survives_an_unreadable_setting(monkeypatch):
 
     monkeypatch.setattr("pocketpaw.config.get_settings", _boom)
     assert reg._external_sites_mcp_grants() == frozenset()
+
+
+# --- /growth: the catalog-generated allow-list ---------------------------------
+
+# The most MCP tools a default /growth turn may expose: the growth server, ask_user
+# and the general grant (pocket lifecycle, widgets, atlas, studio). Composio and
+# external config servers come on top per workspace and are not counted here.
+_GROWTH_TURN_MCP_TOOL_CAP = 45
+
+
+def _growth_allow() -> frozenset[str]:
+    allow = resolve_profile(SurfaceKind.GROWTH, SurfaceMeta()).allow_mcp_tool_ids
+    assert allow is not None, "/growth must impose a (non-None) allow-list"
+    return allow
+
+
+def test_growth_allow_list_is_the_catalog_plus_ask_user():
+    """Generated, not hand-listed: the catalog's agent-door growth commands plus
+    ask_user. Anchored on the server's own ``GROWTH_TOOL_IDS`` so a filter that
+    drops a command module cannot pass by agreeing with itself."""
+    from pocketpaw_ee.agent.mcp_servers.ask import ASK_TOOL_IDS
+    from pocketpaw_ee.agent.mcp_servers.growth import GROWTH_TOOL_IDS
+    from pocketpaw_ee.cloud import catalog
+
+    derived = {
+        f"mcp__pocketpaw_growth__{c.name}"
+        for c in catalog.for_door("agent")
+        if c.surface == "growth"
+    }
+    assert derived == set(GROWTH_TOOL_IDS)
+    assert _growth_allow() == derived | set(ASK_TOOL_IDS)
+
+
+def test_a_new_growth_command_reaches_the_rail_with_no_profile_edit(monkeypatch):
+    from types import SimpleNamespace
+
+    from pocketpaw_ee.cloud import catalog
+    from pocketpaw_ee.cloud.surface import surface_registry as reg
+
+    real = catalog.for_door
+    extra = SimpleNamespace(name="growth_new_thing", surface="growth", doors=frozenset({"agent"}))
+    other = SimpleNamespace(name="sites_thing", surface="sites", doors=frozenset({"agent"}))
+    monkeypatch.setattr(catalog, "for_door", lambda door: (*real(door), extra, other))
+    reg._MCP_TOOL_IDS_CACHE = None
+    try:
+        allow = _growth_allow()
+    finally:
+        reg._MCP_TOOL_IDS_CACHE = None
+    assert "mcp__pocketpaw_growth__growth_new_thing" in allow
+    assert "mcp__pocketpaw_growth__sites_thing" not in allow
+
+
+def test_a_growth_catalog_failure_leaves_other_surfaces_scoped(monkeypatch):
+    """The growth import has its own fate: a broken catalog degrades /growth to
+    no restriction and leaves every other surface's list intact."""
+    from pocketpaw_ee.cloud import catalog
+    from pocketpaw_ee.cloud.surface import surface_registry as reg
+
+    def _boom(_door):
+        raise RuntimeError("catalog unavailable")
+
+    monkeypatch.setattr(catalog, "for_door", _boom)
+    reg._MCP_TOOL_IDS_CACHE = None
+    try:
+        growth = resolve_profile(SurfaceKind.GROWTH, SurfaceMeta()).allow_mcp_tool_ids
+        foresight = resolve_profile(SurfaceKind.FORESIGHT, SurfaceMeta()).allow_mcp_tool_ids
+    finally:
+        reg._MCP_TOOL_IDS_CACHE = None
+    assert growth is None
+    assert foresight
+
+
+async def test_a_default_growth_turn_exposes_about_forty_mcp_tools():
+    """Drive the real ``_build_options`` with real server registration and count
+    the tools the started MCP servers list: the CLI sees every tool of every
+    server it starts, not only the allowed ones. Control: the same turn with no
+    allow-list (what /growth got as GENERIC) exposes far more."""
+    from mcp import types
+
+    from tests.test_claude_sdk_tool_scoping import _backend, _build
+
+    async def exposed(allow: frozenset[str] | None) -> list[str]:
+        profile = resolve_profile(SurfaceKind.GROWTH, SurfaceMeta())
+        options = await _build(
+            _backend(),
+            pool=None,
+            allow_mcp_tool_ids=allow,
+            deny_mcp_tool_ids=profile.deny_mcp_tool_ids,
+        )
+        ids: list[str] = []
+        for server, cfg in sorted(options.mcp_servers.items()):
+            if cfg.get("type") != "sdk":
+                continue
+            handler = cfg["instance"].request_handlers[types.ListToolsRequest]
+            listed = await handler(types.ListToolsRequest(method="tools/list"))
+            ids += [f"mcp__{server}__{tool.name}" for tool in listed.root.tools]
+        return ids
+
+    scoped = await exposed(_growth_allow())
+    broad = await exposed(None)
+    assert set(_growth_allow()) - {"mcp__pocketpaw_ask__ask_user"} <= set(scoped)
+    assert len(scoped) <= _GROWTH_TURN_MCP_TOOL_CAP, sorted(scoped)
+    assert len(broad) > 2 * len(scoped), (len(broad), len(scoped))
