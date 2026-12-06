@@ -125,6 +125,30 @@ def create_api_app():
     # blames CORS instead of showing the real failure. See api/cors.py.
     install_cors(app)
 
+    # --- Access log (outermost, opt-in) ----------------------------------
+    # When POCKETPAW_ACCESS_LOG_PATH is set, append one nginx-combined line per
+    # request for paw-shield's CrowdSec. Added LAST so it wraps every other layer
+    # and records the final status. The logged IP is the ASGI peer, which uvicorn
+    # has already resolved from X-Forwarded-For for peers in FORWARDED_ALLOW_IPS;
+    # see api/access_log.py. Rotates by size (access_log_max_bytes /
+    # access_log_backup_count). Unset path -> no middleware at all.
+    from pocketpaw.config import Settings
+
+    try:
+        _settings = Settings.load()
+    except Exception:
+        logger.warning("could not read access_log_path; access log disabled", exc_info=True)
+        _settings = None
+    if _settings is not None and _settings.access_log_path:
+        from pocketpaw.api.access_log import AccessLogMiddleware
+
+        app.add_middleware(
+            AccessLogMiddleware,
+            log_path=_settings.access_log_path,
+            max_bytes=_settings.access_log_max_bytes,
+            backup_count=_settings.access_log_backup_count,
+        )
+
     # --- WebSocket handler helper ----------------------------------------
     async def _handle_ws(
         websocket: WebSocket,
