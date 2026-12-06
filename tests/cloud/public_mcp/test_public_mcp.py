@@ -260,7 +260,7 @@ async def test_unknown_tool_and_bad_args_are_audited(oauth, caplog):
 
 
 async def test_refusals_are_logged_without_tokens(oauth, caplog):
-    token = oauth(scopes=("sites:write",))
+    token = oauth(scopes=("chat",))
     with caplog.at_level(logging.INFO, logger=AUDIT_LOGGER):
         async with _client() as c:
             await c.post("/mcp", headers=HEADERS, json={})
@@ -301,7 +301,8 @@ async def test_token_without_user_is_401(oauth):
 
 
 async def test_missing_scope_is_403_naming_scope(oauth):
-    r = await _post(oauth(scopes=("sites:write",)), {})
+    """No public MCP scope at all; any one of them opens the endpoint."""
+    r = await _post(oauth(scopes=("chat",)), {})
     assert r.status_code == 403
     assert r.json()["scope"] == "sites:read"
     assert "sites:read" in r.json()["error_description"]

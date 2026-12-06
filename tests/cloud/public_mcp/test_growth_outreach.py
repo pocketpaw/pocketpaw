@@ -4,9 +4,11 @@ Real (mongomock) User, SocialProfile, Prospect and Draft docs behind the public
 endpoint; token, membership and audit seams from ``test_public_mcp``; one tmp
 ``InstinctStore`` so a proposal is a real Action. Pins: summaries carry counts
 and ids, never notes or copy; no bound brand on this door (several brands and no
-``brand_id`` is refused, naming ``brand_id``); propose files a proposal and
-sends nothing; a missing scope inside the call steps up with the same
-``insufficient_scope`` challenge as the HTTP 403; each write declares its limit.
+``brand_id`` is refused, naming ``brand_id``); real rows of another workspace
+are "not found"; propose files a proposal and sends nothing; a token holding
+only the stepped-up scope still opens the endpoint; a client listed in
+``POCKETPAW_PUBLIC_MCP_TOOL_STEPUP_CLIENTS`` gets the in-call ``_meta``
+challenge instead of the HTTP 403; each write declares its limit.
 Mutations: tests/mutations/mcp_catalog_growth.json.
 """
 
@@ -67,8 +69,14 @@ async def ws(mongo_db, oauth, monkeypatch):
     for user in (admin, member):
         monkeypatch.setitem(base.MEMBERS, user, ("ws-g", {"ws-g"}))
 
-    def mint(*scopes: str, user: str = admin, n: str = "a") -> str:
-        return oauth("ppat_" + n * 30, scopes=scopes or (READ,), user_id=user, workspace_id="ws-g")
+    def mint(*scopes: str, user: str = admin, n: str = "a", client: str = "claude") -> str:
+        return oauth(
+            "ppat_" + n * 30,
+            scopes=scopes or (READ,),
+            user_id=user,
+            workspace_id="ws-g",
+            client_id=client,
+        )
 
     mint.admin, mint.member = admin, member
     return mint
@@ -92,7 +100,9 @@ async def test_upsert_list_get_keep_notes_out_of_the_summary(ws):
     assert listed["content"][0]["text"] == "Showing 1 of 1 prospect(s)."
 
     got = await _call(token, "growth_get_prospect", {"prospect_id": prospect["id"]})
-    assert got["structuredContent"]["prospect"]["research_brief"] == BRIEF
+    prospect = got["structuredContent"]["prospect"]
+    assert prospect["untrusted_web_content"]["research_brief"] == BRIEF
+    assert "research_brief" not in prospect
     for result in (saved, listed, got):
         assert BRIEF not in result["content"][0]["text"]
 
@@ -193,23 +203,97 @@ async def test_a_read_token_gets_403_for_writes_and_propose(ws):
         assert f'scope="{scope}"' in r.headers["www-authenticate"]
 
 
-async def test_missing_scope_inside_the_call_steps_up(ws, monkeypatch):
-    """With the HTTP pre-check out of the way, the in-call check answers with the
-    same challenge in ``_meta``, for catalog commands and the sites tools alike."""
-    from pocketpaw_ee.cloud.public_mcp import server as mcp_server
+STEPUP_ENV = "POCKETPAW_PUBLIC_MCP_TOOL_STEPUP_CLIENTS"
 
-    monkeypatch.setattr(mcp_server, "_missing_tool_scope", lambda names, scopes: None)
+
+async def test_a_listed_client_gets_the_in_call_step_up(ws, monkeypatch):
+    """A listed client prefix skips the HTTP 403 and gets the same challenge in
+    ``_meta``, for catalog commands and the sites tools alike; others keep the 403."""
+    monkeypatch.setenv(STEPUP_ENV, "other, chatgpt_")
     metadata = f"{base.BASE}/.well-known/oauth-protected-resource/mcp"
+    listed = ws(READ, "sites:read", n="c", client="chatgpt_abc")
     for tool, args, scope in (
         ("growth_upsert_prospect", {"domain": "acme.com"}, WRITE),
         ("growth_propose_send", {"draft_id": "d"}, PROPOSE),
         ("create_site", {"description": "x"}, "sites:write"),
     ):
-        res = await _call(ws(READ, "sites:read"), tool, args)
+        res = await _call(listed, tool, args)
         assert res["isError"] is True and scope in res["content"][0]["text"]
         assert res["_meta"]["mcp/www_authenticate"] == (
             f'Bearer error="insufficient_scope", scope="{scope}", resource_metadata="{metadata}"'
         )
+        r = await _post(ws(READ, "sites:read"), _rpc(tool, args))
+        assert r.status_code == 403 and r.json()["scope"] == scope
+
+
+async def test_unlisted_by_default_gets_the_http_403(ws, monkeypatch):
+    monkeypatch.delenv(STEPUP_ENV, raising=False)
+    r = await _post(ws(READ, n="c", client="chatgpt_abc"), _rpc("growth_propose_send", {}))
+    assert r.status_code == 403 and r.json()["scope"] == PROPOSE
+
+
+async def test_a_token_with_only_the_stepped_up_scope_is_not_stranded(ws, instinct_store):
+    """Re-authorized for exactly ``growth:propose``: it can propose, and a read
+    still asks for ``growth:read``."""
+    await _brand("Bakery")
+    writer = ws(READ, WRITE)
+    pid = (await _call(writer, "growth_upsert_prospect", {"domain": "acme.com"}))[
+        "structuredContent"
+    ]["prospect"]["id"]
+    did = (
+        await _call(
+            writer, "growth_create_draft", {"prospect_id": pid, "channel": "email", "body": COPY}
+        )
+    )["structuredContent"]["draft"]["id"]
+
+    only = ws(PROPOSE, n="p")
+    proposed = await _call(only, "growth_propose_send", {"draft_id": did})
+    assert proposed["isError"] is False
+    assert proposed["structuredContent"]["status"] == "proposed"
+    r = await _post(only, _rpc("growth_list_prospects"))
+    assert r.status_code == 403 and r.json()["scope"] == READ
+
+
+async def test_real_rows_of_another_workspace_are_not_found(ws, instinct_store):
+    from pocketpaw_ee.cloud.models.draft import Draft
+    from pocketpaw_ee.cloud.models.prospect import Prospect
+    from pocketpaw_ee.cloud.models.social_profile import SocialProfile
+
+    await _brand("Bakery")
+    other = SocialProfile(workspace="ws-x", company_name="Elsewhere")
+    await other.insert()
+    prospect = Prospect(workspace="ws-x", domain="x.com", source="manual", profile_id=str(other.id))
+    await prospect.insert()
+    draft = Draft(workspace="ws-x", prospect_id=str(prospect.id), channel="email", body=COPY)
+    await draft.insert()
+
+    token = ws(READ, WRITE, PROPOSE)
+    for tool, args, text in (
+        ("growth_list_prospects", {"brand_id": str(other.id)}, "Brand not found."),
+        ("growth_get_prospect", {"prospect_id": str(prospect.id)}, "Prospect not found."),
+        ("growth_update_draft", {"draft_id": str(draft.id), "body": "v2"}, "Draft not found."),
+        ("growth_propose_send", {"draft_id": str(draft.id)}, "Draft not found."),
+    ):
+        res = await _call(token, tool, args)
+        assert res["isError"] is True and res["content"][0]["text"] == text, tool
+    assert (await Draft.get(draft.id)).body == COPY and await instinct_store.pending() == []
+
+
+async def test_a_draft_for_an_unbranded_prospect_says_what_to_do(ws):
+    from pocketpaw_ee.cloud.models.prospect import Prospect
+
+    await _brand("Bakery")
+    await _brand("Dentist")
+    prospect = Prospect(workspace="ws-g", domain="acme.com", source="manual")
+    await prospect.insert()
+    res = await _call(
+        ws(READ, WRITE),
+        "growth_create_draft",
+        {"prospect_id": str(prospect.id), "channel": "email", "body": COPY},
+    )
+    text = res["content"][0]["text"]
+    assert res["isError"] is True and "Give the prospect a brand in Paw OS" in text
+    assert "brand_id" not in text
 
 
 def test_public_writes_declare_their_limits():

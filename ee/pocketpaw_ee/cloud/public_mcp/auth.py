@@ -1,17 +1,19 @@
 # Bearer-token checks for the public MCP endpoint (the resource-server side).
 #
-# A caller presents a ``ppat_`` access token from our OAuth server. It is accepted
-# only when the stored record is live, was issued FOR this resource
-# (``record.resource == mcp_resource_url()``), names a user, and carries the scope
-# the endpoint needs (any read scope in ``ENDPOINT_SCOPES``; a 401 names the read
-# scopes ``MCP_READ_SCOPES``). The scope lists are the sites scopes plus the catalog's
-# (``catalog.public_scopes()``). Fields the OAuth server adds later (``resource``,
-# ``scopes``, ``user_id``, ``workspace_id``) are read defensively in ``_claims``
-# and nowhere else. The workspace is the token's ``workspace_id`` or the user's current one,
-# and either way the user must be active and still a member (checked through the
-# auth service on every request). Refusals are 401 (with the RFC 9728
-# ``resource_metadata`` challenge) or 403 naming the missing scope, each logged to
-# the audit logger with a fixed reason. ``www_authenticate`` builds the one
+# A caller presents a ``ppat_`` access token from our OAuth server. It is
+# accepted only when the stored record is live, was issued FOR this resource
+# (``record.resource == mcp_resource_url()``), names a user, and carries at
+# least one public scope (``ENDPOINT_SCOPES``), so a client that stepped up to
+# exactly one write scope is not stranded; every tool still checks its own. A
+# 401 names the read scopes ``MCP_READ_SCOPES``. The scope lists are the sites
+# scopes plus the catalog's (``catalog.public_scopes()``). Fields the OAuth
+# server adds later (``resource``, ``scopes``, ``user_id``, ``workspace_id``)
+# are read defensively in ``_claims`` and nowhere else. The workspace is the
+# token's ``workspace_id`` or the user's current one, and either way the user
+# must be active and still a member (checked through the auth service on every
+# request). Refusals are 401 (with the RFC 9728 ``resource_metadata``
+# challenge) or 403 naming the missing scope, each logged to the audit logger
+# with a fixed reason. ``www_authenticate`` builds the one
 # ``insufficient_scope`` challenge both the 403 and an in-call step-up carry.
 # Token values never reach a log line or a response.
 
@@ -32,12 +34,9 @@ logger = logging.getLogger(__name__)
 audit_logger = logging.getLogger("pocketpaw_ee.cloud.public_mcp.audit")
 
 SCOPE_READ = "sites:read"
-# Any one of these opens the endpoint; each tool then needs its own (server.TOOL_SCOPES).
-ENDPOINT_SCOPES = frozenset(
-    {SCOPE_READ}
-    | {cmd.scope for cmd in catalog.for_door("public") if cmd.effect == "read" and cmd.scope}
-)
 SCOPES_SUPPORTED = [s for s in MCP_SCOPES if s in {*SITES_SCOPES, *catalog.public_scopes()}]
+# Any one of these opens the endpoint; each tool then needs its own (server.TOOL_SCOPES).
+ENDPOINT_SCOPES = frozenset(SCOPES_SUPPORTED)
 PRM_PATH = "/.well-known/oauth-protected-resource/mcp"
 
 

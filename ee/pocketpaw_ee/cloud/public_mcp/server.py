@@ -13,10 +13,12 @@
 #   * a request body cap, ``POCKETPAW_PUBLIC_MCP_MAX_BODY_BYTES`` (default 1 MB)
 #     -> 413, enforced while reading, before the SDK sees the body;
 #   * per-tool scopes: a ``tools/call`` of a tool without its ``TOOL_SCOPES``
-#     scope -> 403 naming the scope. The in-call re-check (``_call`` for sites,
-#     ``run_command`` for catalog commands) answers the same with ``step_up``: an
+#     scope -> 403 naming the scope. A client whose id starts with a prefix in
+#     ``POCKETPAW_PUBLIC_MCP_TOOL_STEPUP_CLIENTS`` (comma-separated, default
+#     none) skips this check and gets the in-call one instead: ``_call`` for
+#     sites, ``run_command`` for catalog commands, answering with ``step_up``, an
 #     error result whose ``_meta["mcp/www_authenticate"]`` carries the same
-#     challenge, so a client can ask the person for that one scope.
+#     challenge. Two styles because clients honour one or the other.
 # New clients get the read scopes only; the server ``instructions`` tell agents
 # to ask for no more than a task needs.
 # Two kinds of tool. The sites tools are hand-written (``tools/*.py``) and run
@@ -80,7 +82,7 @@ logger = logging.getLogger(__name__)
 audit_logger = logging.getLogger("pocketpaw_ee.cloud.public_mcp.audit")
 
 MCP_PATHS = ("/mcp", "/mcp/")
-# The scope each tool needs. The endpoint opens to any read scope
+# The scope each tool needs. The endpoint opens to any public scope
 # (``auth.ENDPOINT_SCOPES``), so every tool names its own, reads included.
 TOOL_SCOPES = {
     "list_sites": "sites:read",
@@ -106,6 +108,16 @@ def _env_int(name: str, default: int) -> int:
         return int(os.environ.get(name, default))
     except ValueError:
         return default
+
+
+def _env_list(name: str) -> list[str]:
+    return [item.strip() for item in os.environ.get(name, "").split(",") if item.strip()]
+
+
+def _steps_up_in_call(client_id: str) -> bool:
+    """True for a client that only honours the in-call ``_meta`` challenge."""
+    prefixes = _env_list("POCKETPAW_PUBLIC_MCP_TOOL_STEPUP_CLIENTS")
+    return any(client_id.startswith(prefix) for prefix in prefixes)
 
 
 def _context_of(ctx: Context) -> PublicMcpContext | None:
@@ -364,7 +376,7 @@ def build_app() -> ASGIApp:
 
         names = _tool_calls(body)
         needed = _missing_tool_scope(names, result.scopes)
-        if needed:
+        if needed and not _steps_up_in_call(result.client_id):
             refuse(403, "missing_scope", result.client_id)
             await forbidden(needed)(scope, receive, send)
             return

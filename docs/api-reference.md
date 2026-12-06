@@ -11960,10 +11960,12 @@ claimed run (`prospect.research_in_progress`, `prospect.drafting_in_progress`,
 `icp.run_in_progress`) comes back as a message telling the agent the work is
 already running in the app and to wait, and a stale Blueprint save tells it to
 re-read. Nothing approves a Blueprint unit; the user does that on the Blueprint
-page. Text fetched from the web (the website analysis, a researched prospect's
-brief and research, hunt preview items) comes back inside an
+page. Text fetched from the web (the website analysis, a prospect's brief and
+research wherever a tool returns them, hunt preview items) comes back inside an
 `untrusted_web_content` envelope with a note that it is data, not
-instructions.
+instructions. `growth_create_draft` takes no `brand_id`, so a prospect with no
+brand in a workspace with several is refused with a message to give the
+prospect a brand in Paw OS.
 
 Tenancy comes from the chat stream's identity — no tool accepts a
 `workspace_id`, and every schema sets `additionalProperties: false`. The RBAC
@@ -12627,9 +12629,9 @@ list covers every brand, and a new row in a workspace with several brands is
 refused with a message asking for a `brand_id` (`growth_get_today` lists them).
 An unknown or foreign `brand_id` answers "Brand not found.". Summaries carry ids
 and counts only; prospect notes and draft copy appear only in the structured
-content. A hunt's last preview is wrapped in `untrusted_web_content`;
-`growth_get_prospect` returns `research_brief` as stored, not wrapped, and it
-may hold text the research step took from the web. `growth_upsert_prospect` creates or enriches a prospect
+content. A hunt's last preview and a prospect's `research_brief` and `research`
+(on `growth_get_prospect` and the `growth_upsert_prospect` echo) come back inside
+`untrusted_web_content`, on both doors. `growth_upsert_prospect` creates or enriches a prospect
 keyed on its normalised `domain`. `growth_create_draft` writes one channel's
 copy, born `draft`; `growth_update_draft` edits it only while it is still
 `draft` (a proposed draft is refused in plain words). `growth_propose_send` files
@@ -12667,7 +12669,8 @@ without the field, is refused.
   with `WWW-Authenticate: Bearer resource_metadata="<base>/.well-known/oauth-protected-resource/mcp", scope="sites:read growth:read"`.
 - A valid token without the needed scope: `403`, body
   `{"error": "insufficient_scope", "scope": "sites:read", ...}`. Every request
-  needs `sites:read` or `growth:read` (the 403 names `sites:read`); then each
+  needs at least one public scope (the 403 names `sites:read`), so a client
+  that re-authorized for exactly one stepped-up scope still gets in; then each
   `tools/call` needs its tool's scope: `list_sites`, `get_site` and
   `open_in_paw_os` need `sites:read`, `create_site` and `edit_site`
   `sites:write`, `publish_site` `sites:publish`, `growth_get_today`
@@ -12675,11 +12678,13 @@ without the field, is refused.
   `growth:write`; the outreach tools need the scope in the tools table (the
   403 names it, and its `WWW-Authenticate` carries
   `error="insufficient_scope", scope="<scope>"` so a client can step up).
-  A token with `growth:write` but neither read scope cannot open the endpoint.
-- The tool itself checks the scope again (defence in depth behind the HTTP
-  check): a call that reaches it without the scope answers a tool error, "This
-  connection is missing the <scope> permission.", with the same challenge in
-  `_meta["mcp/www_authenticate"]`.
+  A token with only `growth:propose` can call `growth_propose_send` and gets
+  this 403 naming `growth:read` on a read.
+- `POCKETPAW_PUBLIC_MCP_TOOL_STEPUP_CLIENTS` (comma-separated client id
+  prefixes, default empty): a listed client skips that 403 and gets a tool
+  error instead, "This connection is missing the <scope> permission.", with
+  the same challenge in `_meta["mcp/www_authenticate"]`. Set this to
+  ChatGPT's client id prefix if it only honours `_meta`.
 - The token's user is inactive or no longer a member of the workspace: `401`.
 - `GET /mcp`: `405` (`Allow: POST`). Responses are stateless JSON; there is no
   SSE stream.

@@ -118,5 +118,42 @@
     "tests": [
       "tests/cloud/test_mcp_contract.py"
     ]
+  },
+  {
+    "label": "(g) growth_get_prospect returns research_brief unwrapped",
+    "file": "ee/pocketpaw_ee/cloud/growth/service_agent.py",
+    "find": "        \"updated_at\": p.updated_at,\n        **untrusted(\n            {\n                \"research_brief\": p.research_brief,\n",
+    "replace": "        \"updated_at\": p.updated_at,\n        \"research_brief\": p.research_brief,\n        **untrusted(\n            {\n",
+    "tests": [
+      "tests/cloud/public_mcp/test_growth_outreach.py",
+      "tests/cloud/growth/test_mcp_server.py"
+    ]
+  },
+  {
+    "label": "(h) the in-call step-up client prefix check is inverted",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/server.py",
+    "find": "        if needed and not _steps_up_in_call(result.client_id):",
+    "replace": "        if needed and _steps_up_in_call(result.client_id):",
+    "tests": [
+      "tests/cloud/public_mcp/test_growth_outreach.py"
+    ]
+  },
+  {
+    "label": "(i) the endpoint opens only to read scopes again (a stepped-up client is stranded)",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/auth.py",
+    "find": "ENDPOINT_SCOPES = frozenset(SCOPES_SUPPORTED)",
+    "replace": "ENDPOINT_SCOPES = frozenset({SCOPE_READ, \"growth:read\"})",
+    "tests": [
+      "tests/cloud/public_mcp/test_growth_outreach.py"
+    ]
+  },
+  {
+    "label": "(j) create_draft's unbranded refusal asks for a brand_id it does not take",
+    "file": "ee/pocketpaw_ee/cloud/growth/service_agent.py",
+    "find": "        if exc.code != \"growth.no_brand\":\n            raise\n",
+    "replace": "        raise\n",
+    "tests": [
+      "tests/cloud/public_mcp/test_growth_outreach.py"
+    ]
   }
 ]
