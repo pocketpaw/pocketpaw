@@ -67,13 +67,15 @@ class DailyMeter(StrEnum):
     GROWTH_X_REPLY_READS = "growth_x_reply_reads"
     # Public MCP (Paw Sites from a third-party app, ``public_mcp.limits``): site
     # creates per caller (user, workspace, client) per UTC hour and day, creates
-    # per (user, workspace) per day, edits per (user, workspace) per UTC hour, and
-    # publishes per workspace per UTC day.
+    # per (user, workspace) per day, edits per (user, workspace) per UTC hour,
+    # publishes per workspace per UTC day, and Growth watch-list edits per caller
+    # per UTC hour.
     PUBLIC_MCP_CREATES_HOUR = "public_mcp_creates_hour"
     PUBLIC_MCP_CREATES_DAY = "public_mcp_creates_day"
     PUBLIC_MCP_USER_CREATES_DAY = "public_mcp_user_creates_day"
     PUBLIC_MCP_EDITS_HOUR = "public_mcp_edits_hour"
     PUBLIC_MCP_PUBLISHES_DAY = "public_mcp_publishes_day"
+    PUBLIC_MCP_WATCH_EDITS_HOUR = "public_mcp_watch_edits_hour"
     # Whole credits of unpaid early-access chat spend, counted on the one
     # platform subject ``("workspace", "__platform__")``: reservations at run
     # start, reconciled to the real spend at ``bill_run``.

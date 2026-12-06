@@ -8,10 +8,11 @@
 #     client), plus 20 per UTC day per (user, workspace) so registering a new
 #     client does not reset the budget;
 #   * edit_site: 20 per UTC hour per (user, workspace);
-#   * publish_site: 10 per UTC day per workspace, whoever calls.
+#   * publish_site: 10 per UTC day per workspace, whoever calls;
+#   * growth_update_watch_list: 10 per UTC hour per caller.
 # Claims are all-or-nothing: when a later claim refuses, the earlier ones of the
-# same call are refunded. ``server._call`` checks create and edit before the tool
-# runs; ``publish_site`` checks only after its site lookup succeeds, so a bogus
+# same call are refunded. ``server._call`` checks the ``PRECHECKED`` tools before
+# the tool runs; ``publish_site`` checks only after its site lookup succeeds, so a bogus
 # site id never spends the quota. A counter storage failure refuses (fail
 # closed): these are third-party callers. The caps are constants, not env knobs:
 # the dup ratchet forbids new env-read daily caps, and there is no Entitlements
@@ -29,8 +30,9 @@ CREATES_PER_DAY = 20
 USER_CREATES_PER_DAY = 20
 EDITS_PER_HOUR = 20
 PUBLISHES_PER_DAY = 10
+WATCH_EDITS_PER_HOUR = 10
 # Checked by ``server._call`` before the tool runs; publish checks itself.
-PRECHECKED = frozenset({"create_site", "edit_site"})
+PRECHECKED = frozenset({"create_site", "edit_site", "growth_update_watch_list"})
 
 _LATER_TODAY = "Try again after midnight UTC."
 
@@ -109,6 +111,20 @@ async def check(ctx, action: str) -> str | None:
                     hour,
                     f"You have edited sites {EDITS_PER_HOUR} times from connected apps in "
                     f"the last hour. {_in_minutes()}",
+                )
+            ]
+        )
+    if action == "growth_update_watch_list":
+        return await _claim_all(
+            [
+                (
+                    "user",
+                    caller,
+                    DailyMeter.PUBLIC_MCP_WATCH_EDITS_HOUR,
+                    WATCH_EDITS_PER_HOUR,
+                    hour,
+                    f"You have changed Growth watch lists {WATCH_EDITS_PER_HOUR} times from "
+                    f"this app in the last hour. {_in_minutes()}",
                 )
             ]
         )

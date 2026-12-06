@@ -27,7 +27,8 @@
 # Blueprint's x channel; no Blueprint or 0 skips with a log) and two a day, on the
 # last 24 h of GitHub changes, checked by ``ideas.check_draft`` with one retry;
 # ``run_reply_drafts`` drafts reply cards a person posts by hand from an intent link
-# (agents add theirs, ``origin="agent"``, via ``add_agent_reply_cards``; own caps);
+# (agents add theirs, ``origin="agent"``, via ``add_agent_reply_cards``, own caps,
+# and edit the watch list via ``update_agent_watch_list``);
 # ``run_repo_metrics`` stores one RepoMetric per repo and day (reruns refresh);
 # ``run_post_metrics`` stores append-only snapshots, X's through the capped, read-only
 # ``x_api``, others' from Postiz; review and ``latest_metrics`` read X rows. No X posts.
@@ -87,6 +88,9 @@ from pocketpaw_ee.cloud.growth.social.domain import (
     MAX_EVIDENCE_CHARS,
     MAX_LEARNING_CHARS,
     MAX_PROPOSED_LEARNINGS,
+    MAX_REPLY_QUERIES,
+    MAX_REPLY_QUERY_CHARS,
+    MAX_REPLY_WATCH_HANDLES,
     MAX_TASK_DONE_DAYS,
     MAX_TASKS_PER_PROFILE,
     MEDIA_EXTENSIONS,
@@ -111,6 +115,7 @@ from pocketpaw_ee.cloud.growth.social.domain import (
     media_kind,
 )
 from pocketpaw_ee.cloud.growth.social.dto import (
+    X_HANDLE,
     AddPulseCompaniesRequest,
     AddPulseCompaniesResponse,
     AnalysisPatch,
@@ -2243,6 +2248,79 @@ async def add_agent_reply_cards(
         left -= 1
     # no-event: the Growth UI re-fetches its reply cards.
     return {"added": added, "skipped_duplicate": skipped, "rejected": rejected}
+
+
+async def update_agent_watch_list(
+    ctx: RequestContext,
+    profile_id: str,
+    add_handles: Any = (),
+    remove_handles: Any = (),
+    add_searches: Any = (),
+    remove_searches: Any = (),
+) -> dict[str, Any]:
+    """Edit a brand's reply-card watch list for an agent (the public and in-process
+    MCP tools). Removes apply first, then adds, appended in order after the kept
+    entries. Handles are trimmed, lose a leading ``@``, are lowercased and compared
+    ignoring case; searches are trimmed and compared exactly (the profile DTO's
+    rules). A handle that is not an X handle, a search past
+    ``MAX_REPLY_QUERY_CHARS`` or a non-string goes to ``invalid``; an add past
+    ``MAX_REPLY_WATCH_HANDLES`` / ``MAX_REPLY_QUERIES`` goes to ``over_cap``.
+    Neither is saved. Needs ``growth.write``; a foreign or unknown ``profile_id``
+    is NotFound. Nothing posts."""
+    workspace_id = await _require_action(ctx, "growth.write")
+    if not profile_id:
+        raise NotFound("social_profile")
+    doc = await _require_profile_doc(workspace_id, profile_id)
+    invalid: list[Any] = []
+    over_cap: list[str] = []
+
+    def handle(raw: Any) -> str | None:
+        value = raw.strip().lstrip("@").lower() if isinstance(raw, str) else ""
+        if X_HANDLE.match(value):
+            return value
+        invalid.append(raw)
+        return None
+
+    def search(raw: Any) -> str | None:
+        value = raw.strip() if isinstance(raw, str) else None
+        if value is None or len(value) > MAX_REPLY_QUERY_CHARS:
+            invalid.append(raw)
+            return None
+        return value or None
+
+    def edit(current: list[str], adds: Any, removes: Any, norm, key, cap: int) -> list[str]:
+        drop = {key(v) for v in map(norm, removes or ()) if v}
+        out = [v for v in current if key(v) not in drop]
+        for value in map(norm, adds or ()):
+            if not value or key(value) in {key(v) for v in out}:
+                continue
+            if len(out) >= cap:
+                over_cap.append(value)
+                continue
+            out.append(value)
+        return out
+
+    handles = edit(
+        list(doc.reply_watch_handles or ()),
+        add_handles,
+        remove_handles,
+        handle,
+        str.lower,
+        MAX_REPLY_WATCH_HANDLES,
+    )
+    searches = edit(
+        list(doc.reply_queries or ()),
+        add_searches,
+        remove_searches,
+        search,
+        str,
+        MAX_REPLY_QUERIES,
+    )
+    if handles != doc.reply_watch_handles or searches != doc.reply_queries:
+        # Only these two fields, so a concurrent profile edit is not overwritten.
+        await doc.set({"reply_watch_handles": handles, "reply_queries": searches})
+    # no-event: the Growth UI re-fetches the profile.
+    return {"handles": handles, "searches": searches, "over_cap": over_cap, "invalid": invalid}
 
 
 async def update_reply(

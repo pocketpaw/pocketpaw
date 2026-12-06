@@ -192,6 +192,8 @@ class TestTheGateHolds:
             # Adds ``new`` reply cards only; it takes no status, so it can never
             # mark a card posted, and nothing in it posts.
             "growth_add_reply_cards",
+            # Edits only the brand's watched handles and searches; never posts.
+            "growth_update_watch_list",
         }
         assert set(growth_mcp.GROWTH_TOOL_NAMES) == {t.name for t in tools}
         assert set(growth_mcp.GROWTH_TOOL_IDS) == {
@@ -1698,6 +1700,65 @@ class TestAddReplyCards:
             text = _error_text(
                 await growth_mcp._add_reply_cards_handler(
                     {"brand_id": foreign, "cards": [self.CARD]}
+                )
+            )
+        assert "not found" in text.lower()
+
+
+# ---------------------------------------------------------------------------
+# growth_update_watch_list — the public MCP tool's in-process twin
+# ---------------------------------------------------------------------------
+
+
+class TestUpdateWatchList:
+    @pytest.mark.asyncio
+    async def test_updates_the_watch_list(self, mongo_db, member_w1):
+        brand = await _new_brand("w1", "Bakery")
+        with _identity("w1", member_w1):
+            body = _payload(
+                await growth_mcp._update_watch_list_handler(
+                    {
+                        "brand_id": brand,
+                        "add_handles": ["@Alice", "not a handle", 7],
+                        "add_searches": ["onboarding emails"],
+                    }
+                )
+            )
+            today = _payload(await growth_mcp._get_today_handler({"brand_id": brand}))
+
+        assert body == {
+            "handles": ["alice"],
+            "searches": ["onboarding emails"],
+            "over_cap": [],
+            "invalid": ["not a handle", 7],
+        }
+        assert today["brand"]["watch"]["handles"] == ["alice"]
+        assert today["brand"]["watch"]["searches"] == ["onboarding emails"]
+
+    @pytest.mark.asyncio
+    async def test_denied_without_growth_write(self, mongo_db, admin_w2):
+        """``admin_w2`` holds no role in ``w1``, so ``growth.write`` there is denied."""
+        from beanie import PydanticObjectId
+        from pocketpaw_ee.cloud.models.social_profile import SocialProfile
+
+        brand = await _new_brand("w1", "Bakery")
+        with _identity("w1", admin_w2):
+            denial = _payload(
+                await growth_mcp._update_watch_list_handler(
+                    {"brand_id": brand, "add_handles": ["alice"]}
+                )
+            )
+        assert denial["ok"] is False and denial["denied"] is True
+        doc = await SocialProfile.get(PydanticObjectId(brand))
+        assert doc.reply_watch_handles == []
+
+    @pytest.mark.asyncio
+    async def test_foreign_brand_is_not_found(self, mongo_db, member_w1):
+        foreign = await _new_brand("w2", "Theirs")
+        with _identity("w1", member_w1):
+            text = _error_text(
+                await growth_mcp._update_watch_list_handler(
+                    {"brand_id": foreign, "add_handles": ["alice"]}
                 )
             )
         assert "not found" in text.lower()

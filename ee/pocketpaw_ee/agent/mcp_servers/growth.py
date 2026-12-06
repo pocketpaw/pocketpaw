@@ -4,10 +4,10 @@
 # /growth rail set up a brand (create, analyze the site, seed and edit Blueprint
 # drafts), run hunts (define, preview, file the preview), work prospects
 # (research, draft, revise) and FILE the send for human approval, plus the
-# read-only ``growth_audit`` and ``growth_get_today`` (reply cards and watch
-# list) and ``growth_add_reply_cards`` (add ``origin="agent"`` suggestion cards a
-# person posts by hand), both the public MCP tools' twins. It stops there. The
-# procedure the agent follows lives in the bundled ``growth-analyze`` skill.
+# read-only ``growth_audit``, and the public MCP tools' twins ``growth_get_today``
+# (reply cards, watch list), ``growth_add_reply_cards`` (``origin="agent"`` cards a
+# person posts by hand) and ``growth_update_watch_list`` (handles and searches).
+# It stops there. The agent's procedure is the bundled ``growth-analyze`` skill.
 #
 # THE LINE THAT MATTERS — the agent's reach ends at ``proposed``:
 #   * NO tool sends. Not one. The dispatch worker sends, and only after a human
@@ -16,11 +16,9 @@
 #     ``sent``). No tool takes a ``status`` argument at all — the legal moves are
 #     exposed as named verbs (``growth_propose_send``) instead, so there is no
 #     shape of argument that could ask for ``approved``.
-#   * ``service.gate_transition`` (the seam the executor and the dispatch worker
-#     walk) is deliberately NOT imported here, and a test asserts it stays that
-#     way. Same reason ``connectors/mailtrap.yaml`` ships ``actions: []``: every
-#     bypass around the gate has to stay closed, including a friendly-looking
-#     one.
+#   * ``service.gate_transition`` (the executor's and dispatch worker's seam) is
+#     deliberately NOT imported here, and a test pins that. Same reason
+#     ``connectors/mailtrap.yaml`` ships ``actions: []``: every bypass stays closed.
 #   * ``growth_update_draft`` edits only a draft still in ``draft``; the service
 #     refuses the rest (403 ``draft.not_editable``). Editing a proposed draft
 #     would put copy on the wire that nobody approved — that is a send bypass
@@ -95,10 +93,11 @@ GROWTH_TOOL_NAMES: tuple[str, ...] = (
     "growth_research_prospect",
     "growth_draft_prospect",
     "growth_audit",
-    # Reply cards: read today's cards and the watch list, add suggestion cards
-    # (the public MCP's twins; adding a card never posts it).
+    # Reply cards: read today's cards and the watch list, add suggestion cards,
+    # edit the watch list (the public MCP's twins; nothing here posts).
     "growth_get_today",
     "growth_add_reply_cards",
+    "growth_update_watch_list",
 )
 
 GROWTH_TOOL_IDS: tuple[str, ...] = tuple(f"mcp__{SERVER_NAME}__{n}" for n in GROWTH_TOOL_NAMES)
@@ -1142,6 +1141,38 @@ async def _add_reply_cards_handler(args: dict) -> dict:
     return _success_response(body)
 
 
+async def _update_watch_list_handler(args: dict) -> dict:
+    """Same input and result as the public MCP's ``growth_update_watch_list``:
+    removes, then adds, X handles and saved searches on one brand. No rate limit
+    here (the public door has one)."""
+    gate = await _gate("growth_update_watch_list", WRITE_ACTION)
+    if isinstance(gate, dict):
+        return gate
+    _ws, _user, ctx = gate
+
+    from pocketpaw_ee.cloud._core.errors import NotFound
+    from pocketpaw_ee.cloud.growth.social import service as social_service
+
+    def _list(key: str) -> list:
+        value = args.get(key)
+        return value if isinstance(value, list) else []
+
+    try:
+        body = await social_service.update_agent_watch_list(
+            ctx,
+            str(args.get("brand_id") or ""),
+            add_handles=_list("add_handles"),
+            remove_handles=_list("remove_handles"),
+            add_searches=_list("add_searches"),
+            remove_searches=_list("remove_searches"),
+        )
+    except NotFound:
+        return _error_response("Brand not found.")
+    except Exception as exc:  # noqa: BLE001
+        return _service_error(exc, "update the watch list")
+    return _success_response(body)
+
+
 async def _create_brand_handler(args: dict) -> dict:
     gate = await _gate("growth_create_brand", WRITE_ACTION)
     if isinstance(gate, dict):
@@ -2087,6 +2118,31 @@ def _build_tools() -> list[Any] | None:
         return await _add_reply_cards_handler(args)
 
     @tool(
+        "growth_update_watch_list",
+        (
+            "Add or remove the X handles and saved X searches a brand watches for "
+            "reply cards. Removes apply before adds; handles lose a leading @ and are "
+            "stored lowercase. At most 50 handles and 5 searches (200 chars each). "
+            "Returns `handles` and `searches` after the change, `over_cap` (adds past "
+            "a cap, not saved) and `invalid` (malformed entries, not saved). Never posts."
+        ),
+        {
+            "type": "object",
+            "properties": {
+                "brand_id": {"type": "string", "minLength": 1},
+                "add_handles": {"type": "array", "items": {"type": "string"}},
+                "remove_handles": {"type": "array", "items": {"type": "string"}},
+                "add_searches": {"type": "array", "items": {"type": "string"}},
+                "remove_searches": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["brand_id"],
+            "additionalProperties": False,
+        },
+    )
+    async def growth_update_watch_list(args):  # type: ignore[no-untyped-def]
+        return await _update_watch_list_handler(args)
+
+    @tool(
         "growth_create_brand",
         (
             "Create a new Growth brand for a project (company name, optional "
@@ -2285,6 +2341,7 @@ def _build_tools() -> list[Any] | None:
         growth_list_brands,
         growth_get_today,
         growth_add_reply_cards,
+        growth_update_watch_list,
         growth_create_brand,
         growth_analyze_website,
         growth_get_blueprint,

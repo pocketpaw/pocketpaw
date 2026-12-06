@@ -16,12 +16,12 @@
 #   * per-tool scopes: a ``tools/call`` of a tool (``TOOL_SCOPES``) without its
 #     scope -> 403 naming the scope. ``list_sites`` / ``get_site`` / ``open_in_paw_os``
 #     need ``sites:read``, ``create_site`` / ``edit_site`` ``sites:write``,
-#     ``publish_site`` ``sites:publish``, ``growth_get_today`` ``growth:read`` and
-#     ``growth_add_reply_cards`` ``growth:write``. The bearer check lets in
-#     ``sites:read`` or ``growth:read``.
-# Inside a tool call, ``_call`` re-checks the scope, then ``limits.check`` (create and
-# edit counts on the shared daily meter; publish counts itself after its site
-# lookup) answers an over-limit call with a tool error saying when to retry.
+#     ``publish_site`` ``sites:publish``, ``growth_get_today`` ``growth:read``,
+#     ``growth_add_reply_cards`` and ``growth_update_watch_list`` ``growth:write``.
+#     The bearer check lets in ``sites:read`` or ``growth:read``.
+# Inside a tool call, ``_call`` re-checks the scope, then ``limits.check`` (create,
+# edit and watch-list counts on the shared daily meter; publish counts itself after
+# its site lookup) answers an over-limit call with a tool error saying when to retry.
 # No CORS: callers are server-side MCP clients, so ``OPTIONS /mcp`` gets no
 # ``Access-Control-*`` headers (a browser-based client cannot connect; deliberate).
 #
@@ -65,6 +65,7 @@ from pocketpaw_ee.cloud.public_mcp.tools import (
     get_site,
     growth_add_reply_cards,
     growth_get_today,
+    growth_update_watch_list,
     list_sites,
     open_in_paw_os,
     publish_site,
@@ -85,6 +86,7 @@ TOOL_SCOPES = {
     "publish_site": "sites:publish",
     "growth_get_today": "growth:read",
     "growth_add_reply_cards": "growth:write",
+    "growth_update_watch_list": "growth:write",
 }
 SCOPE_KEY = "public_mcp"
 TOOL_SERVER = "public_mcp"
@@ -168,7 +170,7 @@ async def _call(
 def build_mcp() -> FastMCP:
     mcp = _AuditedMcp(name="Paw Sites")
     tools = (list_sites, get_site, open_in_paw_os, create_site, edit_site, publish_site)
-    for tool in (*tools, growth_get_today, growth_add_reply_cards):
+    for tool in (*tools, growth_get_today, growth_add_reply_cards, growth_update_watch_list):
         tool.register(mcp, _call)
     return mcp
 
