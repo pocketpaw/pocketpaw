@@ -265,3 +265,18 @@ def test_exception_text_is_escaped(exchanges, monkeypatch) -> None:
     monkeypatch.setattr("pocketpaw.clients.oauth.OAuthManager.exchange_code", _boom)
     resp = _finish(client, _start(client))
     assert "<img" not in resp.text
+
+
+def test_dashboard_no_longer_lets_anonymous_callers_reach_the_legacy_callback() -> None:
+    # /oauth/callback used to be auth-exempt, which is what made its reflected
+    # error an unauthenticated XSS on the dashboard origin.
+    from pocketpaw import dashboard
+
+    client = TestClient(dashboard.app, follow_redirects=False)  # host "testclient": not localhost
+    payload = "<script src=https://cdn.jsdelivr.net/npm/x></script>"
+    # The old URL is stopped by the middleware (401); /api/v1 is auth-optional
+    # there, so the v1 URL is stopped by the route's own dependency (403).
+    for path, refused in ((_LEGACY_CALLBACK, 401), (_CALLBACK, 403)):
+        resp = client.get(path, params={"error": payload})
+        assert resp.status_code == refused, (path, resp.status_code)
+        assert "<script" not in resp.text
