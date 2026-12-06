@@ -41,7 +41,12 @@ from pocketpaw_ee.cloud.decisions.store import set_db_path  # noqa: E402
 from soul_protocol.engine.journal import open_journal  # noqa: E402
 
 import pocketpaw.journal_dep as journal_dep  # noqa: E402
-from pocketpaw.instinct.models import ActionCategory, ActionPriority, ActionTrigger  # noqa: E402
+from pocketpaw.instinct.models import (  # noqa: E402
+    ActionCategory,
+    ActionPriority,
+    ActionStatus,
+    ActionTrigger,
+)
 from pocketpaw.instinct.store import InstinctStore  # noqa: E402
 
 
@@ -321,3 +326,32 @@ async def test_action_with_blob_but_missing_correlation_skips_chain_emit(
     assert await _action_status(instinct_store, action_id) == "expired"
     # No chain close — no correlation_id to thread.
     assert [e for e in journal.replay_from(0) if e.action == "decision.completed"] == []
+
+
+async def test_swept_action_still_reads_through_store(
+    journal, graph: DecisionGraph, instinct_store: InstinctStore
+) -> None:
+    """A row the real sweeper flipped to ``expired`` must not break store
+    reads. One such row used to make every ``list_actions`` raise
+    ``ValueError: 'expired' is not a valid ActionStatus``."""
+    old_ts = datetime.now(UTC) - timedelta(days=31)
+    stale_id = await _seed_pending_action(
+        instinct_store,
+        pocket_id="pocket-A",
+        workspace_id="ws-A",
+        correlation_id=uuid4(),
+        parked_policy_event_id=str(uuid4()),
+        created_at=old_ts,
+    )
+    live_id = await _seed_pending_action(
+        instinct_store, pocket_id="pocket-A", workspace_id="ws-A", correlation_id=uuid4()
+    )
+
+    assert await sweep_abandoned_actions(ttl_days=30) == 1
+
+    listed = {a.id: a.status for a in await instinct_store.list_actions(pocket_id="pocket-A")}
+    assert listed == {stale_id: "expired", live_id: "pending"}
+    stale = await instinct_store.get_action(stale_id)
+    assert stale is not None and stale.status == "expired"
+    expired = await instinct_store.list_actions(status=ActionStatus("expired"))
+    assert [a.id for a in expired] == [stale_id]

@@ -1493,7 +1493,7 @@ async def pending_actions(
 async def list_actions(
     pocket_id: str | None = Query(None, description="Filter by pocket ID"),
     status: str | None = Query(
-        None, description="Filter by status: pending|approved|rejected|executed|failed"
+        None, description="Filter by status: pending|approved|rejected|executed|failed|expired"
     ),
     limit: int = Query(50, ge=1, le=500, description="Max actions to return"),
     workspace_id: str = Depends(current_workspace_id),
