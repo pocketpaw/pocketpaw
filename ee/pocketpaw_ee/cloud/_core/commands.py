@@ -15,7 +15,8 @@
 # ``run_command`` is the one call path both door adapters use. Order: scope
 # (public door only, ``scopes`` given), validate, limit (claimed once, after
 # validation so a malformed call spends no quota), run, then CloudError mapping
-# into a typed ``Outcome``. RBAC is the service's own ``_require_action``; the
+# into a typed ``Outcome`` (``detail`` carries the CloudError text for the
+# agent door only). RBAC is the service's own ``_require_action``; the
 # ``rbac`` field is declarative and a test pins that each run reaches it.
 #
 # Pure on purpose: no claude_agent_sdk, no FastMCP server, no Beanie model, no
@@ -99,6 +100,9 @@ class Outcome:
     message: str = ""
     code: str | None = None
     needed_scope: str | None = None
+    # ``str(CloudError)`` ("code: message") for not_found / denied / error. Safe
+    # for the in-process agent; the public door never shows it.
+    detail: str | None = None
 
 
 def hints(effect: Effect) -> ToolAnnotations:
@@ -153,13 +157,15 @@ async def run_command(
     try:
         data = await cmd.run(ctx, body)
     except NotFound as exc:
-        return Outcome("not_found", message=_message(cmd, exc, "Not found."), code=exc.code)
+        msg = _message(cmd, exc, "Not found.")
+        return Outcome("not_found", message=msg, code=exc.code, detail=str(exc))
     except Forbidden as exc:
         msg = _message(cmd, exc, "You do not have permission to do that.")
-        return Outcome("denied", message=msg, code=exc.code)
+        return Outcome("denied", message=msg, code=exc.code, detail=str(exc))
     except CloudError as exc:
         logger.info("command %s failed: %s", cmd.name, exc.code)
-        return Outcome("error", message=_message(cmd, exc, GENERIC_ERROR), code=exc.code)
+        msg = _message(cmd, exc, GENERIC_ERROR)
+        return Outcome("error", message=msg, code=exc.code, detail=str(exc))
     except Exception:
         logger.warning("command %s failed", cmd.name, exc_info=True)
         return Outcome("error", message=GENERIC_ERROR)

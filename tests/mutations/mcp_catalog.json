@@ -90,5 +90,33 @@
     "tests": [
       "tests/cloud/public_mcp/test_catalog_commands.py"
     ]
+  },
+  {
+    "label": "(i) the agent adapter drops the CloudError detail",
+    "file": "ee/pocketpaw_ee/agent/mcp_servers/_commands.py",
+    "find": "    if outcome.kind == \"error\" and outcome.detail:\n",
+    "replace": "    if False:\n",
+    "tests": [
+      "tests/cloud/test_mcp_catalog.py"
+    ]
+  },
+  {
+    "label": "(j) the public door shows the CloudError detail",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/server.py",
+    "find": "            return error_result(outcome.message)",
+    "replace": "            return error_result(outcome.detail or outcome.message)",
+    "tests": [
+      "tests/cloud/test_mcp_catalog.py"
+    ]
+  },
+  {
+    "label": "(k) one malformed reply card fails the whole call",
+    "file": "ee/pocketpaw_ee/cloud/growth/social/dto.py",
+    "find": "        if not isinstance(value, dict):\n            return {}\n        return {k: v for k, v in value.items() if k in cls.model_fields and isinstance(v, str)}\n",
+    "replace": "        return value\n",
+    "tests": [
+      "tests/cloud/test_mcp_catalog.py",
+      "tests/cloud/public_mcp/test_catalog_commands.py"
+    ]
   }
 ]

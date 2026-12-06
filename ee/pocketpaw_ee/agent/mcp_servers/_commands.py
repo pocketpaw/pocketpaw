@@ -11,6 +11,8 @@
 #   * ok -> the result as compact JSON text;
 #   * denied -> ``{"ok": false, "denied": true, "code", "message"}`` as a
 #     success, so the agent can explain the refusal;
+#   * a service CloudError -> ``Error: could not run <tool>: <code>: <message>``
+#     (the code is what the agent quotes back);
 #   * anything else -> ``Error: <message>`` with ``is_error``.
 # ``claude_agent_sdk`` is imported lazily, so a missing SDK only disables tools.
 
@@ -80,6 +82,8 @@ async def call_command(cmd: Command, server_name: str, args: Any) -> dict[str, A
         return _json(
             {"ok": False, "denied": True, "code": outcome.code, "message": outcome.message}
         )
+    if outcome.kind == "error" and outcome.detail:
+        return _text(f"Error: could not run {cmd.name}: {outcome.detail}", error=True)
     return _text(f"Error: {outcome.message}", error=True)
 
 
