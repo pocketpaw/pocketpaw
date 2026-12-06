@@ -458,7 +458,11 @@ async def test_sso_does_not_sign_in_another_workspaces_user(env, monkeypatch):
 
     assert resp.status_code == 302
     assert "set-cookie" not in resp.headers, "SSO issued a session for a non-member"
-    assert resp.headers["location"] == "/auth/error?reason=sso.domain_not_verified"
+    # Absolute and into the app's sign-in dialog: a relative target resolves
+    # against the API origin in a split deploy, and the SPA has no /auth/error.
+    assert resp.headers["location"] == (
+        "http://localhost:1420/?auth=signin&auth_error=sso.domain_not_verified"
+    )
     # The account was not attached to the other workspace either.
     assert await _workspaces_of(_ADMIN_EMAIL) == [ws_id]
 

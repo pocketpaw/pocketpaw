@@ -8941,7 +8941,7 @@ under such a domain. `allowed_domains` narrows the verified set and is never
 ownership proof. A provider that sends `email_verified` as anything but true
 is refused; one that omits the claim is accepted, since several enterprise
 providers never send it and the two rules above bound what it can reach.
-Refusals redirect to `/auth/error` with `sso.domain_not_allowed`,
+Refusals redirect to the app's sign-in dialog (`<frontend>/?auth=signin&auth_error=<code>`) with `sso.domain_not_allowed`,
 `sso.domain_not_verified`, `sso.email_not_verified` or `sso.account_inactive`.
 
 Provider access tokens are never stored. Sign-in needs identity, not ongoing
