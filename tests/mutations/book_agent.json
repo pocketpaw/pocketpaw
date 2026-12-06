@@ -11,10 +11,11 @@
   {
     "label": "the tenant filter is dropped — another workspace's book becomes an agent",
     "file": "ee/pocketpaw_ee/cloud/uploads/mongo_store.py",
-    "find": "    async def get_doc_scoped(self, file_id: str, workspace: str) -> FileUpload | None:\n        return await FileUpload.find_one(\n            FileUpload.file_id == file_id,\n            FileUpload.workspace == workspace,",
-    "replace": "    async def get_doc_scoped(self, file_id: str, workspace: str) -> FileUpload | None:\n        return await FileUpload.find_one(\n            FileUpload.file_id == file_id,",
+    "find": "query = [FileUpload.file_id == file_id, FileUpload.workspace == workspace]",
+    "replace": "query = [FileUpload.file_id == file_id]",
     "tests": [
-      "tests/cloud/uploads/test_book_agent.py::test_another_workspaces_file_is_not_found"
+      "tests/cloud/uploads/test_book_agent.py::test_another_workspaces_file_is_not_found",
+      "tests/cloud/uploads/test_kb_prune_on_delete.py::test_delete_event_from_another_workspace_leaves_article"
     ]
   },
   {

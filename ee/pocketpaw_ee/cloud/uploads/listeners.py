@@ -20,6 +20,10 @@
 # the steps that already succeeded in place. Tag and comprehension writes emit
 # `file.updated` so /files refetches the row. A re-index that lands under a new
 # article id removes the old article first: one file, one article.
+#
+# `file.deleted` is subscribed by `prune_deleted_file_knowledge`, which removes
+# the tracked kb article (read off the tombstoned row) so a deleted file stops
+# answering agent searches.
 # Updated 2026-10-01 (CN-3): the comprehension cap claims through the shared
 # `metering.service.try_spend` daily primitive (comprehension_budget is gone).
 """Upload bus subscribers.
@@ -38,7 +42,7 @@ from pathlib import Path
 
 from pocketpaw_ee.cloud._core.realtime.bus import get_bus
 from pocketpaw_ee.cloud._core.realtime.emit import emit
-from pocketpaw_ee.cloud._core.realtime.events import Event, FileReady
+from pocketpaw_ee.cloud._core.realtime.events import Event, FileDeleted, FileReady
 from pocketpaw_ee.cloud.extraction.adapter import ExtractionResult
 from pocketpaw_ee.cloud.uploads.extracted_text import persist_extracted_text
 from pocketpaw_ee.cloud.uploads.resolver import materialize_to_local_path
@@ -796,6 +800,46 @@ def _resolve_adapter():
         return None
 
 
+async def prune_deleted_file_knowledge(event: Event) -> None:
+    """``file.deleted`` subscriber: remove the kb article indexed from the file.
+
+    Without it a deleted file stays searchable by agents. The service tombstones
+    the row before emitting, so the tracked article is read with
+    ``include_deleted``; the workspace filter still applies, so an event can only
+    reach its own workspace's row. A file that was never indexed is a no-op.
+    On success the tracking is cleared; on failure it is kept for a re-purge.
+    """
+    data = event.data or {}
+    workspace_id, file_id = data.get("workspace_id"), data.get("file_id")
+    if not workspace_id or not file_id:
+        return
+    try:
+        from pocketpaw_ee.cloud.agents.knowledge import KnowledgeService
+        from pocketpaw_ee.cloud.uploads.mongo_store import MongoFileStore
+
+        doc = await MongoFileStore().get_doc_scoped(file_id, workspace_id, include_deleted=True)
+        article_id = getattr(doc, "kb_article_id", None)
+        scope = getattr(doc, "kb_scope", None)
+        if not article_id or not scope:
+            return
+        if not await KnowledgeService.remove_article(scope, article_id):
+            logger.error(
+                "kb article %s in scope %s could not be removed after file_id=%s "
+                "was deleted; it stays searchable",
+                article_id,
+                scope,
+                file_id,
+            )
+            return
+        # The editor can revive a tombstone in place; it must not inherit an
+        # article id that no longer exists.
+        doc.kb_article_id = None
+        doc.kb_scope = None
+        await doc.save()
+    except Exception:
+        logger.exception("kb prune failed for deleted file_id=%s", file_id)
+
+
 def register_upload_listeners() -> None:
     """Wire the upload subscribers into the bus.
 
@@ -806,11 +850,13 @@ def register_upload_listeners() -> None:
     """
     bus = get_bus()
     bus.subscribe(FileReady.EVENT_TYPE, schedule_index_uploaded_file)
+    bus.subscribe(FileDeleted.EVENT_TYPE, prune_deleted_file_knowledge)
 
 
 __all__ = [
     "drain_pending_indexing",
     "index_uploaded_file",
+    "prune_deleted_file_knowledge",
     "register_upload_listeners",
     "schedule_index_uploaded_file",
 ]
