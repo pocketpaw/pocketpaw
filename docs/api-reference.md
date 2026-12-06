@@ -11963,9 +11963,7 @@ re-read. Nothing approves a Blueprint unit; the user does that on the Blueprint
 page. Text fetched from the web (the website analysis, a prospect's brief and
 research wherever a tool returns them, hunt preview items) comes back inside an
 `untrusted_web_content` envelope with a note that it is data, not
-instructions. `growth_create_draft` takes no `brand_id`, so a prospect with no
-brand in a workspace with several is refused with a message to give the
-prospect a brand in Paw OS.
+instructions.
 
 Tenancy comes from the chat stream's identity — no tool accepts a
 `workspace_id`, and every schema sets `additionalProperties: false`. The RBAC
@@ -12627,6 +12625,9 @@ argument and no bound brand on this door. The list and write tools take an
 optional `brand_id`: without it a workspace with one brand uses that brand, a
 list covers every brand, and a new row in a workspace with several brands is
 refused with a message asking for a `brand_id` (`growth_get_today` lists them).
+`growth_create_draft` takes no `brand_id` (a draft follows its prospect), so a
+draft for a prospect with no brand in such a workspace is refused with a message
+to give the prospect a brand in Paw OS.
 An unknown or foreign `brand_id` answers "Brand not found.". Summaries carry ids
 and counts only; prospect notes and draft copy appear only in the structured
 content. A hunt's last preview and a prospect's `research_brief` and `research`

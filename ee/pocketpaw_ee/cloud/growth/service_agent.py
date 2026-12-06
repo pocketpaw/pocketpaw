@@ -55,10 +55,6 @@ _AUDIT_DRAFT_SCAN = 1000
 
 NO_BRAND_MESSAGE = "No Growth brand is active. Open Growth and pick a brand, or say which brand."
 NO_BRANDS_MESSAGE = "This workspace has no Growth brand yet. Create one with growth_create_brand."
-UNBRANDED_PROSPECT_MESSAGE = (
-    "That prospect has no Growth brand and this workspace has several, so the "
-    "draft has nowhere to go. Give the prospect a brand in Paw OS, then try again."
-)
 _OTHER_BRAND_MESSAGE = (
     "{what} belongs to another Growth brand, so it was left alone. Switch to "
     "that brand in Growth to work on it."
@@ -481,10 +477,12 @@ async def create_draft(ctx: Any, body: Any) -> dict[str, Any]:
     try:
         brand = await _write_brand(ctx, None, prospect.profile_id)
     except PreconditionFailed as exc:
-        # The tool takes no brand_id, so "say which brand" is not an option here.
+        # Same agent-door text (picking a brand in Growth files it there); its own
+        # code so the public door, which has no bound brand and no brand_id
+        # argument here, says what its caller can do instead.
         if exc.code != "growth.no_brand":
             raise
-        raise PreconditionFailed("growth.unbranded_prospect", UNBRANDED_PROSPECT_MESSAGE) from exc
+        raise PreconditionFailed("growth.unbranded_prospect", NO_BRAND_MESSAGE) from exc
     if brand and prospect.profile_id and prospect.profile_id != brand:
         raise ConflictError("growth.other_brand", _OTHER_BRAND_MESSAGE.format(what="That prospect"))
     request = _dto(
