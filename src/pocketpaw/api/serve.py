@@ -127,15 +127,16 @@ def create_api_app():
 
     # --- Access log (outermost, opt-in) ----------------------------------
     # When POCKETPAW_ACCESS_LOG_PATH is set, append one nginx-combined line per
-    # request so shield's CrowdSec can detect probing. Added LAST so it wraps
-    # every other layer and records the final status. Recording the REAL client
-    # IP (CF-Connecting-IP / X-Forwarded-For) matters — the deploy sits behind
-    # Cloudflare + Traefik, so logging the proxy IP would make CrowdSec ban the
-    # proxy. When the path is unset the middleware is NOT added — default
-    # deploys are byte-for-byte unchanged.
+    # request for paw-shield's CrowdSec. Added LAST so it wraps every other layer
+    # and records the final status. The logged IP is the ASGI peer, which uvicorn
+    # has already resolved from X-Forwarded-For for peers in FORWARDED_ALLOW_IPS;
+    # see api/access_log.py. Unset path -> no middleware at all.
+    from pocketpaw.config import Settings
+
     try:
         _access_log_path = Settings.load().access_log_path
     except Exception:
+        logger.warning("could not read access_log_path; access log disabled", exc_info=True)
         _access_log_path = None
     if _access_log_path:
         from pocketpaw.api.access_log import AccessLogMiddleware

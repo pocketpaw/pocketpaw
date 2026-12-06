@@ -1847,11 +1847,11 @@ class Settings(BaseSettings):
         default=None,
         description=(
             "Filesystem path for an nginx-combined HTTP access log emitted by "
-            "``pocketpaw serve``. When set, one access-log line per request is "
-            "appended here so shield's CrowdSec can detect probing/scanning. The "
-            "real client IP is resolved from CF-Connecting-IP / X-Forwarded-For "
-            "(the deploy sits behind Cloudflare + Traefik) so CrowdSec bans the "
-            "attacker, not the proxy. Unset/empty → no access log is written and "
+            "``pocketpaw serve``. When set, one line per request is appended here "
+            "for shield's CrowdSec. The logged IP is the ASGI peer, never a "
+            "forwarding header: behind a proxy, list the proxy (and Cloudflare's "
+            "ranges, if it fronts the site) in uvicorn's FORWARDED_ALLOW_IPS so "
+            "the peer is the real client. Unset/empty -> no access log and "
             "the middleware is not added (default deploys are unchanged)."
         ),
     )

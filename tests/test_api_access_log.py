@@ -1,15 +1,18 @@
-# Tests for the nginx-combined HTTP access-log middleware (feat/shield-access-log).
+# Tests for the nginx-combined HTTP access-log middleware (pocketpaw serve).
 #
 # Covers:
-#   - real client IP precedence: CF-Connecting-IP → X-Forwarded-For leftmost →
-#     socket peer (request.client.host).
+#   - the logged IP is the ASGI peer (scope["client"]); forwarding headers are
+#     never read here, so a direct caller can't log an innocent IP. Behind a
+#     proxy, uvicorn's ProxyHeadersMiddleware (FORWARDED_ALLOW_IPS) resolves the
+#     peer first; the chain tests wrap the app the same way.
+#   - request fields are escaped nginx-style, so a request can't forge a line.
 #   - the emitted line matches nginx-combined shape (method, path, status, UA).
-#   - default (access_log_path unset) → no file written, middleware NOT added by
-#     create_api_app().
+#   - default (access_log_path unset) -> middleware NOT added by create_api_app().
 #
-# The IP/format cases mount AccessLogMiddleware on a minimal FastAPI app (fast,
-# focused) via FastAPI's TestClient. The wiring cases exercise create_api_app()
-# with Settings.load patched, since the middleware is opt-in at build time.
+# The IP/format cases mount AccessLogMiddleware on a minimal FastAPI app via
+# TestClient (peer host "testclient"). The wiring cases exercise
+# create_api_app() with Settings.load patched, since the middleware is opt-in
+# at build time.
 
 import re
 
@@ -17,7 +20,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from pocketpaw.api.access_log import AccessLogMiddleware, _resolve_client_ip
+from pocketpaw.api.access_log import AccessLogMiddleware
 
 # nginx-combined:
 #   <ip> - - [<time>] "<METHOD> <path> HTTP/<ver>" <status> <bytes> "<ref>" "<ua>"
@@ -51,11 +54,16 @@ def _read_last_line(path):
 
 
 # ---------------------------------------------------------------------------
-# Real client IP precedence
+# Client IP: the ASGI peer, never a request header
 # ---------------------------------------------------------------------------
 
 
-def test_cf_connecting_ip_wins(logged_app):
+def test_spoofed_forwarding_headers_are_ignored(logged_app):
+    """A direct client can't put someone else's IP in the log.
+
+    If CF-Connecting-IP / X-Forwarded-For were read here, any caller could
+    name an innocent address and CrowdSec would ban it.
+    """
     app, log_file = logged_app
     client = TestClient(app)
     resp = client.get(
@@ -63,31 +71,17 @@ def test_cf_connecting_ip_wins(logged_app):
         headers={
             "CF-Connecting-IP": "203.0.113.9",
             "X-Forwarded-For": "198.51.100.7, 10.0.0.1",
-            "User-Agent": "probe/1.0",
         },
     )
     assert resp.status_code == 200
     m = _COMBINED_RE.match(_read_last_line(log_file))
     assert m is not None
-    assert m.group("ip") == "203.0.113.9"
-
-
-def test_x_forwarded_for_leftmost_when_no_cf(logged_app):
-    app, log_file = logged_app
-    client = TestClient(app)
-    resp = client.get(
-        "/hello",
-        headers={"X-Forwarded-For": "198.51.100.7, 10.0.0.1"},
-    )
-    assert resp.status_code == 200
-    m = _COMBINED_RE.match(_read_last_line(log_file))
-    assert m is not None
-    assert m.group("ip") == "198.51.100.7"
+    # TestClient's peer is "testclient"; neither header value may appear.
+    assert m.group("ip") == "testclient"
 
 
 def test_peer_ip_when_no_proxy_headers(logged_app):
     app, log_file = logged_app
-    # TestClient sets request.client.host to "testclient".
     client = TestClient(app)
     resp = client.get("/hello")
     assert resp.status_code == 200
@@ -96,15 +90,77 @@ def test_peer_ip_when_no_proxy_headers(logged_app):
     assert m.group("ip") == "testclient"
 
 
-def test_resolve_client_ip_precedence_unit():
-    """Direct unit test of the precedence helper."""
-    cf = (b"cf-connecting-ip", b"203.0.113.9")
-    xff = (b"x-forwarded-for", b"198.51.100.7, 10.0.0.1")
-    assert _resolve_client_ip([cf, xff], "peer") == "203.0.113.9"
-    assert _resolve_client_ip([xff], "peer") == "198.51.100.7"
-    assert _resolve_client_ip([], "peer") == "peer"
-    # Empty header values fall through to the next source.
-    assert _resolve_client_ip([(b"cf-connecting-ip", b"  ")], "peer") == "peer"
+def _behind_uvicorn_proxy_headers(app, trusted):
+    """Wrap ``app`` the way ``uvicorn.run`` does (proxy_headers=True and
+    ``FORWARDED_ALLOW_IPS`` as the trusted list)."""
+    from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+
+    return ProxyHeadersMiddleware(app, trusted_hosts=trusted)
+
+
+def test_real_client_ip_from_trusted_proxy_chain(logged_app):
+    """Behind a trusted proxy, the logged IP is the first untrusted XFF hop
+    counted from the right, so a client-supplied leftmost entry is ignored."""
+    app, log_file = logged_app
+    client = TestClient(_behind_uvicorn_proxy_headers(app, "testclient,10.0.0.0/8"))
+    resp = client.get(
+        "/hello",
+        # client forged "6.6.6.6"; the proxy appended the real client 198.51.100.7
+        # and an internal hop 10.0.0.5.
+        headers={"X-Forwarded-For": "6.6.6.6, 198.51.100.7, 10.0.0.5"},
+    )
+    assert resp.status_code == 200
+    m = _COMBINED_RE.match(_read_last_line(log_file))
+    assert m is not None
+    assert m.group("ip") == "198.51.100.7"
+
+
+def test_untrusted_peer_cannot_use_forwarded_for(logged_app):
+    """A peer outside FORWARDED_ALLOW_IPS gets logged as itself."""
+    app, log_file = logged_app
+    client = TestClient(_behind_uvicorn_proxy_headers(app, "10.0.0.0/8"))
+    resp = client.get("/hello", headers={"X-Forwarded-For": "198.51.100.7"})
+    assert resp.status_code == 200
+    m = _COMBINED_RE.match(_read_last_line(log_file))
+    assert m is not None
+    assert m.group("ip") == "testclient"
+
+
+# ---------------------------------------------------------------------------
+# Log-line forgery: request fields are escaped, one request = one line
+# ---------------------------------------------------------------------------
+
+
+def test_encoded_newline_in_path_cannot_forge_a_line(logged_app):
+    app, log_file = logged_app
+    client = TestClient(app)
+    forged = "/x%0A6.6.6.6%20-%20-%20[01/Jan/2026:00:00:00%20+0000]%20%22GET%20/wp-login.php"
+    client.get(forged)
+    lines = log_file.read_text().splitlines()
+    assert len(lines) == 1, lines
+    m = _COMBINED_RE.match(lines[0])
+    assert m is not None, lines[0]
+    assert m.group("ip") == "testclient"
+
+
+def test_quotes_and_control_chars_in_headers_are_escaped(logged_app):
+    app, log_file = logged_app
+    client = TestClient(app)
+    client.get(
+        "/hello",
+        headers={
+            "User-Agent": 'evil" 200 0 "-" "x',
+            "Referer": "a\\b\tc",
+        },
+    )
+    lines = log_file.read_text().splitlines()
+    assert len(lines) == 1, lines
+    m = _COMBINED_RE.match(lines[0])
+    assert m is not None, lines[0]
+    assert m.group("status") == "200"
+    assert '"' not in m.group("ua")
+    assert "\\x22" in m.group("ua")
+    assert "\t" not in m.group("referer")
 
 
 # ---------------------------------------------------------------------------
@@ -216,3 +272,20 @@ def test_middleware_present_when_path_set(monkeypatch, tmp_path):
 
     app = create_api_app()
     assert _has_access_log_middleware(app)
+
+
+def test_unhandled_exception_logs_500(tmp_path):
+    """A crash before any response is still a parseable line with status 500."""
+    log_file = tmp_path / "access.log"
+    app = FastAPI()
+
+    @app.get("/boom")
+    async def boom():
+        raise RuntimeError("boom")
+
+    app.add_middleware(AccessLogMiddleware, log_path=str(log_file))
+    client = TestClient(app, raise_server_exceptions=False)
+    client.get("/boom")
+    m = _COMBINED_RE.match(_read_last_line(log_file))
+    assert m is not None
+    assert m.group("status") == "500"
