@@ -1449,10 +1449,9 @@ class GetTodayRequest(BaseModel):
     brand_id: str | None = None
 
 
+# One suggested reply card. Every field defaults, so a bad card reaches the service
+# and comes back in ``rejected`` with a reason.
 class ReplyCardIn(BaseModel):
-    """One suggested reply card. Every field defaults, so a bad card reaches the
-    service and comes back in ``rejected`` with a reason."""
-
     post_url: str = Field("", description="https://x.com/<handle>/status/<id>")
     author: str = Field("", description="The post author's X handle. Required.")
     gist: str = Field("", description="What the post says, in plain text. Required.")

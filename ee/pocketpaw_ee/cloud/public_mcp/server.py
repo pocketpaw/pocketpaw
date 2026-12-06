@@ -1,4 +1,4 @@
-# The public MCP server: a FastMCP tool registry served over stateless
+# The Paw OS public MCP server: a FastMCP tool registry served over stateless
 # streamable HTTP, behind the bearer checks in ``auth``.
 #
 # ``PublicMcpDispatch`` is an outermost ASGI layer (installed by ``mount_cloud``
@@ -7,28 +7,26 @@
 # AuthMiddleware's bare 401 never replaces the RFC 9728 challenge; every other
 # request passes through untouched. Because it sits outside the core stack it
 # carries its own limits, applied in this order after the bearer check:
-#   * ``GET /mcp`` -> 405. Responses are stateless JSON, so there is no SSE stream
-#     to open (the SDK would otherwise hold a stream that can never carry data).
-#   * a per-caller rate limit (user, workspace, client), ``POCKETPAW_PUBLIC_MCP_RATE_PER_MIN``
-#     (default 60) -> 429;
-#   * a request body cap, ``POCKETPAW_PUBLIC_MCP_MAX_BODY_BYTES`` (default 1 MB) -> 413,
-#     enforced while reading, before the SDK sees the body;
-#   * per-tool scopes: a ``tools/call`` of a tool (``TOOL_SCOPES``) without its
-#     scope -> 403 naming the scope. ``list_sites`` / ``get_site`` / ``open_in_paw_os``
-#     need ``sites:read``, ``create_site`` / ``edit_site`` ``sites:write``,
-#     ``publish_site`` ``sites:publish``, ``growth_get_today`` ``growth:read``,
-#     ``growth_add_reply_cards`` and ``growth_update_watch_list`` ``growth:write``.
-#     The bearer check lets in ``sites:read`` or ``growth:read``.
-# Inside a tool call, ``_call`` re-checks the scope, then ``limits.check`` (create,
-# edit and watch-list counts on the shared daily meter; publish counts itself after
-# its site lookup) answers an over-limit call with a tool error saying when to retry.
-# No CORS: callers are server-side MCP clients, so ``OPTIONS /mcp`` gets no
-# ``Access-Control-*`` headers (a browser-based client cannot connect; deliberate).
-#
-# Every ``tools/call`` (including an unknown tool or bad arguments) writes one
-# audit record through the canonical ``agent.mcp_servers._audit`` helper, so the
-# workspace owner sees third-party reads and writes, plus one audit-logger line. Records carry
-# tool, workspace, user, cleaned client id and ok/error; never arguments or tokens.
+#   * ``GET /mcp`` -> 405. Responses are stateless JSON, so there is no SSE stream.
+#   * a per-caller rate limit (user, workspace, client),
+#     ``POCKETPAW_PUBLIC_MCP_RATE_PER_MIN`` (default 60) -> 429;
+#   * a request body cap, ``POCKETPAW_PUBLIC_MCP_MAX_BODY_BYTES`` (default 1 MB)
+#     -> 413, enforced while reading, before the SDK sees the body;
+#   * per-tool scopes: a ``tools/call`` of a tool without its ``TOOL_SCOPES``
+#     scope -> 403 naming the scope.
+# Two kinds of tool. The sites tools are hand-written (``tools/*.py``) and run
+# through ``_call``: scope re-check, then ``limits.check`` for ``PRECHECKED``.
+# Catalog commands (``cloud.catalog.for_door("public")``) are registered by
+# ``_register_commands`` from their one declaration: the input schema is
+# ``command_schema`` (FastMCP validates flat arguments against the command's
+# request model), the hints come from the effect, and the call runs
+# ``run_command`` with the token's scopes and ``limits.claim`` on the declared
+# limit, so the limit is claimed once. ``tools/list`` is sorted by name.
+# No CORS: callers are server-side MCP clients. Every ``tools/call`` (including
+# an unknown tool or bad arguments) writes one audit record through
+# ``agent.mcp_servers._audit`` in ``_AuditedMcp``, plus one audit-logger line;
+# records carry tool, workspace, user, cleaned client id and ok/error, never
+# arguments or tokens.
 
 from __future__ import annotations
 
@@ -43,12 +41,16 @@ from functools import lru_cache
 from typing import Any
 
 from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.fastmcp.tools.base import Tool
+from mcp.server.fastmcp.utilities.func_metadata import ArgModelBase, FuncMetadata
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.types import CallToolResult
 from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from pocketpaw_ee.cloud import catalog
+from pocketpaw_ee.cloud._core.commands import Command, command_schema, hints, run_command
 from pocketpaw_ee.cloud.public_mcp import limits
 from pocketpaw_ee.cloud.public_mcp.auth import (
     PRM_PATH,
@@ -58,14 +60,11 @@ from pocketpaw_ee.cloud.public_mcp.auth import (
     protected_resource_metadata,
     refuse,
 )
-from pocketpaw_ee.cloud.public_mcp.results import clean, error_result
+from pocketpaw_ee.cloud.public_mcp.results import clean, error_result, tool_result
 from pocketpaw_ee.cloud.public_mcp.tools import (
     create_site,
     edit_site,
     get_site,
-    growth_add_reply_cards,
-    growth_get_today,
-    growth_update_watch_list,
     list_sites,
     open_in_paw_os,
     publish_site,
@@ -75,8 +74,8 @@ logger = logging.getLogger(__name__)
 audit_logger = logging.getLogger("pocketpaw_ee.cloud.public_mcp.audit")
 
 MCP_PATHS = ("/mcp", "/mcp/")
-# The scope each tool needs. The endpoint opens to ``sites:read`` or
-# ``growth:read``, so every tool names its own, reads included.
+# The scope each tool needs. The endpoint opens to any read scope
+# (``auth.ENDPOINT_SCOPES``), so every tool names its own, reads included.
 TOOL_SCOPES = {
     "list_sites": "sites:read",
     "get_site": "sites:read",
@@ -84,9 +83,7 @@ TOOL_SCOPES = {
     "create_site": "sites:write",
     "edit_site": "sites:write",
     "publish_site": "sites:publish",
-    "growth_get_today": "growth:read",
-    "growth_add_reply_cards": "growth:write",
-    "growth_update_watch_list": "growth:write",
+    **{cmd.name: cmd.scope for cmd in catalog.for_door("public")},
 }
 SCOPE_KEY = "public_mcp"
 TOOL_SERVER = "public_mcp"
@@ -136,6 +133,9 @@ class _AuditedMcp(FastMCP):
     """FastMCP whose every ``tools/call`` leaves one audit record, including
     calls the SDK rejects before a tool runs (unknown name, bad arguments)."""
 
+    async def list_tools(self) -> list[Any]:
+        return sorted(await super().list_tools(), key=lambda t: t.name)
+
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
         pctx = _context_of(self.get_context())
         ok = False
@@ -166,12 +166,62 @@ async def _call(
         return error_result("Something went wrong. Try again.")
 
 
+def _command_runner(cmd: Command) -> Callable[..., Awaitable[CallToolResult]]:
+    async def run(ctx: Context, **arguments: Any) -> CallToolResult:
+        from datetime import UTC, datetime
+
+        from pocketpaw_ee.cloud._core.context import RequestContext, ScopeKind
+
+        pctx = _context_of(ctx)
+        if pctx is None:
+            return error_result("Not signed in.")
+        request = RequestContext(
+            user_id=pctx.user_id,
+            workspace_id=pctx.workspace_id,
+            request_id=f"public-mcp-{cmd.surface}",
+            scope=ScopeKind.WORKSPACE,
+            started_at=datetime.now(UTC),
+        )
+        outcome = await run_command(
+            cmd,
+            request,
+            arguments,
+            scopes=pctx.scopes,
+            limit_check=lambda limit: limits.claim(pctx, limit),
+        )
+        if outcome.kind == "ok":
+            return tool_result(cmd.summary(outcome.data or {}), outcome.data or {})
+        return error_result(outcome.message)
+
+    return run
+
+
+def _register_commands(mcp: FastMCP, commands: tuple[Command, ...]) -> None:
+    """Register catalog commands from their declarations. FastMCP's own
+    ``mcp.tool`` builds the schema from a signature; here the arguments model IS
+    the command's request model, so ``tools/list`` shows its flat fields and
+    FastMCP validates against it."""
+    for cmd in commands:
+        args = type(f"{cmd.name}Arguments", (cmd.input, ArgModelBase), {})
+        mcp._tool_manager._tools[cmd.name] = Tool(
+            fn=_command_runner(cmd),
+            name=cmd.name,
+            title=cmd.title,
+            description=cmd.description,
+            parameters=command_schema(cmd),
+            fn_metadata=FuncMetadata(arg_model=args),
+            is_async=True,
+            context_kwarg="ctx",
+            annotations=hints(cmd.effect),
+        )
+
+
 @lru_cache(maxsize=1)
 def build_mcp() -> FastMCP:
-    mcp = _AuditedMcp(name="Paw Sites")
-    tools = (list_sites, get_site, open_in_paw_os, create_site, edit_site, publish_site)
-    for tool in (*tools, growth_get_today, growth_add_reply_cards, growth_update_watch_list):
+    mcp = _AuditedMcp(name="Paw OS")
+    for tool in (list_sites, get_site, open_in_paw_os, create_site, edit_site, publish_site):
         tool.register(mcp, _call)
+    _register_commands(mcp, catalog.for_door("public"))
     return mcp
 
 

@@ -3,10 +3,11 @@
 # A caller presents a ``ppat_`` access token from our OAuth server. It is accepted
 # only when the stored record is live, was issued FOR this resource
 # (``record.resource == mcp_resource_url()``), names a user, and carries the scope
-# the endpoint needs (``sites:read`` or ``growth:read``; a refusal names
-# ``sites:read``). Fields the OAuth server adds later (``resource``, ``scopes``,
-# ``user_id``, ``workspace_id``) are read defensively in ``_claims`` and nowhere
-# else. The workspace is the token's ``workspace_id`` or the user's current one,
+# the endpoint needs (any read scope in ``ENDPOINT_SCOPES``; a refusal names
+# ``sites:read``). The scope lists are the sites scopes plus the catalog's
+# (``catalog.public_scopes()``). Fields the OAuth server adds later (``resource``,
+# ``scopes``, ``user_id``, ``workspace_id``) are read defensively in ``_claims``
+# and nowhere else. The workspace is the token's ``workspace_id`` or the user's current one,
 # and either way the user must be active and still a member (checked through the
 # auth service on every request). Refusals are 401 (with the RFC 9728
 # ``resource_metadata`` challenge) or 403 naming the missing scope, each logged to
@@ -21,6 +22,7 @@ from typing import Any
 
 from starlette.responses import JSONResponse
 
+from pocketpaw_ee.cloud import catalog
 from pocketpaw_ee.cloud._core.public_url import public_base_url
 from pocketpaw_ee.cloud.public_mcp.results import clean
 
@@ -28,9 +30,13 @@ logger = logging.getLogger(__name__)
 audit_logger = logging.getLogger("pocketpaw_ee.cloud.public_mcp.audit")
 
 SCOPE_READ = "sites:read"
+SITES_SCOPES = ("sites:read", "sites:write", "sites:publish")
 # Any one of these opens the endpoint; each tool then needs its own (server.TOOL_SCOPES).
-ENDPOINT_SCOPES = frozenset({"sites:read", "growth:read"})
-SCOPES_SUPPORTED = ["sites:read", "sites:write", "sites:publish", "growth:read", "growth:write"]
+ENDPOINT_SCOPES = frozenset(
+    {SCOPE_READ}
+    | {cmd.scope for cmd in catalog.for_door("public") if cmd.effect == "read" and cmd.scope}
+)
+SCOPES_SUPPORTED = [*SITES_SCOPES, *sorted(catalog.public_scopes())]
 PRM_PATH = "/.well-known/oauth-protected-resource/mcp"
 
 
@@ -50,7 +56,7 @@ def protected_resource_metadata() -> dict[str, Any]:
         "authorization_servers": [public_base_url()],
         "scopes_supported": SCOPES_SUPPORTED,
         "bearer_methods_supported": ["header"],
-        "resource_name": "Paw Sites",
+        "resource_name": "Paw OS",
     }
 
 

@@ -398,7 +398,7 @@ async def test_protected_resource_metadata(oauth):
             "growth:write",
         ],
         "bearer_methods_supported": ["header"],
-        "resource_name": "Paw Sites",
+        "resource_name": "Paw OS",
     }
 
 
