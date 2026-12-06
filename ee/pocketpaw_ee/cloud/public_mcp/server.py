@@ -156,7 +156,7 @@ async def _call(
         return await fn(pctx)
     except Exception:
         logger.warning("public mcp tool %s failed", name, exc_info=True)
-        return error_result("Something went wrong with your sites. Try again.")
+        return error_result("Something went wrong. Try again.")
 
 
 @lru_cache(maxsize=1)

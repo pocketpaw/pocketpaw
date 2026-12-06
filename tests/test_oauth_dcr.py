@@ -246,6 +246,33 @@ class TestUntrustedGates:
         assert page.status_code == 200
         assert 'name="scope" value="sites:read sites:write sites:publish"' in page.text
 
+    def test_growth_scopes_can_be_asked_for_by_name(self, owner):
+        cid = _register(owner).json()["client_id"]
+        page = _authorize(owner, cid, scope="sites:read growth:read")
+        assert page.status_code == 200, page.text
+        assert "Read your Growth brands and reply cards" in page.text
+        assert 'name="scope" value="sites:read growth:read"' in page.text
+        form = {
+            k: re.search(rf'name="{k}" value="([^"]*)"', page.text).group(1)
+            for k in (
+                "csrf_token",
+                "client_id",
+                "redirect_uri",
+                "scope",
+                "code_challenge",
+                "code_challenge_method",
+                "state",
+                "resource",
+            )
+        }
+        r = owner.post(
+            "/api/v1/oauth/authorize/consent",
+            data={**form, "action": "allow"},
+            follow_redirects=False,
+        )
+        assert r.status_code == 302
+        assert "code=" in r.headers["location"], r.headers["location"]
+
     def test_missing_resource_refused_even_for_owner(self, owner):
         cid = _register(owner).json()["client_id"]
         assert _authorize(owner, cid, resource=None).status_code == 403
