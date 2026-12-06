@@ -9036,8 +9036,9 @@ one of two ways. The discovery document advertises both
   `client_secret`. Good documents are cached for an hour per process.
 
 Both kinds are untrusted, whoever consents (the owner included): `resource` is
-required and must be `<issuer>/mcp`, only `sites:*` scopes are allowed, a
-missing `scope` means `sites:read sites:write sites:publish`, and the consent
+required and must be `<issuer>/mcp`, only `sites:*` and `growth:*` scopes are
+allowed, a missing `scope` means `sites:read sites:write sites:publish` (the
+Growth scopes are granted only when asked for by name), and the consent
 page marks the app as unverified and names the redirect host (registered
 clients) or the document's domain (metadata-document clients). The token endpoint does not look the client
 up again: codes and refresh tokens are bound to the client they were issued to,
@@ -9062,7 +9063,7 @@ or 422 for a body that fails validation.
 `grant_types_supported: ["authorization_code", "refresh_token"]`,
 `code_challenge_methods_supported: ["S256"]`,
 `token_endpoint_auth_methods_supported: ["none"]`,
-`scopes_supported: ["sites:read", "sites:write", "sites:publish"]` and
+`scopes_supported: ["sites:read", "sites:write", "sites:publish", "growth:read", "growth:write"]` and
 `authorization_response_iss_parameter_supported: true`. The issuer is
 `POCKETPAW_PUBLIC_BASE_URL` (trimmed, no trailing slash), falling back to the
 `POCKETPAW_PUBLIC_BASE_URL` default (`http://localhost:8888`), the same value as
@@ -9092,7 +9093,9 @@ do not echo `resource`.
 
 **Scopes.** `scope` is space-separated. Any scope the client is not registered
 for is refused with `invalid_scope`. `sites:read`, `sites:write` and
-`sites:publish` are the scopes for third-party Paw Sites clients; the
+`sites:publish` are the scopes for third-party Paw Sites clients, and
+`growth:read` ("Read your Growth brands and reply cards" on the consent page)
+and `growth:write` ("Add reply cards and edit who you watch") the Growth ones; the
 `pocketpaw-desktop` client keeps its own list (`chat`, `sessions`,
 `settings:read`, `settings:write`, `channels`, `memory`, `admin`) and cannot ask
 for `sites:*`.
@@ -11860,6 +11863,7 @@ procedure it follows for "analyze my project" and "audit my growth".
 | `growth_update_icp` | `growth.write` | Reword or resize a hunt (`name`, `criteria`, `geography`, `exclusions`, `max_per_run`). No `cadence`, no `status` |
 | `growth_file_icp_preview` | `growth.write` | `POST /icps/{id}/preview/file`: file the last preview's new rows; `{filed, skipped}` |
 | `growth_list_brands` | `growth.read` | The workspace's brands and which one is active this turn |
+| `growth_get_today` | `growth.read` | Brands, and for `brand_id` (or the only brand) its X watch list, today's reply cards and the last 14 days' `recent_target_post_ids`. Same input and result as the public MCP tool of that name; takes an explicit `brand_id`, not the active brand |
 | `growth_create_brand` | `growth.write` | New brand (`company_name`, `website`). Never made active: the result says to switch Growth to it, unless it is the workspace's first brand |
 | `growth_analyze_website` | `growth.write` | Run the website scan on the active brand (optionally setting `website` first) |
 | `growth_get_blueprint` | `growth.read` | Units with their current body and the `base_version` / `base_rev` to save against, approval state, play catalog |
@@ -12535,7 +12539,7 @@ without the field, is refused.
 {
   "resource": "https://api.pocketpaw.xyz/mcp",
   "authorization_servers": ["https://api.pocketpaw.xyz"],
-  "scopes_supported": ["sites:read", "sites:write", "sites:publish"],
+  "scopes_supported": ["sites:read", "sites:write", "sites:publish", "growth:read", "growth:write"],
   "bearer_methods_supported": ["header"],
   "resource_name": "Paw Sites"
 }
@@ -12547,8 +12551,12 @@ without the field, is refused.
   with `WWW-Authenticate: Bearer resource_metadata="<base>/.well-known/oauth-protected-resource/mcp", scope="sites:read"`.
 - A valid token without the needed scope: `403`, body
   `{"error": "insufficient_scope", "scope": "sites:read", ...}`. Every request
-  needs `sites:read`; a `tools/call` of `create_site` or `edit_site` also needs
-  `sites:write`, and `publish_site` needs `sites:publish` (the 403 names it).
+  needs `sites:read` or `growth:read` (the 403 names `sites:read`); then each
+  `tools/call` needs its tool's scope: `list_sites`, `get_site` and
+  `open_in_paw_os` need `sites:read`, `create_site` and `edit_site`
+  `sites:write`, `publish_site` `sites:publish`, and `growth_get_today`
+  `growth:read` (the 403 names it). `growth:write` is reserved for the Growth
+  write tools and opens nothing yet.
 - The token's user is inactive or no longer a member of the workspace: `401`.
 - `GET /mcp`: `405` (`Allow: POST`). Responses are stateless JSON; there is no
   SSE stream.
@@ -12653,6 +12661,43 @@ limit, a build already running, the pre-publish checks) answers one plain senten
 and, for the first three, the Paw OS billing link
 (`POCKETPAW_FRONTEND_BASE_URL/settings/billing`). Error codes, raw messages and
 stack text are never returned. Image and video generation is not exposed.
+
+**Growth tool.** `growth_get_today` needs `growth:read` and the caller's
+`growth.read` workspace permission (members and up). It is read-only
+(`readOnlyHint: true`, `destructiveHint: false`, `openWorldHint: false`); nothing
+in it posts, sends or approves. The workspace is the token's; there is no
+`workspace_id` argument.
+
+| Argument | Meaning |
+|----------|---------|
+| `brand_id` (optional) | A Growth brand (social profile) id in the token's workspace |
+
+Structured content always has `brands: [{id, name}]` (unarchived brands, oldest
+first). With `brand_id`, or when the workspace has exactly one brand, it also has:
+
+```json
+{
+  "brand": {
+    "id": "...",
+    "name": "Bakery",
+    "watch": {"handles": ["levelsio"], "searches": ["sourdough"], "cards_per_day": 15},
+    "today": [{"target_url": "https://x.com/...", "author": "...", "status": "new", "origin": "cloud"}],
+    "recent_target_post_ids": ["1890..."]
+  }
+}
+```
+
+`today` is the brand's reply cards created since 00:00 UTC, newest first;
+`status` is `new`, `posted` or `skipped`; `origin` is `cloud` for every card
+today. `recent_target_post_ids` is the `target_post_id` of every card created in
+the last 14 days, so a caller can skip posts that already have a card. Several
+brands and no `brand_id` returns only `brands` plus a `note` asking for a
+`brand_id`. A brand in another workspace, or an unknown id, answers "Brand not
+found." with `isError: true`; a user without `growth.read` gets a plain
+permission error. PocketPaw's own agents get the same input and result from
+`growth_get_today` on the in-process `pocketpaw_growth` server. Both doors read
+through `growth.social.service.get_today_for_agent`, which checks `growth.read`
+itself.
 
 Every `tools/call`, including an unknown tool or bad arguments, is recorded
 through the workspace audit (`workspace.agent.tool_executed`, tool server
