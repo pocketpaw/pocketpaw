@@ -11870,6 +11870,7 @@ procedure it follows for "analyze my project" and "audit my growth".
 | `growth_list_brands` | `growth.read` | The workspace's brands and which one is active this turn |
 | `growth_get_today` | `growth.read` | Brands, and for `brand_id` (or the only brand) its X watch list, today's reply cards and the last 14 days' `recent_target_post_ids`. Same input and result as the public MCP tool of that name; takes an explicit `brand_id`, not the active brand |
 | `growth_add_reply_cards` | `growth.write` | Add reply cards (`origin: agent`, status `new`) to `brand_id`. Same input, result, rejection reasons and caps as the public MCP tool of that name. Never posts |
+| `growth_update_watch_list` | `growth.write` | Add or remove the X handles and saved searches `brand_id` watches for reply cards. Same input, result and caps as the public MCP tool of that name, without its hourly rate limit. Never posts |
 | `growth_create_brand` | `growth.write` | New brand (`company_name`, `website`). Never made active: the result says to switch Growth to it, unless it is the workspace's first brand |
 | `growth_analyze_website` | `growth.write` | Run the website scan on the active brand (optionally setting `website` first) |
 | `growth_get_blueprint` | `growth.read` | Units with their current body and the `base_version` / `base_rev` to save against, approval state, play catalog |
@@ -12561,7 +12562,8 @@ without the field, is refused.
   `tools/call` needs its tool's scope: `list_sites`, `get_site` and
   `open_in_paw_os` need `sites:read`, `create_site` and `edit_site`
   `sites:write`, `publish_site` `sites:publish`, `growth_get_today`
-  `growth:read`, and `growth_add_reply_cards` `growth:write` (the 403 names it).
+  `growth:read`, and `growth_add_reply_cards` and `growth_update_watch_list`
+  `growth:write` (the 403 names it).
   A token with `growth:write` but neither read scope cannot open the endpoint.
 - The token's user is inactive or no longer a member of the workspace: `401`.
 - `GET /mcp`: `405` (`Allow: POST`). Responses are stateless JSON; there is no
@@ -12576,8 +12578,9 @@ without the field, is refused.
   `create_site` 5 per UTC hour and 20 per UTC day per caller (user, workspace,
   client), plus 20 per UTC day per user and workspace across every client;
   `edit_site` 20 per UTC hour per user and workspace; `publish_site` 10 per UTC
-  day per workspace, counted only once the site id is found. The caps are fixed
-  in `public_mcp/limits.py`.
+  day per workspace, counted only once the site id is found;
+  `growth_update_watch_list` 10 per UTC hour per caller. The caps are fixed in
+  `public_mcp/limits.py`.
 
 The endpoint sends no CORS headers: it is for server-side MCP clients.
 
@@ -12747,6 +12750,43 @@ A brand in another workspace, or an unknown id, answers "Brand not found." with
 PocketPaw's own agents get the same tool, input and result on the in-process
 `pocketpaw_growth` server. Both doors write through
 `growth.social.service.add_agent_reply_cards`, which checks `growth.write` itself.
+
+**`growth_update_watch_list`** loads X handles and saved X searches into a brand's
+reply-card watch list (the `watch` block `growth_get_today` returns), or drops
+some, in one call. It needs `growth:write` and the caller's `growth.write`
+workspace permission. Annotations: `readOnlyHint: false`, `destructiveHint: true`
+(a remove drops saved entries, as `edit_site` rewrites a draft),
+`openWorldHint: false`. Nothing posts.
+
+| Argument | Meaning |
+|----------|---------|
+| `brand_id` | A Growth brand id in the token's workspace |
+| `add_handles` (optional) | X handles to watch; a leading `@` is fine |
+| `remove_handles` (optional) | X handles to stop watching |
+| `add_searches` (optional) | Saved X searches to add |
+| `remove_searches` (optional) | Saved X searches to drop |
+
+Removes apply first, then adds, appended after the kept entries in the order
+given; an entry already on the list is skipped. Handles are trimmed, lose a
+leading `@`, must be 1 to 15 of `A-Z`, `a-z`, `0-9`, `_`, are stored lowercase
+and compared ignoring case (a handle saved earlier in another case keeps its
+case). Searches are trimmed, compared exactly and at most 200 characters; an
+empty one is ignored. The caps are the profile settings' own: 50 handles and 5
+searches.
+
+Result: `{"handles": [...], "searches": [...], "over_cap": [...], "invalid": [...]}`,
+after a plain line such as "Watching 46 handles and 3 searches; 4 over the cap."
+`handles` and `searches` are the lists after the change. `over_cap` lists the adds
+that would have passed a cap; `invalid` lists the entries that are not an X
+handle, a search over 200 characters, or not a string. Neither is saved. On the
+public door a caller (user, workspace, client) gets 10 calls per UTC hour; the
+next answers with a tool error saying when to retry. A brand in another
+workspace, an unknown id or an empty `brand_id` answers "Brand not found." with
+`isError: true`; a user without `growth.write` gets a plain permission error.
+PocketPaw's own agents get the same tool, input and result on the in-process
+`pocketpaw_growth` server, with no rate limit. Both doors write through
+`growth.social.service.update_agent_watch_list`, which checks `growth.write`
+itself.
 
 Every `tools/call`, including an unknown tool or bad arguments, is recorded
 through the workspace audit (`workspace.agent.tool_executed`, tool server
