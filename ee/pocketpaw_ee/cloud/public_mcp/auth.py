@@ -22,6 +22,7 @@ from typing import Any
 
 from starlette.responses import JSONResponse
 
+from pocketpaw.api.oauth2.models import SITES_SCOPES
 from pocketpaw_ee.cloud import catalog
 from pocketpaw_ee.cloud._core.public_url import public_base_url
 from pocketpaw_ee.cloud.public_mcp.results import clean
@@ -30,7 +31,6 @@ logger = logging.getLogger(__name__)
 audit_logger = logging.getLogger("pocketpaw_ee.cloud.public_mcp.audit")
 
 SCOPE_READ = "sites:read"
-SITES_SCOPES = ("sites:read", "sites:write", "sites:publish")
 # Any one of these opens the endpoint; each tool then needs its own (server.TOOL_SCOPES).
 ENDPOINT_SCOPES = frozenset(
     {SCOPE_READ}

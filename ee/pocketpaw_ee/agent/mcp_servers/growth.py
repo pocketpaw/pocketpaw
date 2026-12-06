@@ -46,9 +46,8 @@
 # tools (analyze, Blueprint, audit) need the bound or only brand. A created brand
 # is never bound; the user switches Growth to it. Blueprint saves carry the
 # unit's base version/rev (stale is 409) and nothing approves a unit. A 409 from
-# a claimed run comes back as "already running in the app, wait".
-# Output: list tools return COMPACT rows plus the filter-scoped ``total``; web
-# text (analysis, research, previews) is wrapped as ``untrusted_web_content``.
+# a claimed run comes back as "already running in the app, wait". List tools
+# return COMPACT rows plus ``total``; web text is wrapped as untrusted content.
 
 from __future__ import annotations
 

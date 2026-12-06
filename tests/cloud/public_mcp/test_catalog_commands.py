@@ -58,3 +58,10 @@ async def test_read_command_spends_nothing(ws):
     await today._brand("ws-g", "Bakery")
     assert (await _call(ws(), "growth_get_today"))["isError"] is False
     assert base.METER == {}
+
+
+async def test_tools_list_is_sorted_by_name_over_rpc(ws):
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
+    r = await base._post(ws(), body)
+    names = [t["name"] for t in r.json()["result"]["tools"]]
+    assert names == sorted(names) and "growth_get_today" in names and "list_sites" in names
