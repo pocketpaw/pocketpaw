@@ -1,7 +1,8 @@
 # Tests for third-party MCP client onboarding: RFC 7591 dynamic registration
 # (POST /api/v1/oauth/register), client ID metadata documents (CIMD) and the
 # untrusted-client gates on authorize/consent (resource bound to <issuer>/mcp,
-# sites:* scopes only, sites scopes by default). Mutations in
+# MCP scopes only, checked against MCP_SCOPES not the stored list, sites scopes
+# by default). Mutations in
 # tests/mutations/oauth_gates.json are expected to fail a test here.
 
 import asyncio
@@ -591,3 +592,31 @@ class TestCimd:
         ):
             assert await _resolve(server, url) is None, url
         assert fetch["calls"] == []
+
+
+# ------------- untrusted clients ask against MCP_SCOPES, not the stored list -------------
+
+
+class TestUntrustedScopeList:
+    """A DCR/CIMD client's stored ``allowed_scopes`` is whatever ``MCP_SCOPES`` was
+    when it registered; a scope added later must not need a re-registration.
+    Mutation: ``tests/mutations/mcp_catalog.json`` (stored-list fallback)."""
+
+    def _code(self, server, client, scope):
+        server.storage._clients[client.client_id] = client
+        _, ch = _pkce()
+        return server.authorize(client.client_id, CB, scope, ch, resource=MCP)
+
+    def test_registered_with_sites_only_may_ask_for_growth(self, server):
+        code, err = self._code(server, _dcr("sites-era"), "sites:read growth:read")
+        assert err is None and code
+
+    def test_still_refused_a_non_mcp_scope(self, server):
+        code, err = self._code(server, _dcr("sites-era"), "growth:read chat")
+        assert code is None and err == "invalid_scope"
+
+    def test_static_client_keeps_its_stored_list(self, server):
+        static = OAuthClient(client_id="desk", client_name="desk", redirect_uris=[CB])
+        assert self._code(server, static, "chat")[1] is None
+        code, err = self._code(server, static, "growth:read")
+        assert code is None and err == "invalid_scope"

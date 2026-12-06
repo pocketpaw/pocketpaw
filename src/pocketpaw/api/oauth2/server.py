@@ -8,6 +8,9 @@
 # ``OAuthToken`` exposes ``resource``, ``scopes``, ``user_id`` and ``workspace_id``.
 # Core API auth must use ``verify_unbound_access_token``: a resource-bound token
 # is valid only at its resource (``/mcp``, which checks it itself).
+# Requested scopes are checked against ``MCP_SCOPES`` for untrusted (DCR/CIMD)
+# clients, so a scope added after registration needs no re-registration, and
+# against the stored ``allowed_scopes`` for static clients.
 
 from __future__ import annotations
 
@@ -18,7 +21,7 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlparse
 
-from pocketpaw.api.oauth2.models import AuthorizationCode, OAuthClient, OAuthToken
+from pocketpaw.api.oauth2.models import MCP_SCOPES, AuthorizationCode, OAuthClient, OAuthToken
 from pocketpaw.api.oauth2.storage import OAuthStorage
 
 logger = logging.getLogger(__name__)
@@ -81,9 +84,10 @@ class AuthorizationServer:
         if not code_challenge:
             return None, "missing_code_challenge"
 
-        # Validate scopes
+        # Validate scopes. A DCR/CIMD client may ask for any MCP scope, whatever
+        # list was stored when it registered; static clients keep their own list.
         requested = set(scope.split()) if scope else set()
-        allowed = set(client.allowed_scopes)
+        allowed = set(MCP_SCOPES if client.untrusted else client.allowed_scopes)
         if not requested.issubset(allowed):
             return None, "invalid_scope"
 
