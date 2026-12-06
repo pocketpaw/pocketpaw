@@ -1,0 +1,40 @@
+[
+  {
+    "label": "growth_get_today stops needing growth:read, so a sites-only token reads Growth",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/server.py",
+    "find": "    \"growth_get_today\": \"growth:read\",",
+    "replace": "    \"growth_get_today\": \"sites:read\",",
+    "tests": ["tests/cloud/public_mcp/test_growth_today.py"]
+  },
+  {
+    "label": "sites reads lose their per-tool scope, so a growth-only token reads sites",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/server.py",
+    "find": "    \"list_sites\": \"sites:read\",",
+    "replace": "",
+    "tests": ["tests/cloud/public_mcp/test_growth_today.py"]
+  },
+  {
+    "label": "the service skips the growth.read check",
+    "file": "ee/pocketpaw_ee/cloud/growth/social/service.py",
+    "find": "    workspace_id = await _require_action(ctx, \"growth.read\")\n    docs = (",
+    "replace": "    workspace_id = _require_workspace(ctx)\n    docs = (",
+    "tests": [
+      "tests/cloud/public_mcp/test_growth_today.py",
+      "tests/cloud/growth/test_mcp_server.py::TestGetToday"
+    ]
+  },
+  {
+    "label": "a named brand is looked up across workspaces",
+    "file": "ee/pocketpaw_ee/cloud/growth/social/service.py",
+    "find": "    doc = await _require_profile_doc(workspace_id, profile_id) if profile_id else docs[0]",
+    "replace": "    doc = await _ProfileDoc.get(PydanticObjectId(profile_id)) if profile_id else docs[0]",
+    "tests": ["tests/cloud/growth/test_mcp_server.py::TestGetToday"]
+  },
+  {
+    "label": "the recent window widens past 14 days",
+    "file": "ee/pocketpaw_ee/cloud/growth/social/service.py",
+    "find": "TODAY_RECENT_WINDOW = timedelta(days=14)",
+    "replace": "TODAY_RECENT_WINDOW = timedelta(days=30)",
+    "tests": ["tests/cloud/growth/test_mcp_server.py::TestGetToday"]
+  }
+]
