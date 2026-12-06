@@ -1,45 +1,25 @@
-# Contract test for PocketPaw's two MCP doors and the scope lists they share.
-#
-# The agent door is the in-process SDK servers in ee/.../agent/mcp_servers/
-# (Growth's tools come from ``growth._build_tools()``); the public door is the
-# FastMCP server in ee/.../cloud/public_mcp/ (``build_mcp()``). This file fails
-# the build when they drift:
-#   * twins: every catalog command on both doors (``cloud.catalog``) is served by
-#     both with the same description and the same normalized TOP-LEVEL input
-#     schema (property names, non-null types, ``required``); every agent Growth
-#     tool is a catalog command except ``growth.HAND_WRITTEN`` (pinned exactly);
-#   * scopes: MCP_SCOPES, SCOPE_WORDS, SCOPES_SUPPORTED and the TOOL_SCOPES
-#     values are one set, equal to the sites scopes plus the catalog's public
-#     scopes, and TOOL_SCOPES keys are exactly the public tools; the no-scope
-#     default ``MCP_READ_SCOPES`` is exactly the scopes the read tools declare;
-#   * the Growth command modules never reference the send/approve gate seams;
-#   * every public tool sets readOnlyHint, destructiveHint and openWorldHint;
-#   * every public write tool is limited: in ``limits.PRECHECKED``, declaring a
-#     catalog ``Limit``, or publish_site;
-#   * which agent MCP modules record their calls through ``_audit``; a module
-#     serving catalog commands through ``_commands.sdk_tools`` counts, since the
-#     adapter records every call.
-# KNOWN_TWIN_DRIFT, KNOWN_UNLIMITED and UNAUDITED_MODULES are shrink-only and
-# pinned exactly: fixing an entry without removing it also fails.
-#   * size caps: every agent tool the ``agent/mcp_servers`` builders and the
-#     registry providers build, and every catalog command, keeps its description
-#     <= ``MAX_DESCRIPTION`` (600) and its compact input schema JSON <=
-#     ``MAX_SCHEMA`` (2000); today's offenders sit in OVERSIZE_TOOLS at their
-#     measured size, which may only go down;
-#   * HAND_TOOL_COUNT: the ``@tool(`` decorators in ``agent/mcp_servers`` (tools
-#     not on the catalog), which may only go down.
-# ``public_tools()`` and ``agent_growth_tools()`` are reused by later slices.
-#
-# Audit finding. No generic recorder covers agent-door tool calls: the
-# claude_sdk hooks are the tool gate (log line on deny), the media PostToolUse
-# hook and the dangerous-shell PreToolUse hook (audits blocked shell only), and
-# cloud/chat/runs/steps.py stores tool calls as display steps on the message,
-# not audit rows. So an agent tool is audited only if its module calls the
-# ``_audit`` helpers itself. The ratchet is per module, not per tool. The
-# public door IS audited generically: ``_AuditedMcp.call_tool`` records every
-# tools/call. workspace_admin's denials are audited by guards/audit.py and its
-# write goes through Instinct approval; deliver and refero record into chat
-# state, not the audit log.
+# Contract test for PocketPaw's two MCP doors: the agent door (in-process SDK
+# servers in ee/.../agent/mcp_servers/) and the public door (FastMCP server in
+# ee/.../cloud/public_mcp/, ``build_mcp()``). It fails the build when:
+#   * twins drift: a two-door catalog command differs in description or
+#     normalized top-level schema, or an agent Growth tool is not a catalog
+#     command (``growth.HAND_WRITTEN`` excepted);
+#   * the scope lists (MCP_SCOPES, SCOPE_WORDS, SCOPES_SUPPORTED, TOOL_SCOPES)
+#     disagree, or MCP_READ_SCOPES is not exactly the read tools' scopes;
+#   * a Growth command module references a send/approve gate seam;
+#   * a public tool leaves an MCP hint unset, or a public write is unlimited;
+#   * an agent MCP module stops recording calls through ``_audit`` (serving
+#     catalog commands via ``_commands.sdk_tools`` counts as audited). No
+#     generic recorder covers agent-door calls, so the ratchet is per module;
+#     the public door is audited generically by ``_AuditedMcp.call_tool``;
+#   * an agent tool (every ``build_*_server()`` here plus every registry
+#     provider, built for real) or a catalog command passes a 600-char
+#     description or a 2000-char compact input schema, outside OVERSIZE_TOOLS;
+#   * HAND_TOOL_COUNT (``@tool(`` decorators in agent/mcp_servers) rises.
+# KNOWN_TWIN_DRIFT, KNOWN_UNLIMITED, UNAUDITED_MODULES, OVERSIZE_TOOLS and
+# HAND_TOOL_COUNT only go down, pinned exactly: fixing an entry without updating
+# the pin also fails. ``public_tools()`` and ``agent_growth_tools()`` are reused
+# by later slices.
 # Mutations: tests/mutations/mcp_contract.json, tests/mutations/mcp_context.json.
 
 from __future__ import annotations
@@ -403,6 +383,7 @@ def test_the_size_scan_builds_every_tool_module():
 
 
 def test_tool_descriptions_and_schemas_stay_under_their_caps():
+    assert (MAX_DESCRIPTION, MAX_SCHEMA) == (600, 2000)
     caps = {"description": MAX_DESCRIPTION, "schema": MAX_SCHEMA}
     over = {key: n for key, n in measured_sizes().items() if n > caps[key[1]]}
     new = {k: over[k] for k in over.keys() - OVERSIZE_TOOLS.keys()}

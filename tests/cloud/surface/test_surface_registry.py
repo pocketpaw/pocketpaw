@@ -956,6 +956,14 @@ def _growth_allow() -> frozenset[str]:
     return allow
 
 
+def test_the_growth_rail_wire_string_resolves_to_its_own_kind():
+    """paw-enterprise stamps ``surface: "growth"`` (core/chat/surfaces.ts). If the
+    enum value drifted, the rail would fall back to GENERIC and every server."""
+    from pocketpaw_ee.cloud.surface import service
+
+    assert service._resolve_kind("growth") is SurfaceKind.GROWTH
+
+
 def test_growth_allow_list_is_the_catalog_plus_ask_user():
     """Generated, not hand-listed: the catalog's agent-door growth commands plus
     ask_user. Anchored on the server's own ``GROWTH_TOOL_IDS`` so a filter that
@@ -1040,6 +1048,6 @@ async def test_a_default_growth_turn_exposes_about_forty_mcp_tools():
 
     scoped = await exposed(_growth_allow())
     broad = await exposed(None)
-    assert set(_growth_allow()) - {"mcp__pocketpaw_ask__ask_user"} <= set(scoped)
+    assert set(_growth_allow()) <= set(scoped)
     assert len(scoped) <= _GROWTH_TURN_MCP_TOOL_CAP, sorted(scoped)
     assert len(broad) > 2 * len(scoped), (len(broad), len(scoped))

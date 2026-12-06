@@ -4,97 +4,144 @@
     "file": "ee/pocketpaw_ee/cloud/_core/commands.py",
     "find": "MAX_DESCRIPTION = 600\n",
     "replace": "MAX_DESCRIPTION = 5000\n",
-    "tests": ["tests/cloud/test_mcp_contract.py::test_tool_descriptions_and_schemas_stay_under_their_caps"]
+    "tests": [
+      "tests/cloud/test_mcp_contract.py::test_tool_descriptions_and_schemas_stay_under_their_caps"
+    ]
   },
   {
     "label": "caps: the schema cap rises to 5000",
     "file": "tests/cloud/test_mcp_contract.py",
     "find": "MAX_SCHEMA = 2000\n",
     "replace": "MAX_SCHEMA = 5000\n",
-    "tests": ["tests/cloud/test_mcp_contract.py::test_tool_descriptions_and_schemas_stay_under_their_caps"]
+    "tests": [
+      "tests/cloud/test_mcp_contract.py::test_tool_descriptions_and_schemas_stay_under_their_caps"
+    ]
+  },
+  {
+    "label": "caps: the description cap rises just under the smallest offender",
+    "file": "ee/pocketpaw_ee/cloud/_core/commands.py",
+    "find": "MAX_DESCRIPTION = 600\n",
+    "replace": "MAX_DESCRIPTION = 612\n",
+    "tests": [
+      "tests/cloud/test_mcp_contract.py::test_tool_descriptions_and_schemas_stay_under_their_caps"
+    ]
   },
   {
     "label": "caps: a pinned oversize description grows",
     "file": "ee/pocketpaw_ee/agent/mcp_servers/ask.py",
     "find": "            \"Ask the user ONE multiple-choice question and render it as clickable \"",
     "replace": "            \"Ask the user ONE multiple-choice question, and render it as clickable \"",
-    "tests": ["tests/cloud/test_mcp_contract.py::test_tool_descriptions_and_schemas_stay_under_their_caps"]
+    "tests": [
+      "tests/cloud/test_mcp_contract.py::test_tool_descriptions_and_schemas_stay_under_their_caps"
+    ]
   },
   {
     "label": "caps: a pinned oversize description shrinks and keeps its old pin",
     "file": "ee/pocketpaw_ee/agent/mcp_servers/ask.py",
     "find": "            \"Ask the user ONE multiple-choice question and render it as clickable \"",
     "replace": "            \"Ask the user ONE multiple-choice question and render it as clickable\"",
-    "tests": ["tests/cloud/test_mcp_contract.py::test_tool_descriptions_and_schemas_stay_under_their_caps"]
+    "tests": [
+      "tests/cloud/test_mcp_contract.py::test_tool_descriptions_and_schemas_stay_under_their_caps"
+    ]
   },
   {
     "label": "caps: the scan skips the registry providers",
     "file": "tests/cloud/test_mcp_contract.py",
     "find": "        for provider in providers(\"pocketpaw.mcp_servers\"):\n            provider.build_server()\n",
     "replace": "",
-    "tests": ["tests/cloud/test_mcp_contract.py::test_tool_descriptions_and_schemas_stay_under_their_caps"]
+    "tests": [
+      "tests/cloud/test_mcp_contract.py::test_tool_descriptions_and_schemas_stay_under_their_caps"
+    ]
   },
   {
     "label": "ratchet: HAND_TOOL_COUNT is pinned one higher",
     "file": "tests/cloud/test_mcp_contract.py",
     "find": "HAND_TOOL_COUNT = 194\n",
     "replace": "HAND_TOOL_COUNT = 195\n",
-    "tests": ["tests/cloud/test_mcp_contract.py::test_hand_written_tool_count_only_goes_down"]
+    "tests": [
+      "tests/cloud/test_mcp_contract.py::test_hand_written_tool_count_only_goes_down"
+    ]
   },
   {
     "label": "ratchet: a new hand-written @tool lands",
     "file": "ee/pocketpaw_ee/agent/mcp_servers/ask.py",
     "find": "    @tool(\n        \"ask_user\",",
     "replace": "    @tool(\"ask_user_too\", \"x\", {})\n    @tool(\n        \"ask_user\",",
-    "tests": ["tests/cloud/test_mcp_contract.py::test_hand_written_tool_count_only_goes_down"]
+    "tests": [
+      "tests/cloud/test_mcp_contract.py::test_hand_written_tool_count_only_goes_down"
+    ]
+  },
+  {
+    "label": "growth: the enum value drifts from the rail's wire string",
+    "file": "ee/pocketpaw_ee/cloud/surface/domain.py",
+    "find": "    GROWTH = \"growth\"\n",
+    "replace": "    GROWTH = \"growth_rail\"\n",
+    "tests": [
+      "tests/cloud/surface/test_surface_registry.py::test_the_growth_rail_wire_string_resolves_to_its_own_kind"
+    ]
   },
   {
     "label": "growth: the profile falls back to allow_mcp_tool_ids=None",
     "file": "ee/pocketpaw_ee/cloud/surface/surface_registry.py",
     "find": "    return SurfaceProfile(ripple_mode=\"on\", allow_mcp_tool_ids=_mcp_tool_ids().growth_allow)",
     "replace": "    return SurfaceProfile(ripple_mode=\"on\", allow_mcp_tool_ids=None)",
-    "tests": ["tests/cloud/surface/test_surface_registry.py::test_growth_allow_list_is_the_catalog_plus_ask_user", "tests/cloud/surface/test_surface_registry.py::test_a_default_growth_turn_exposes_about_forty_mcp_tools"]
+    "tests": [
+      "tests/cloud/surface/test_surface_registry.py::test_growth_allow_list_is_the_catalog_plus_ask_user",
+      "tests/cloud/surface/test_surface_registry.py::test_a_default_growth_turn_exposes_about_forty_mcp_tools"
+    ]
   },
   {
     "label": "growth: the filter reads another surface's commands",
     "file": "ee/pocketpaw_ee/cloud/surface/surface_registry.py",
     "find": "if c.surface == \"growth\"}",
     "replace": "if c.surface == \"sites\"}",
-    "tests": ["tests/cloud/surface/test_surface_registry.py::test_growth_allow_list_is_the_catalog_plus_ask_user"]
+    "tests": [
+      "tests/cloud/surface/test_surface_registry.py::test_growth_allow_list_is_the_catalog_plus_ask_user"
+    ]
   },
   {
     "label": "growth: ask_user drops off the list",
     "file": "ee/pocketpaw_ee/cloud/surface/surface_registry.py",
     "find": "for n in names | set(HAND_WRITTEN)) | shared",
     "replace": "for n in names | set(HAND_WRITTEN))",
-    "tests": ["tests/cloud/surface/test_surface_registry.py::test_growth_allow_list_is_the_catalog_plus_ask_user"]
+    "tests": [
+      "tests/cloud/surface/test_surface_registry.py::test_growth_allow_list_is_the_catalog_plus_ask_user"
+    ]
   },
   {
     "label": "growth: the list is hand-pinned to today's ids",
     "file": "ee/pocketpaw_ee/cloud/surface/surface_registry.py",
     "find": "            growth_allow=_growth_allow(frozenset(ASK_TOOL_IDS)),",
     "replace": "            growth_allow=frozenset(__import__('pocketpaw_ee.agent.mcp_servers.growth', fromlist=['x']).GROWTH_TOOL_IDS) | frozenset(ASK_TOOL_IDS),",
-    "tests": ["tests/cloud/surface/test_surface_registry.py::test_a_new_growth_command_reaches_the_rail_with_no_profile_edit"]
+    "tests": [
+      "tests/cloud/surface/test_surface_registry.py::test_a_new_growth_command_reaches_the_rail_with_no_profile_edit"
+    ]
   },
   {
     "label": "growth: the catalog read returns no commands",
     "file": "ee/pocketpaw_ee/cloud/surface/surface_registry.py",
     "find": "        names = {c.name for c in catalog.for_door(\"agent\") if c.surface == \"growth\"}\n",
     "replace": "        names = set()\n",
-    "tests": ["tests/cloud/surface/test_surface_registry.py::test_growth_allow_list_is_the_catalog_plus_ask_user"]
+    "tests": [
+      "tests/cloud/surface/test_surface_registry.py::test_growth_allow_list_is_the_catalog_plus_ask_user"
+    ]
   },
   {
     "label": "tool search: ToolSearch leaves the pinned infra tools",
     "file": "src/pocketpaw/agents/claude_sdk.py",
     "find": "_INFRA_TOOLS: tuple[str, ...] = (\"ToolSearch\", \"WaitForMcpServers\")",
     "replace": "_INFRA_TOOLS: tuple[str, ...] = (\"WaitForMcpServers\",)",
-    "tests": ["tests/test_claude_sdk_tool_search.py::test_a_scoped_first_party_turn_keeps_tool_search_on"]
+    "tests": [
+      "tests/test_claude_sdk_tool_search.py::test_a_scoped_first_party_turn_keeps_tool_search_on"
+    ]
   },
   {
     "label": "tool search: a scoped turn writes ENABLE_TOOL_SEARCH=false",
     "file": "src/pocketpaw/agents/claude_sdk.py",
     "find": "    operator_value = os.environ.get(\"ENABLE_TOOL_SEARCH\")\n",
     "replace": "    operator_value = os.environ.get(\"ENABLE_TOOL_SEARCH\")\n    sdk_env[\"ENABLE_TOOL_SEARCH\"] = \"false\"\n",
-    "tests": ["tests/test_claude_sdk_tool_search.py::test_a_scoped_first_party_turn_keeps_tool_search_on"]
+    "tests": [
+      "tests/test_claude_sdk_tool_search.py::test_a_scoped_first_party_turn_keeps_tool_search_on"
+    ]
   }
 ]
