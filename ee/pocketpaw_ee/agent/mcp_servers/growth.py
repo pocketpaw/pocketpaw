@@ -5,8 +5,9 @@
 # drafts), run hunts (define, preview, file the preview), work prospects
 # (research, draft, revise) and FILE the send for human approval, plus the
 # read-only ``growth_audit`` and ``growth_get_today`` (reply cards and watch
-# list, the public MCP tool's twin). It stops there. The procedure the agent follows
-# lives in the bundled ``growth-analyze`` skill.
+# list) and ``growth_add_reply_cards`` (add ``origin="agent"`` suggestion cards a
+# person posts by hand), both the public MCP tools' twins. It stops there. The
+# procedure the agent follows lives in the bundled ``growth-analyze`` skill.
 #
 # THE LINE THAT MATTERS — the agent's reach ends at ``proposed``:
 #   * NO tool sends. Not one. The dispatch worker sends, and only after a human
@@ -94,8 +95,10 @@ GROWTH_TOOL_NAMES: tuple[str, ...] = (
     "growth_research_prospect",
     "growth_draft_prospect",
     "growth_audit",
-    # Reply cards: read today's cards and the watch list (the public MCP's twin).
+    # Reply cards: read today's cards and the watch list, add suggestion cards
+    # (the public MCP's twins; adding a card never posts it).
     "growth_get_today",
+    "growth_add_reply_cards",
 )
 
 GROWTH_TOOL_IDS: tuple[str, ...] = tuple(f"mcp__{SERVER_NAME}__{n}" for n in GROWTH_TOOL_NAMES)
@@ -1116,6 +1119,29 @@ async def _get_today_handler(args: dict) -> dict:
     return _success_response(body)
 
 
+async def _add_reply_cards_handler(args: dict) -> dict:
+    """Same input and result as the public MCP's ``growth_add_reply_cards``: store
+    each card as a ``new`` reply card with ``origin="agent"``. Never posts."""
+    gate = await _gate("growth_add_reply_cards", WRITE_ACTION)
+    if isinstance(gate, dict):
+        return gate
+    _ws, _user, ctx = gate
+
+    from pocketpaw_ee.cloud._core.errors import NotFound
+    from pocketpaw_ee.cloud.growth.social import service as social_service
+
+    cards = args.get("cards")
+    try:
+        body = await social_service.add_agent_reply_cards(
+            ctx, str(args.get("brand_id") or ""), cards if isinstance(cards, list) else []
+        )
+    except NotFound:
+        return _error_response("Brand not found.")
+    except Exception as exc:  # noqa: BLE001
+        return _service_error(exc, "add reply cards")
+    return _success_response(body)
+
+
 async def _create_brand_handler(args: dict) -> dict:
     gate = await _gate("growth_create_brand", WRITE_ACTION)
     if isinstance(gate, dict):
@@ -2024,6 +2050,43 @@ def _build_tools() -> list[Any] | None:
         return await _get_today_handler(args)
 
     @tool(
+        "growth_add_reply_cards",
+        (
+            "Add X posts worth replying to as reply cards on a brand's Growth Today "
+            "(stored as `new`, origin `agent`; a person posts each one by hand, this "
+            "never posts). Each card: `post_url` (https x.com status URL), `author`, "
+            "`gist` (what the post says), `angle` (why and how to reply), optional "
+            "`draft_text` (checked like any reply). Returns `added`, "
+            "`skipped_duplicate` (the post already has a card) and `rejected` "
+            "(post_url, reason). At most 20 cards a call and 40 a day per brand."
+        ),
+        {
+            "type": "object",
+            "properties": {
+                "brand_id": {"type": "string", "minLength": 1},
+                "cards": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "post_url": {"type": "string"},
+                            "author": {"type": "string"},
+                            "gist": {"type": "string"},
+                            "angle": {"type": "string"},
+                            "draft_text": {"type": "string"},
+                        },
+                        "required": ["post_url", "author", "gist", "angle"],
+                    },
+                },
+            },
+            "required": ["brand_id", "cards"],
+            "additionalProperties": False,
+        },
+    )
+    async def growth_add_reply_cards(args):  # type: ignore[no-untyped-def]
+        return await _add_reply_cards_handler(args)
+
+    @tool(
         "growth_create_brand",
         (
             "Create a new Growth brand for a project (company name, optional "
@@ -2221,6 +2284,7 @@ def _build_tools() -> list[Any] | None:
     return [
         growth_list_brands,
         growth_get_today,
+        growth_add_reply_cards,
         growth_create_brand,
         growth_analyze_website,
         growth_get_blueprint,

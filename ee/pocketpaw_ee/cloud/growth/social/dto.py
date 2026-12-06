@@ -99,6 +99,7 @@ from pocketpaw_ee.cloud.growth.social.domain import (
     MonthlyRevenue,
     PillarKind,
     Platform,
+    ReplyOrigin,
     ReplyStatus,
     SetupKey,
     SetupState,
@@ -462,6 +463,7 @@ class ReplyDraftResponse(BaseModel):
     why: str
     status: ReplyStatus
     blueprint_version: int | None = None
+    origin: ReplyOrigin = "cloud"
     created_at: str | None
     updated_at: str | None
 

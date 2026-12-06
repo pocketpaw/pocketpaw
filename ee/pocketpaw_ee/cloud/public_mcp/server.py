@@ -14,8 +14,11 @@
 #   * a request body cap, ``POCKETPAW_PUBLIC_MCP_MAX_BODY_BYTES`` (default 1 MB) -> 413,
 #     enforced while reading, before the SDK sees the body;
 #   * per-tool scopes: a ``tools/call`` of a tool (``TOOL_SCOPES``) without its
-#     scope (``sites:read`` / ``sites:write`` / ``sites:publish`` / ``growth:read``)
-#     -> 403 naming the scope. The bearer check lets in ``sites:read`` or ``growth:read``.
+#     scope -> 403 naming the scope. ``list_sites`` / ``get_site`` / ``open_in_paw_os``
+#     need ``sites:read``, ``create_site`` / ``edit_site`` ``sites:write``,
+#     ``publish_site`` ``sites:publish``, ``growth_get_today`` ``growth:read`` and
+#     ``growth_add_reply_cards`` ``growth:write``. The bearer check lets in
+#     ``sites:read`` or ``growth:read``.
 # Inside a tool call, ``_call`` re-checks the scope, then ``limits.check`` (create and
 # edit counts on the shared daily meter; publish counts itself after its site
 # lookup) answers an over-limit call with a tool error saying when to retry.
@@ -60,6 +63,7 @@ from pocketpaw_ee.cloud.public_mcp.tools import (
     create_site,
     edit_site,
     get_site,
+    growth_add_reply_cards,
     growth_get_today,
     list_sites,
     open_in_paw_os,
@@ -80,6 +84,7 @@ TOOL_SCOPES = {
     "edit_site": "sites:write",
     "publish_site": "sites:publish",
     "growth_get_today": "growth:read",
+    "growth_add_reply_cards": "growth:write",
 }
 SCOPE_KEY = "public_mcp"
 TOOL_SERVER = "public_mcp"
@@ -163,7 +168,7 @@ async def _call(
 def build_mcp() -> FastMCP:
     mcp = _AuditedMcp(name="Paw Sites")
     tools = (list_sites, get_site, open_in_paw_os, create_site, edit_site, publish_site)
-    for tool in (*tools, growth_get_today):
+    for tool in (*tools, growth_get_today, growth_add_reply_cards):
         tool.register(mcp, _call)
     return mcp
 

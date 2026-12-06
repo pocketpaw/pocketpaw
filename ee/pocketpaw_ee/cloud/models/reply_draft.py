@@ -7,7 +7,8 @@
 # text the draft was checked against (the target post plus the product's recent
 # changes), so a later hand edit is re-checked against the same source.
 # ``blueprint_version`` is the approved Brand Blueprint version the drafter
-# followed (None when it had none).
+# followed (None when it had none). ``origin`` says who made the card: ``cloud``
+# (the reply drafter) or ``agent`` (an MCP agent's ``growth_add_reply_cards``).
 #
 # The unique (workspace, profile, target_post_id) index means a post never gets
 # two cards; a racing second insert is a DuplicateKeyError the drafter skips.
@@ -16,6 +17,8 @@
 # (import-linter "Growth" contract).
 
 from __future__ import annotations
+
+from typing import Literal
 
 from pymongo import IndexModel
 
@@ -39,6 +42,7 @@ class ReplyDraft(TimestampedDocument):
     source_text: str = ""
     # The approved Blueprint version the agent followed; None when none was used.
     blueprint_version: int | None = None
+    origin: Literal["cloud", "agent"] = "cloud"
 
     class Settings(TimestampedDocument.Settings):
         name = "growth_social_reply_drafts"

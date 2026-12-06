@@ -73,6 +73,7 @@ Platform = Literal["x", "reddit"]
 IdeaStatus = Literal["new", "approved", "skipped"]
 IdeaSource = Literal["manual", "daily"]
 ReplyStatus = Literal["new", "posted", "skipped"]
+ReplyOrigin = Literal["cloud", "agent"]
 # The "Set up" checklist rows, in display order, and each row's state.
 SetupKey = Literal["scan", "blueprint", "accounts", "repos", "daily_drafts"]
 SETUP_KEYS: tuple[str, ...] = get_args(SetupKey)
@@ -411,6 +412,7 @@ class ReplyCard:
     why: str = ""
     status: str = "new"
     blueprint_version: int | None = None
+    origin: str = "cloud"
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
