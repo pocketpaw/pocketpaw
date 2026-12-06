@@ -45,10 +45,8 @@
 # ``segments`` / ``icp_sentences``); ``fold_icp`` folds those into ``target``
 # (shared with the unit bodies).
 # A by-hand task: title 1..80 chars, optional http(s) ``link``, ``weekday`` 0..6 only
-# when weekly (an edit's merged pair is the service's check).
-# An idea's ``based_on`` is the format reference it borrowed from, or null.
-# The reply-card MCP command inputs (``GetTodayRequest`` and friends) take any list
-# item and leave rejects to the service; a non-list list argument reads as empty.
+# when weekly. An idea's ``based_on`` is its format reference, or null. Reply-card
+# MCP command inputs refuse extra keys; list items reach the service unchecked.
 
 from __future__ import annotations
 
@@ -1446,6 +1444,8 @@ _LooseStrList = Annotated[
 
 
 class GetTodayRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     brand_id: str | None = None
 
 
@@ -1461,11 +1461,15 @@ class ReplyCardIn(BaseModel):
 
 
 class AddReplyCardsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     brand_id: str
     cards: Annotated[list[ReplyCardIn], BeforeValidator(_list_or_empty)]
 
 
 class UpdateWatchListRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     brand_id: str
     add_handles: _LooseStrList = None
     remove_handles: _LooseStrList = None

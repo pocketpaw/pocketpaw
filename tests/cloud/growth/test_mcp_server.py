@@ -114,6 +114,12 @@ def _payload(response: dict) -> dict:
     return json.loads(response["content"][0]["text"])
 
 
+def _handler(name: str) -> Any:
+    """The SDK tool handler for ``name`` (catalog commands have no module-level
+    handler function)."""
+    return {t.name: t for t in growth_mcp._build_tools()}[name].handler
+
+
 def _error_text(response: dict) -> str:
     assert response.get("is_error"), f"expected an error envelope, got {response}"
     return response["content"][0]["text"]
@@ -1583,7 +1589,7 @@ class TestGetToday:
         await _reply_card("w1", brand, "today", 0)
 
         with _identity("w1", member_w1):
-            body = _payload(await growth_mcp._get_today_handler({}))
+            body = _payload(await _handler("growth_get_today")({}))
 
         assert body["brands"] == [{"id": brand, "name": "Bakery"}]
         assert body["brand"]["watch"] == {"handles": [], "searches": [], "cards_per_day": 15}
@@ -1600,7 +1606,7 @@ class TestGetToday:
         await _reply_card("w1", brand, "d2", 2)
 
         with _identity("w1", member_w1):
-            body = _payload(await growth_mcp._get_today_handler({"brand_id": brand}))
+            body = _payload(await _handler("growth_get_today")({"brand_id": brand}))
 
         assert body["brand"]["recent_target_post_ids"] == ["d2", "d13"]
         assert body["brand"]["today"] == []
@@ -1610,7 +1616,7 @@ class TestGetToday:
         await _new_brand("w1", "Mine")
         foreign = await _new_brand("w2", "Theirs")
         with _identity("w1", member_w1):
-            text = _error_text(await growth_mcp._get_today_handler({"brand_id": foreign}))
+            text = _error_text(await _handler("growth_get_today")({"brand_id": foreign}))
         assert "not found" in text.lower()
 
     @pytest.mark.asyncio
@@ -1618,7 +1624,7 @@ class TestGetToday:
         """``admin_w2`` holds no role in ``w1``, so ``growth.read`` there is denied."""
         await _new_brand("w1", "Bakery")
         with _identity("w1", admin_w2):
-            denial = _payload(await growth_mcp._get_today_handler({}))
+            denial = _payload(await _handler("growth_get_today")({}))
         assert denial["ok"] is False and denial["denied"] is True
         assert "Bakery" not in json.dumps(denial)
 
@@ -1663,9 +1669,9 @@ class TestAddReplyCards:
         brand = await _new_brand("w1", "Bakery")
         with _identity("w1", member_w1):
             body = _payload(
-                await growth_mcp._add_reply_cards_handler({"brand_id": brand, "cards": [self.CARD]})
+                await _handler("growth_add_reply_cards")({"brand_id": brand, "cards": [self.CARD]})
             )
-            today = _payload(await growth_mcp._get_today_handler({"brand_id": brand}))
+            today = _payload(await _handler("growth_get_today")({"brand_id": brand}))
 
         assert body == {"added": 1, "skipped_duplicate": 0, "rejected": []}
         (doc,) = await ReplyDraft.find({"workspace": "w1"}).to_list()
@@ -1688,7 +1694,7 @@ class TestAddReplyCards:
         brand = await _new_brand("w1", "Bakery")
         with _identity("w1", admin_w2):
             denial = _payload(
-                await growth_mcp._add_reply_cards_handler({"brand_id": brand, "cards": [self.CARD]})
+                await _handler("growth_add_reply_cards")({"brand_id": brand, "cards": [self.CARD]})
             )
         assert denial["ok"] is False and denial["denied"] is True
         assert await ReplyDraft.find({}).count() == 0
@@ -1698,7 +1704,7 @@ class TestAddReplyCards:
         foreign = await _new_brand("w2", "Theirs")
         with _identity("w1", member_w1):
             text = _error_text(
-                await growth_mcp._add_reply_cards_handler(
+                await _handler("growth_add_reply_cards")(
                     {"brand_id": foreign, "cards": [self.CARD]}
                 )
             )
@@ -1716,7 +1722,7 @@ class TestUpdateWatchList:
         brand = await _new_brand("w1", "Bakery")
         with _identity("w1", member_w1):
             body = _payload(
-                await growth_mcp._update_watch_list_handler(
+                await _handler("growth_update_watch_list")(
                     {
                         "brand_id": brand,
                         "add_handles": ["@Alice", "not a handle", 7],
@@ -1724,7 +1730,7 @@ class TestUpdateWatchList:
                     }
                 )
             )
-            today = _payload(await growth_mcp._get_today_handler({"brand_id": brand}))
+            today = _payload(await _handler("growth_get_today")({"brand_id": brand}))
 
         assert body == {
             "handles": ["alice"],
@@ -1744,7 +1750,7 @@ class TestUpdateWatchList:
         brand = await _new_brand("w1", "Bakery")
         with _identity("w1", admin_w2):
             denial = _payload(
-                await growth_mcp._update_watch_list_handler(
+                await _handler("growth_update_watch_list")(
                     {"brand_id": brand, "add_handles": ["alice"]}
                 )
             )
@@ -1757,7 +1763,7 @@ class TestUpdateWatchList:
         foreign = await _new_brand("w2", "Theirs")
         with _identity("w1", member_w1):
             text = _error_text(
-                await growth_mcp._update_watch_list_handler(
+                await _handler("growth_update_watch_list")(
                     {"brand_id": foreign, "add_handles": ["alice"]}
                 )
             )
