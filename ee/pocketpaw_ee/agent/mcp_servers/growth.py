@@ -1,53 +1,31 @@
-# ee/pocketpaw_ee/agent/mcp_servers/growth.py — the agent-facing /growth surface.
+# The agent-facing /growth surface: the in-process ``pocketpaw_growth`` MCP server.
 #
-# In-process MCP server (``pocketpaw_growth``) letting the chat agent on the
-# /growth rail set up a brand (create, analyze the site, seed and edit Blueprint
-# drafts), run hunts (define, preview, file the preview), work prospects
-# (research, draft, revise) and FILE the send for human approval, plus the
-# read-only ``growth_audit``. The reply-card tools (``growth_get_today``,
-# ``growth_add_reply_cards``, ``growth_update_watch_list``) are catalog commands
-# declared in ``growth.social.commands`` and served through ``_commands.sdk_tools``,
-# the same declarations the public MCP serves. It stops there. The agent's
-# procedure is the bundled ``growth-analyze`` skill.
+# The chat agent on the /growth rail sets up a brand (create, analyze the site,
+# seed and edit Blueprint drafts), runs hunts (define, preview, file the preview),
+# works prospects (research, draft, revise), FILES sends for human approval and
+# reads ``growth_audit``. The reply-card tools are catalog commands from
+# ``growth.social.commands``, served through ``_commands.sdk_tools``. Procedure:
+# the bundled ``growth-analyze`` skill.
 #
-# THE LINE THAT MATTERS — the agent's reach ends at ``proposed``:
-#   * NO tool sends. Not one. The dispatch worker sends, and only after a human
-#     approves an Instinct proposal in the Tray.
-#   * NO tool can reach a status in ``GATE_OWNED_TARGETS`` (``approved`` /
-#     ``sent``). No tool takes a ``status`` argument at all — the legal moves are
-#     exposed as named verbs (``growth_propose_send``) instead, so there is no
-#     shape of argument that could ask for ``approved``.
-#   * ``service.gate_transition`` (the executor's and dispatch worker's seam) is
-#     deliberately NOT imported here, and a test pins that. Same reason
-#     ``connectors/mailtrap.yaml`` ships ``actions: []``: every bypass stays closed.
-#   * ``growth_update_draft`` edits only a draft still in ``draft``; the service
-#     refuses the rest (403 ``draft.not_editable``). Editing a proposed draft
-#     would put copy on the wire that nobody approved — that is a send bypass
-#     wearing an edit's clothes.
-#
-# Every tool calls the SERVICE layer (``ee.cloud.growth.service``), never a
-# Beanie document: the service owns tenancy filtering, validation and the
-# proposal filing, and the import-linter "Growth" contract lists this module so
-# a doc import here fails CI.
-#
-# Tenancy: the workspace is resolved from the chat stream's identity ContextVars
-# (``ee.cloud.chat.agent_service``), exactly as belt.py / ship.py do. No tool
-# accepts a ``workspace_id`` argument — the model cannot name a tenant.
-#
-# RBAC: the HTTP routes' tiers. ``growth.read`` on reads, ``growth.write`` on
-# authoring, ``growth.manage`` (ADMIN) on Blueprint writes and the propose verbs
-# (the executor re-checks it at approve time, so a lower-tier proposal could only
-# clog the Tray). A denial is an ``ok:false, denied:true`` envelope, not a raise.
-#
-# Brand: every create and list runs under the ACTIVE brand, which run_core binds
-# per turn from ``surface_meta.growth_profile_id`` (``_brand_scope``; a foreign
-# or archived id is ignored). Unbound, a write takes the row's own brand; a new
-# row in a workspace with several brands refuses rather than guess. Brand-level
-# tools (analyze, Blueprint, audit) need the bound or only brand. A created brand
-# is never bound; the user switches Growth to it. Blueprint saves carry the
-# unit's base version/rev (stale is 409) and nothing approves a unit. A 409 from
-# a claimed run comes back as "already running in the app, wait". List tools
-# return COMPACT rows plus ``total``; web text is wrapped as untrusted content.
+# Invariants a change must not break:
+#   * The agent's reach ends at ``proposed``. No tool sends; no tool takes a
+#     ``status`` argument or can reach a ``GATE_OWNED_TARGETS`` status; legal moves
+#     are named verbs (``growth_propose_send``). ``service.gate_transition`` is
+#     never referenced here (a test pins it). ``growth_update_draft`` edits only a
+#     ``draft``: editing a proposed one would ship copy nobody approved.
+#   * Every tool goes through the growth services, never a Beanie doc (the
+#     import-linter "Growth" contract lists this module).
+#   * Tenancy comes from the chat identity ContextVars; no tool takes
+#     ``workspace_id``.
+#   * RBAC follows the HTTP tiers: ``growth.read`` reads, ``growth.write``
+#     authoring, ``growth.manage`` Blueprint writes and propose verbs. A denial is
+#     an ``ok:false, denied:true`` envelope, not a raise.
+#   * Writes run under the brand run_core binds per turn (``_brand_scope``; a
+#     foreign or archived id is ignored). Unbound, a new row in a multi-brand
+#     workspace refuses rather than guess; a created brand is never bound.
+#     Blueprint saves carry the base version (stale is 409); nothing approves a unit.
+#   * List tools return compact rows plus ``total``; web text is wrapped as
+#     untrusted content.
 
 from __future__ import annotations
 
