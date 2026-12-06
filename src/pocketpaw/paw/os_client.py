@@ -76,7 +76,9 @@ def step_up_message(scope: str) -> str:
 
 def normalize_base_url(raw: str | None) -> str:
     """The origin to talk to. https only, except plain http on localhost for dev."""
-    url = (raw or DEFAULT_BASE_URL).strip().rstrip("/").removesuffix("/mcp").rstrip("/")
+    url = (raw or DEFAULT_BASE_URL).rstrip("/").removesuffix("/mcp").rstrip("/")
+    if any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7F or c == "\\" for c in url):
+        raise PawOsError("Refusing base URL: it contains whitespace, control characters or \\.")
     parts = urlsplit(url)
     if parts.query or parts.fragment or parts.username or parts.password:
         raise PawOsError(f"Refusing base URL {url!r}: no query, fragment or credentials.")
@@ -87,9 +89,16 @@ def normalize_base_url(raw: str | None) -> str:
     raise PawOsError(f"Refusing base URL {url!r}: it must be https (http only for localhost).")
 
 
+def _host_port(url: str) -> tuple[str | None, int | None]:
+    """(lowercased host, explicit port: the scheme default when none is given)."""
+    parts = urlsplit(url)
+    return parts.hostname, parts.port or {"https": 443, "http": 80}.get(parts.scheme)
+
+
 def storage_name(base_url: str) -> str:
-    """One token file per host[:port], so dev and prod sign-ins never collide."""
-    return "paw-os-" + re.sub(r"[^A-Za-z0-9.-]", "-", urlsplit(base_url).netloc)
+    """One token file per host and port, so dev and prod sign-ins never collide."""
+    host, port = _host_port(base_url)
+    return "paw-os-" + re.sub(r"[^a-z0-9.-]", "-", f"{host}-{port}")
 
 
 # --- insufficient scope --------------------------------------------------------
@@ -265,10 +274,12 @@ def check_authorize_url(url: str, base_url: str, auth_server_url: str | None) ->
     local = base.scheme == "http" and base.hostname in _LOCAL_HOSTS
     if not (target.scheme == "https" or (local and target.scheme == "http")):
         raise PawOsError("Refusing to open a sign-in page that is not https.")
-    if target.hostname != base.hostname:
-        raise PawOsError(f"Refusing to open a sign-in page on {target.hostname}.")
-    if auth_server_url and urlsplit(auth_server_url).hostname != base.hostname:
-        raise PawOsError("Refusing a sign-in server on a different host than the base URL.")
+    if "\\" in url or "@" in target.netloc:
+        raise PawOsError("Refusing a sign-in page URL with credentials or backslashes.")
+    if _host_port(url) != _host_port(base_url):
+        raise PawOsError(f"Refusing to open a sign-in page on {target.netloc}.")
+    if not auth_server_url or _host_port(auth_server_url) != _host_port(base_url):
+        raise PawOsError("Refusing a sign-in server that is not the base URL's own host.")
 
 
 def _restore_discovery(provider: Any, storage: MCPTokenStorage) -> None:
@@ -358,6 +369,12 @@ def _leaves(exc: BaseException) -> list[BaseException]:
     return [exc]
 
 
+def first_cause(exc: BaseException) -> BaseException:
+    """The first real error inside a (nested) exception group."""
+    leaves = [e for e in _leaves(exc) if not isinstance(e, asyncio.CancelledError)]
+    return leaves[0] if leaves else exc
+
+
 def explain(exc: BaseException, base_url: str) -> PawOsError | None:
     """The terminal-ready error inside whatever the transport raised, if any."""
     from mcp.client.auth.exceptions import OAuthFlowError
@@ -442,8 +459,12 @@ async def login(
         loopback.close()
         if provider.context.current_tokens is not None:
             _remember_discovery(provider, storage)
-    tokens = provider.context.current_tokens
-    return ((tokens and tokens.scope) or "").split()
+    stored = await storage.get_tokens()
+    if stored is None or provider.context.current_tokens is None:
+        raise PawOsError(
+            "Sign-in did not finish: the server never asked for it and no token was stored."
+        )
+    return (stored.scope or "").split()
 
 
 def logout(base_url: str) -> bool:

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -534,6 +535,11 @@ def _os_run(ctx: click.Context, make_coro):
         return _run_async(make_coro(os_client, base_url))
     except os_client.PawOsError as e:
         raise click.ClickException(str(e)) from None
+    except Exception as e:  # unknown: a fixed line, never a raw traceback or message
+        if os.environ.get("PAW_OS_DEBUG") == "1":
+            raise
+        name = type(os_client.first_cause(e)).__name__
+        raise click.ClickException(f"{name}; run with PAW_OS_DEBUG=1 for details") from None
     finally:
         mcp_logger.setLevel(level)
 
