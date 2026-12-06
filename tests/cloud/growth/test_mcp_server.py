@@ -41,6 +41,7 @@ from pocketpaw_ee.cloud.chat.agent_service import (  # noqa: E402
     attach_agent_identity,
     detach_agent_identity,
 )
+from pocketpaw_ee.cloud.growth import service_agent  # noqa: E402
 from pocketpaw_ee.cloud.growth.domain import GATE_OWNED_TARGETS  # noqa: E402
 
 from pocketpaw.instinct.store import InstinctStore  # noqa: E402
@@ -810,17 +811,17 @@ class TestIcpRowCarriesTheLastPreview:
         }
 
     def test_a_single_hunt_read_carries_the_full_preview(self):
-        row = growth_mcp._icp_row(self._icp(self._stored()), full_preview=True)
+        row = service_agent.icp_row(self._icp(self._stored()), full_preview=True)
         # Web-sourced text rides inside the untrusted envelope.
         assert row["last_preview"]["untrusted_web_content"] == self._stored()
         assert row["last_preview_at"] == "2026-09-29T10:00:00Z"
 
     def test_a_list_row_carries_only_a_summary(self):
-        row = growth_mcp._icp_row(self._icp(self._stored()))
+        row = service_agent.icp_row(self._icp(self._stored()))
         assert row["last_preview"] == {"found": 1, "error": ""}
 
     def test_a_never_previewed_hunt_says_so(self):
-        row = growth_mcp._icp_row(self._icp(None))
+        row = service_agent.icp_row(self._icp(None))
         assert row["last_preview"] is None
         assert row["last_preview_at"] is None
 
@@ -842,8 +843,8 @@ def test_draft_row_carries_blueprint_version():
         created_at=None,
         updated_at=None,
     )
-    assert growth_mcp._draft_row(d)["blueprint_version"] == 3
-    assert growth_mcp._draft_row(d, body=False)["blueprint_version"] == 3
+    assert service_agent.draft_row(d)["blueprint_version"] == 3
+    assert service_agent.draft_row(d, body=False)["blueprint_version"] == 3
 
 
 # ---------------------------------------------------------------------------
@@ -1072,7 +1073,7 @@ class TestUnboundFallbacks:
                 {"prospect_id": "000000000000000000000000", "channel": "linkedin", "body": "x"}
             )
         text = _error_text(missing)
-        assert "could not create the draft" in text and "not found" in text.lower()
+        assert "could not run growth_create_draft" in text and "not found" in text.lower()
 
     @pytest.mark.asyncio
     async def test_an_archived_bound_brand_reads_as_unbound(self, mongo_db, admin_w1, brands):
@@ -1186,7 +1187,7 @@ class TestAnalyzeAndAudit:
                 _handler("growth_seed_blueprint"),
                 _handler("growth_audit"),
             ):
-                assert growth_mcp.NO_BRAND_MESSAGE in _error_text(await handler({}))
+                assert service_agent.NO_BRAND_MESSAGE in _error_text(await handler({}))
 
     @pytest.mark.asyncio
     async def test_analyze_runs_on_the_bound_brand(self, mongo_db, admin_w1, brands, monkeypatch):
@@ -1476,10 +1477,10 @@ class TestAfterReview:
 
         monkeypatch.setenv("GROWTH_DISCOVERY_MONTHLY_MAX", "0")
         icp_id = await _icp_with_preview(admin_w1, brand, [_item("one.dev")])
-        from pocketpaw_ee.agent.mcp_servers.growth import _build_ctx
+        from pocketpaw_ee.agent.mcp_servers._commands import agent_ctx
 
         with pytest.raises(RateLimited) as exc:
-            await growth_service.file_icp_preview(_build_ctx("w1", admin_w1), icp_id)
+            await growth_service.file_icp_preview(agent_ctx("w1", admin_w1, "growth"), icp_id)
         assert exc.value.code == "icp.monthly_ceiling"
         assert exc.value.status_code == 429
 

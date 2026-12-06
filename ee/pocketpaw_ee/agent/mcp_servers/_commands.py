@@ -11,8 +11,8 @@
 #   * ok -> the result as compact JSON text;
 #   * denied -> ``{"ok": false, "denied": true, "code", "message"}`` as a
 #     success, so the agent can explain the refusal;
-#   * a service CloudError -> ``Error: could not run <tool>: <code>: <message>``
-#     (the code is what the agent quotes back);
+#   * a service CloudError, NotFound included -> ``Error: could not run <tool>:
+#     <code>: <message>`` (the code is what the agent quotes back);
 #   * anything else -> ``Error: <message>`` with ``is_error``.
 # ``claude_agent_sdk`` is imported lazily, so a missing SDK only disables tools.
 
@@ -48,6 +48,19 @@ def _identity() -> tuple[str | None, str | None]:
         return None, None
 
 
+def agent_ctx(workspace_id: str, user_id: str, surface: str) -> Any:
+    """The ``RequestContext`` an agent-door call runs under."""
+    from pocketpaw_ee.cloud._core.context import RequestContext, ScopeKind
+
+    return RequestContext(
+        user_id=user_id,
+        workspace_id=workspace_id,
+        request_id=f"mcp-{surface}",
+        scope=ScopeKind.WORKSPACE,
+        started_at=datetime.now(UTC),
+    )
+
+
 async def call_command(cmd: Command, server_name: str, args: Any) -> dict[str, Any]:
     """One agent-door call of ``cmd``."""
     workspace_id, user_id = _identity()
@@ -57,15 +70,7 @@ async def call_command(cmd: Command, server_name: str, args: Any) -> dict[str, A
             "(call it from a cloud chat session).",
             error=True,
         )
-    from pocketpaw_ee.cloud._core.context import RequestContext, ScopeKind
-
-    ctx = RequestContext(
-        user_id=user_id,
-        workspace_id=workspace_id,
-        request_id=f"mcp-{cmd.surface}",
-        scope=ScopeKind.WORKSPACE,
-        started_at=datetime.now(UTC),
-    )
+    ctx = agent_ctx(workspace_id, user_id, cmd.surface)
     outcome = await run_command(cmd, ctx, args if isinstance(args, dict) else {})
     ok = outcome.kind == "ok"
     record_tool_call(
@@ -82,7 +87,7 @@ async def call_command(cmd: Command, server_name: str, args: Any) -> dict[str, A
         return _json(
             {"ok": False, "denied": True, "code": outcome.code, "message": outcome.message}
         )
-    if outcome.kind == "error" and outcome.detail:
+    if outcome.kind in ("error", "not_found") and outcome.detail:
         return _text(f"Error: could not run {cmd.name}: {outcome.detail}", error=True)
     return _text(f"Error: {outcome.message}", error=True)
 

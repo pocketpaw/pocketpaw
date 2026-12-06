@@ -8,9 +8,10 @@
 from __future__ import annotations
 
 from pocketpaw_ee.cloud._core.commands import Command
+from pocketpaw_ee.cloud.growth import commands as growth
 from pocketpaw_ee.cloud.growth.social import commands as growth_social
 
-_MODULES = (growth_social,)
+_MODULES = (growth_social, growth)
 
 
 def all_commands() -> tuple[Command, ...]:

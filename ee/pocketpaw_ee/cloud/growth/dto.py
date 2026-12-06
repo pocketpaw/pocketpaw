@@ -26,9 +26,9 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
 from pocketpaw_ee.cloud.growth.domain import (
     DEFAULT_ICP_MAX_PER_RUN,
@@ -854,6 +854,244 @@ class GrowthSettingsResponse(BaseModel):
 
 class UpdateGrowthSettingsRequest(BaseModel):
     mock_delivery: bool
+
+
+# ---------------------------------------------------------------------------
+# MCP command requests (``growth/commands.py``): the arguments an agent sends on
+# either door. Unknown keys are dropped (the schema still says
+# ``additionalProperties: false``), so a stray ``workspace_id`` or ``status``
+# changes nothing. A blank or non-string optional text reads as "not given",
+# list limits clamp to 1..100 rather than refuse, and the checks a public write
+# needs (domain, subject, body) run here, before any quota is claimed.
+# ---------------------------------------------------------------------------
+
+MCP_DEFAULT_LIST_LIMIT = 25
+MCP_MAX_LIST_LIMIT = 100
+
+
+def _opt_text(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    return value.strip() or None
+
+
+def _clamp_limit(value: Any) -> int:
+    try:
+        return max(1, min(int(value), MCP_MAX_LIST_LIMIT))
+    except (TypeError, ValueError):
+        return MCP_DEFAULT_LIST_LIMIT
+
+
+def _str_list(value: Any) -> Any:
+    if not isinstance(value, list):
+        return value
+    return [v.strip() for v in value if isinstance(v, str) and v.strip()]
+
+
+_Text = Annotated[str | None, BeforeValidator(_opt_text)]
+_Id = Annotated[str, BeforeValidator(lambda v: v.strip() if isinstance(v, str) else v)]
+_Limit = Annotated[int, BeforeValidator(_clamp_limit), Field(ge=1, le=MCP_MAX_LIST_LIMIT)]
+_BRAND_ID = (
+    "The Growth brand to work on. Optional when the workspace has one brand or one "
+    "is open in Growth; growth_list_brands lists them."
+)
+
+
+class _McpArgs(BaseModel):
+    model_config = ConfigDict(extra="ignore", json_schema_extra={"additionalProperties": False})
+
+
+class _BrandArgs(_McpArgs):
+    brand_id: _Text = Field(None, description=_BRAND_ID)
+
+
+class McpListProspectsRequest(_BrandArgs):
+    tier: Annotated[Literal["a", "b", "c", "unqualified"] | None, BeforeValidator(_opt_text)] = None
+    status: Annotated[ProspectStatus | None, BeforeValidator(_opt_text)] = Field(
+        None, description="Filter by prospect lifecycle status (a READ filter)."
+    )
+    source: Annotated[
+        Literal["clay", "directory", "manual"] | None, BeforeValidator(_opt_text)
+    ] = None
+    q: _Text = Field(None, description="Search name/company/domain/brief.")
+    sort: Annotated[
+        Literal["newest", "oldest", "company", "tier"] | None, BeforeValidator(_opt_text)
+    ] = None
+    cursor: _Text = Field(None, description="The previous page's next_cursor.")
+    limit: _Limit = Field(
+        MCP_DEFAULT_LIST_LIMIT, description=f"Rows per page (default {MCP_DEFAULT_LIST_LIMIT})."
+    )
+
+
+class McpProspectIdRequest(_McpArgs):
+    prospect_id: _Id = Field(min_length=1)
+
+
+class McpListDraftsRequest(_BrandArgs):
+    prospect_id: _Text = None
+    channel: Annotated[DraftChannel | None, BeforeValidator(_opt_text)] = None
+    status: Annotated[DraftStatus | None, BeforeValidator(_opt_text)] = Field(
+        None, description="Filter by draft status (a READ filter; it moves nothing)."
+    )
+    limit: _Limit = MCP_DEFAULT_LIST_LIMIT
+
+
+class McpUpsertProspectRequest(_BrandArgs):
+    domain: _Id = Field(min_length=1, description="Company website domain, the dedupe key.")
+    name: _Text = Field(
+        None,
+        description=(
+            "Person's real name, only if verified. Leave empty otherwise; "
+            "never put a role or a placeholder here."
+        ),
+    )
+    company: _Text = None
+    source: Annotated[
+        Literal["clay", "directory", "manual"] | None, BeforeValidator(_opt_text)
+    ] = Field(None, description="Where the prospect came from (default manual).")
+    tier: Annotated[Literal["a", "b", "c", "unqualified"] | None, BeforeValidator(_opt_text)] = (
+        Field(None, description="Qualification tier; a is the best fit.")
+    )
+    research_brief: _Text = Field(
+        None, description="What you found: the fit, the hook, the specific observation."
+    )
+    emails: Annotated[list[str] | None, BeforeValidator(_str_list)] = None
+    linkedin_url: _Text = None
+    whatsapp_number: _Text = None
+
+    @field_validator("domain")
+    @classmethod
+    def _clean_domain(cls, v: str) -> str:
+        cleaned = _normalise_domain(v)
+        if not cleaned:
+            raise ValueError("domain must contain a hostname")
+        return cleaned
+
+
+class McpCreateDraftRequest(_McpArgs):
+    prospect_id: _Id = Field(min_length=1)
+    channel: DraftChannel
+    body: str = Field(min_length=1, max_length=10_000, description="The message copy.")
+    subject: _Text = Field(None, description="Email subject line (email only).")
+    variant: Annotated[DraftVariant | None, BeforeValidator(_opt_text)] = None
+    demo_url: _Text = Field(None, description="Optional demo link to include.")
+
+    @field_validator("body")
+    @classmethod
+    def _non_blank_body(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("body must not be blank")
+        return v
+
+    @model_validator(mode="after")
+    def _subject_is_email_only(self) -> McpCreateDraftRequest:
+        if self.channel != "email" and self.subject is not None:
+            raise ValueError("subject is only valid on the email channel")
+        return self
+
+
+class McpUpdateDraftRequest(_McpArgs):
+    draft_id: _Id = Field(min_length=1)
+    subject: _Text = None
+    body: str | None = Field(None, min_length=1, max_length=10_000)
+    demo_url: _Text = None
+
+    @field_validator("body")
+    @classmethod
+    def _non_blank_body(cls, v: str | None) -> str | None:
+        if v is not None and not v.strip():
+            raise ValueError("body must not be blank")
+        return v
+
+    @model_validator(mode="after")
+    def _at_least_one_field(self) -> McpUpdateDraftRequest:
+        if self.subject is None and self.body is None and self.demo_url is None:
+            raise ValueError("provide at least one of subject / body / demo_url")
+        return self
+
+
+class McpDraftIdRequest(_McpArgs):
+    draft_id: _Id = Field(min_length=1)
+
+
+class McpProposeBatchRequest(_McpArgs):
+    draft_ids: Annotated[list[str], BeforeValidator(_str_list)] = Field(
+        min_length=1, max_length=100
+    )
+
+
+class McpLinkedInQueueRequest(_BrandArgs):
+    limit: _Limit = MCP_DEFAULT_LIST_LIMIT
+
+
+class McpListIcpsRequest(_BrandArgs):
+    project_id: _Text = None
+
+
+class McpIcpIdRequest(_McpArgs):
+    icp_id: _Id = Field(min_length=1)
+
+
+class McpCreateIcpRequest(_BrandArgs):
+    name: _Id = Field(min_length=1, description="Short label, e.g. 'Pune web shops'.")
+    criteria: _Id = Field(
+        min_length=1, description="Who to look for, in a sentence the researcher reads."
+    )
+    geography: _Text = None
+    exclusions: _Text = Field(None, description="Who to skip.")
+    max_per_run: int = Field(DEFAULT_ICP_MAX_PER_RUN, ge=1, le=MAX_ICP_MAX_PER_RUN)
+    project_id: _Text = Field(
+        None, description="The client this hunt prospects for, when the workspace uses projects."
+    )
+
+
+class McpBrandProspectRequest(_BrandArgs):
+    prospect_id: _Id = Field(min_length=1)
+
+
+class McpBrandIcpRequest(_BrandArgs):
+    icp_id: _Id = Field(min_length=1)
+
+
+class McpUpdateIcpRequest(_BrandArgs):
+    icp_id: _Id = Field(min_length=1)
+    name: _Text = None
+    criteria: _Text = None
+    geography: _Text = None
+    exclusions: _Text = None
+    max_per_run: int | None = Field(
+        None, ge=1, le=MAX_ICP_MAX_PER_RUN, description="Prospects one run may file."
+    )
+
+
+class McpEmptyRequest(_McpArgs):
+    pass
+
+
+class McpBrandRequest(_BrandArgs):
+    pass
+
+
+class McpCreateBrandRequest(_McpArgs):
+    company_name: _Id = Field(min_length=1)
+    website: _Text = Field(None, description="The project's site URL.")
+
+
+class McpAnalyzeWebsiteRequest(_BrandArgs):
+    website: _Text = None
+
+
+class McpSaveBlueprintUnitRequest(_BrandArgs):
+    unit: _Id = Field(min_length=1, description="brand, strategy, plan, or play:<id>.")
+    fields: dict[str, Any] = Field(min_length=1)
+    base_version: int = Field(ge=0)
+    base_rev: int = Field(ge=0)
+
+
+class McpDraftProspectRequest(_BrandArgs):
+    prospect_id: _Id = Field(min_length=1)
+    channels: list[DraftChannel] | None = None
+    note: _Text = Field(None, max_length=1000)
 
 
 __all__ = [
