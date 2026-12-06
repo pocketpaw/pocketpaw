@@ -1,15 +1,26 @@
 """OIDC SSO orchestration — upsert/get/delete config, login flow, JIT.
 
-State storage uses the shared Redis client (one-shot consume: GET then
-DEL) with a 10-minute TTL. The state key payload pins ``workspace_id``
-+ optional PKCE ``code_verifier`` so the callback rebinds to the right
-workspace + verifier without trusting any query-string value.
+State storage is the shared ``auth/_oauth_state.py`` store (one-shot consume,
+10-minute TTL) under the ``sso_state:`` key prefix. The state payload pins
+``workspace_id`` + the PKCE ``code_verifier`` so the callback rebinds to the
+right workspace + verifier without trusting any query-string value.
 
-2026-07-29 (AM-1): the state machinery moved to ``auth/_oauth_state.py`` so the
-consumer social flow (Google / GitHub) reuses it instead of growing a second,
-subtly different copy. Behaviour here is unchanged — same ``sso_state:`` key
-prefix, same 600s TTL, same ``sso.invalid_state`` error code — so existing
-states in flight across a deploy still redeem.
+Who a login may sign in (``complete_login``). A workspace admin picks the
+identity provider, so the provider's word alone proves nothing about an
+address. The provider is trusted only for:
+
+* people who are already members of the workspace whose config is in use, and
+* addresses under a domain that is in the config's ``allowed_domains`` AND
+  that the workspace has proven by DNS (``verified_domains`` entry with
+  ``verified=True``). Only this path may attach an existing account to the
+  workspace or JIT-provision a new one.
+
+``allowed_domains`` is admin-typed and narrows the verified set; it is never
+proof of ownership by itself. ``email_verified`` is refused when the provider
+sends it as anything but true (in the ID token or userinfo); a provider that
+omits it is accepted, because several enterprise providers never send it and
+the two rules above already bound what an omitted claim can reach.
+Deactivated accounts are refused. Every refusal happens before any write.
 """
 
 from __future__ import annotations
@@ -62,8 +73,7 @@ def _frontend_root() -> str:
     return os.environ.get("POCKETPAW_FRONTEND_BASE_URL", "/").rstrip("/") or "/"
 
 
-#: Re-exported for callers/tests that referenced the private helper here before
-#: it moved to the shared module in AM-1.
+#: Re-exported for callers/tests that reference the helper from this module.
 _pkce_pair = _oauth_state.pkce_pair
 
 
@@ -202,6 +212,17 @@ def _email_domain(email: str) -> str:
     return email.split("@", 1)[1].lower() if "@" in email else ""
 
 
+def _is_true(value: Any) -> bool:
+    """Some providers send booleans as the strings "true"/"false"."""
+    return value is True or (isinstance(value, str) and value.strip().lower() == "true")
+
+
+def _domain_is_verified(workspace: _WorkspaceDoc, domain: str) -> bool:
+    return bool(domain) and any(
+        d.verified and d.domain == domain for d in workspace.verified_domains
+    )
+
+
 async def _ensure_membership(user: _UserDoc, workspace_id: str) -> None:
     if any(m.workspace == workspace_id for m in user.workspaces):
         return
@@ -266,16 +287,35 @@ async def complete_login(code: str, state: str) -> _UserDoc:
     if not email:
         raise Forbidden("sso.email_missing", "provider returned no email")
 
+    # A provider that says the address is unverified is taken at its word.
+    # One that omits the claim is accepted — see the module docstring.
+    for source in (userinfo, claims):
+        if "email_verified" in source and not _is_true(source["email_verified"]):
+            raise Forbidden("sso.email_not_verified", "provider did not verify this email")
+
     existing = await _UserDoc.find_one(_UserDoc.email == email)
     domain = _email_domain(email)
-    domain_allowed = domain in (cfg.allowed_domains or [])
-    jit = False
-    if existing is None:
-        if not domain_allowed:
+    is_member = existing is not None and any(
+        m.workspace == str(workspace.id) for m in existing.workspaces
+    )
+    if existing is not None and not existing.is_active:
+        raise Forbidden("sso.account_inactive", "this account is deactivated")
+    if not is_member:
+        # Not one of this workspace's people yet, so the provider's assertion
+        # only counts for a domain the workspace allows AND has proven it owns.
+        if domain not in (cfg.allowed_domains or []):
             raise Forbidden(
                 "sso.domain_not_allowed",
                 f"email domain '{domain}' not in workspace allowlist",
             )
+        if not _domain_is_verified(workspace, domain):
+            raise Forbidden(
+                "sso.domain_not_verified",
+                f"email domain '{domain}' is not a verified domain of this workspace",
+            )
+
+    jit = False
+    if existing is None:
         full_name = userinfo.get("name") or claims.get("name") or ""
         # Sentinel rather than "" so the password verifier deterministically
         # fails — an empty hash could land in code paths that treat it as
@@ -293,17 +333,6 @@ async def complete_login(code: str, state: str) -> _UserDoc:
         jit = True
     else:
         user = existing
-        # Existing user is allowed if they're already a member of THIS
-        # workspace (re-login) OR their domain is in the allowlist (cross-
-        # workspace auto-join). Otherwise refuse — without this gate a user
-        # from any other workspace could be silently auto-joined here just
-        # by hitting our /callback with their IdP-signed identity.
-        is_member = any(m.workspace == str(workspace.id) for m in user.workspaces)
-        if not (is_member or domain_allowed):
-            raise Forbidden(
-                "sso.domain_not_allowed",
-                f"email domain '{domain}' not in workspace allowlist",
-            )
 
     await _ensure_membership(user, str(workspace.id))
 
