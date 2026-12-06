@@ -2317,8 +2317,8 @@ async def update_agent_watch_list(
         MAX_REPLY_QUERIES,
     )
     if handles != doc.reply_watch_handles or searches != doc.reply_queries:
-        doc.reply_watch_handles, doc.reply_queries = handles, searches
-        await doc.save()
+        # Only these two fields, so a concurrent profile edit is not overwritten.
+        await doc.set({"reply_watch_handles": handles, "reply_queries": searches})
     # no-event: the Growth UI re-fetches the profile.
     return {"handles": handles, "searches": searches, "over_cap": over_cap, "invalid": invalid}
 

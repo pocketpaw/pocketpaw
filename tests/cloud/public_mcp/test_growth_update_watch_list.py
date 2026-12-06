@@ -84,7 +84,7 @@ async def test_invalid_handles_and_searches_are_reported_not_saved(ws):
     assert data["searches"] == ["q" * 200]
     assert data["invalid"] == ["has space", "x" * 16, "@", long]
     assert data["over_cap"] == []
-    assert res["content"][0]["text"] == "Watching 2 handles and 1 searches; 4 invalid."
+    assert res["content"][0]["text"] == "Watching 2 handles and 1 search; 4 invalid."
     assert await _stored(bid) == (["foo", "ok_1"], ["q" * 200])
 
 

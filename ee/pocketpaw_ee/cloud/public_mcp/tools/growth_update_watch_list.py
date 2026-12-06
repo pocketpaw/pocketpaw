@@ -26,7 +26,8 @@ ANNOTATIONS = ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorl
 
 def watch_summary(data: dict) -> str:
     """Plain-words first line for an ``update_agent_watch_list`` result."""
-    parts = [f"Watching {len(data['handles'])} handles and {len(data['searches'])} searches"]
+    h, q = len(data["handles"]), len(data["searches"])
+    parts = [f"Watching {h} handle{'' if h == 1 else 's'} and {q} search{'' if q == 1 else 'es'}"]
     if data["over_cap"]:
         parts.append(f"{len(data['over_cap'])} over the cap")
     if data["invalid"]:
