@@ -983,11 +983,12 @@ def mount_cloud(app: FastAPI) -> None:
     # Gated by tests/cloud/test_uploads_mount_scope.py.
     from pathlib import Path
 
-    from fastapi.staticfiles import StaticFiles
+    from pocketpaw_ee.cloud.agents.avatar_static import AvatarStaticFiles
 
+    # Raster extensions only, with nosniff: an old .svg/.html avatar 404s.
     avatars_dir = Path.home() / ".pocketpaw" / "uploads" / "avatars"
     avatars_dir.mkdir(parents=True, exist_ok=True)
-    app.mount("/uploads/avatars", StaticFiles(directory=str(avatars_dir)), name="uploads")
+    app.mount("/uploads/avatars", AvatarStaticFiles(directory=str(avatars_dir)), name="uploads")
 
     # Paw Bar glass app (A1) — the iframe served by GET /api/v1/paw-bar/frame loads
     # pawbar.js + pawbar.css from THIS root-absolute mount. The dir is configurable

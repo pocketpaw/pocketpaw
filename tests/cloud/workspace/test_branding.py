@@ -18,7 +18,7 @@ from unittest.mock import MagicMock
 import pytest
 from beanie import PydanticObjectId
 from pocketpaw_ee.cloud._core.context import RequestContext, ScopeKind
-from pocketpaw_ee.cloud._core.errors import Forbidden
+from pocketpaw_ee.cloud._core.errors import BadRequest, Forbidden
 from pocketpaw_ee.cloud.models.user import User as _UserDoc
 from pocketpaw_ee.cloud.models.workspace import Branding
 from pocketpaw_ee.cloud.models.workspace import Workspace as _WorkspaceDoc
@@ -79,12 +79,14 @@ async def owner() -> _UserDoc:
     return await _seed_user(email="owner@x.c", full_name="Owner")
 
 
-async def _seed_asset(*, file_id: str, workspace: str, owner_id: str) -> _FileUploadDoc:
+async def _seed_asset(
+    *, file_id: str, workspace: str, owner_id: str, mime: str = "image/png"
+) -> _FileUploadDoc:
     doc = _FileUploadDoc(
         file_id=file_id,
         storage_key=f"key/{file_id}",
         filename=f"{file_id}.png",
-        mime="image/png",
+        mime=mime,
         size=128,
         workspace=workspace,
         owner=owner_id,
@@ -352,3 +354,56 @@ async def test_admin_allowed_branding_update_via_gate() -> None:
     # Returns the resolved role on success; no raise.
     role = await check_workspace_action(admin, "ws1", "workspace.update")
     assert role == WorkspaceRole.ADMIN
+
+
+@pytest.mark.parametrize("field", ["logo_asset", "favicon_asset"])
+async def test_branding_rejects_svg_that_failed_validation(owner, field) -> None:
+    """An SVG with script is stored download-only (application/octet-stream).
+    Saving it as the logo is a clear 400, not a silently broken logo."""
+    ws = await workspace_service.create(
+        _ctx(str(owner.id)), CreateWorkspaceRequest(name="Acme", slug="acme")
+    )
+    await _seed_asset(
+        file_id="bad_logo", workspace=ws.id, owner_id=str(owner.id), mime="application/octet-stream"
+    )
+    with pytest.raises(BadRequest) as exc:
+        await workspace_service.update(
+            _ctx(str(owner.id)),
+            ws.id,
+            UpdateWorkspaceRequest(branding=BrandingPatch(**{field: "bad_logo"})),
+        )
+    assert exc.value.status_code == 400
+    assert exc.value.code == "workspace.branding_asset_not_image"
+    read = await workspace_service.get(_ctx(str(owner.id)), ws.id)
+    assert read.branding is None or getattr(read.branding, field) is None
+
+
+async def test_branding_accepts_validated_svg_logo(owner) -> None:
+    ws = await workspace_service.create(
+        _ctx(str(owner.id)), CreateWorkspaceRequest(name="Acme", slug="acme")
+    )
+    await _seed_asset(
+        file_id="svg_logo", workspace=ws.id, owner_id=str(owner.id), mime="image/svg+xml"
+    )
+    await workspace_service.update(
+        _ctx(str(owner.id)),
+        ws.id,
+        UpdateWorkspaceRequest(branding=BrandingPatch(logo_asset="svg_logo")),
+    )
+    read = await workspace_service.get(_ctx(str(owner.id)), ws.id)
+    assert read.branding.logo_asset == "svg_logo"
+
+
+async def test_branding_accepts_ico_favicon(owner) -> None:
+    """The settings panel offers .ico for favicons; any image/* type passes."""
+    ws = await workspace_service.create(
+        _ctx(str(owner.id)), CreateWorkspaceRequest(name="Acme", slug="acme")
+    )
+    await _seed_asset(file_id="fav", workspace=ws.id, owner_id=str(owner.id), mime="image/x-icon")
+    await workspace_service.update(
+        _ctx(str(owner.id)),
+        ws.id,
+        UpdateWorkspaceRequest(branding=BrandingPatch(favicon_asset="fav")),
+    )
+    read = await workspace_service.get(_ctx(str(owner.id)), ws.id)
+    assert read.branding.favicon_asset == "fav"

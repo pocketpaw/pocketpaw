@@ -22,7 +22,7 @@ from fastapi.responses import StreamingResponse
 
 from pocketpaw.api.deps import require_scope
 from pocketpaw.dashboard_auth import get_access_token
-from pocketpaw.uploads.config import INLINE_MIMES, UploadSettings
+from pocketpaw.uploads.config import UploadSettings, download_headers
 from pocketpaw.uploads.errors import NotFound
 from pocketpaw.uploads.factory import build_adapter
 from pocketpaw.uploads.file_store import JSONLFileStore
@@ -165,14 +165,8 @@ async def download(
         rec, it = await _SVC.stream(file_id, requester_id=_OWNER)
     except NotFound as e:
         raise HTTPException(status_code=404, detail="not found") from e
-    disposition = "inline" if rec.mime in INLINE_MIMES else "attachment"
     return StreamingResponse(
-        it,
-        media_type=rec.mime,
-        headers={
-            "Content-Disposition": f'{disposition}; filename="{rec.filename}"',
-            "X-Content-Type-Options": "nosniff",
-        },
+        it, media_type=rec.mime, headers=download_headers(rec.mime, rec.filename)
     )
 
 

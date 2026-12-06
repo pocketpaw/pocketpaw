@@ -1,9 +1,8 @@
-# Changes (2026-10-01, CN-4): realtime imports point at _core.realtime; the
-# cloud.realtime re-export shim is deleted.
 """EEMultipartService — resumable uploads, from init to a ``FileUpload`` row.
 
-Created 2026-09-14 (feat/uploads-multipart-endpoints). Implements the server
-half of ``docs/design/drafts/2026-09-14-multipart-upload-contract.md``.
+The server half of ``docs/design/drafts/2026-09-14-multipart-upload-contract.md``.
+The client asserts the type (no bytes pass through here), so ``image/svg+xml``
+is recorded as an opaque type: only validated bytes are ever stored as SVG.
 
 **What this file is really for.** ``EEUploadService.upload_many`` cannot be
 reused here and it is worth being exact about why, because "call the existing
@@ -33,17 +32,10 @@ init must still be caught and its object deleted.
 abort and on expiry. It is keyed to the UTC day it was claimed on and refunded
 against that day — see ``upload_budget.release``.
 
-**``complete`` is server-authoritative** (revised 2026-09-14, from PR3's
-findings). The manifest comes from the storage provider's own ``list_parts``,
-not from the request body. The first shape required an etag per part from the
-client, which is unsatisfiable after precisely the event resume exists for: a
-reloaded client has no etags for its previous session's parts, and on the
-presigned path this side never saw them either. It also quietly depended on the
-bucket setting ``Access-Control-Expose-Headers: ETag``, without which the
-browser cannot read a presigned PUT's etag at all and every presigned upload
-would have failed at the last step after succeeding part by part. Reading the
-manifest from the provider removes that dependency instead of documenting it,
-which is why no CORS change accompanies this. ``_resolve_parts`` has the detail.
+**``complete`` is server-authoritative.** The manifest comes from the storage
+provider's own ``list_parts``, not the request body: a reloaded client has no
+etags for its earlier parts, and a browser cannot read a presigned PUT's etag
+unless the bucket exposes the header. ``_resolve_parts`` has the detail.
 
 **The head_object recovery.** ``S3StorageAdapter.complete_multipart`` HEADs the
 object after completing, because ``complete_multipart_upload`` returns neither
@@ -81,6 +73,7 @@ from pocketpaw.uploads.errors import InvalidPart, ObjectNotDescribed
 from pocketpaw.uploads.errors import NotFound as UploadNotFound
 from pocketpaw.uploads.file_store import FileRecord
 from pocketpaw.uploads.keys import new_storage_key
+from pocketpaw.uploads.svg_safety import SVG_MIME
 from pocketpaw_ee.cloud._core.errors import (
     BadRequest,
     ConflictError,
@@ -690,13 +683,17 @@ def _resolve_mime(raw: object, filename: str) -> str:
     presigned path the bytes never pass through us. The type is therefore
     client-asserted, which is safe for the same reason the wildcard type policy
     is safe — ``INLINE_MIMES`` and the download rails decide what may render,
-    not this string.
+    not this string. The one exception is SVG: ``image/svg+xml`` is recorded
+    only for bytes ``svg_safety`` has parsed, so here it becomes an opaque type.
     """
     if raw is not None and not isinstance(raw, str):
         raise BadRequest("multipart.invalid", "mime must be a string")
     mime = normalize_mime(raw if isinstance(raw, str) else "")
     if is_generic_mime(mime):
         mime = mime_for_filename(filename) or mime
+    if mime == SVG_MIME:
+        # Only validated bytes are stored as SVG, and these are never seen.
+        return "application/octet-stream"
     return mime
 
 

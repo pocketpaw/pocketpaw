@@ -372,9 +372,13 @@ async def upload_profile_pic(
     if not file.filename:
         raise HTTPException(status_code=400, detail="No filename provided")
 
-    # Validate file type
-    allowed = {"image/jpeg", "image/png", "image/webp"}
-    if file.content_type not in allowed:
+    # The extension comes from the validated type, never the client filename:
+    # these files are served publicly from our origin by a StaticFiles mount
+    # that picks Content-Type from the extension, so "x.svg" or "x.html" sent
+    # as image/png would otherwise be stored XSS.
+    ext_for_type = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
+    ext = ext_for_type.get(file.content_type or "")
+    if ext is None:
         raise HTTPException(status_code=400, detail="Only JPEG, PNG, and WebP images are allowed")
 
     content = await file.read()
@@ -382,7 +386,6 @@ async def upload_profile_pic(
         raise HTTPException(status_code=400, detail="File size must be under 5 MB")
 
     # Save to ~/.pocketpaw/uploads/avatars/
-    ext = Path(file.filename).suffix.lower() or ".png"
     upload_dir = Path.home() / ".pocketpaw" / "uploads" / "avatars"
     upload_dir.mkdir(parents=True, exist_ok=True)
     filename = f"{agent_id}-{uuid.uuid4().hex[:8]}{ext}"

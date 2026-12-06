@@ -277,7 +277,18 @@ async def test_oversize_rejected(beanie_db, monkeypatch: pytest.MonkeyPatch) -> 
     ("filename", "content", "expected_mime"),
     [
         ("evil.html", "<script>alert(1)</script>", "text/html"),
-        ("evil.svg", "<svg xmlns='http://www.w3.org/2000/svg'><script/></svg>", "image/svg+xml"),
+        # An SVG with script fails the upload validator, so it is kept but
+        # recorded as an opaque type: still delivered, never rendered.
+        (
+            "evil.svg",
+            "<svg xmlns='http://www.w3.org/2000/svg'><script/></svg>",
+            "application/octet-stream",
+        ),
+        (
+            "clean.svg",
+            "<svg xmlns='http://www.w3.org/2000/svg'><circle r='4'/></svg>",
+            "image/svg+xml",
+        ),
     ],
 )
 async def test_deliver_renderable_returns_stable_attachment_link(

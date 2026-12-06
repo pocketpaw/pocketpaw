@@ -288,3 +288,35 @@ def test_workspace_upload_accepts_any_type(ee_client: TestClient):
     assert data["failed"] == []
     assert data["uploaded"][0]["filename"] == "spaceship.blend"
     assert data["uploaded"][0]["mime"] == "application/x-blender"
+
+
+ACTIVE_SVG = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+CLEAN_SVG = b'<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>'
+_H = {"x-user": "u1", "x-workspace": "w1"}
+
+
+def test_workspace_active_svg_is_stored_download_only(ee_client: TestClient):
+    r = ee_client.post(
+        "/api/v1/uploads", files=[("files", ("logo.svg", ACTIVE_SVG, "image/svg+xml"))], headers=_H
+    )
+    assert r.status_code == 200, r.text
+    rec = r.json()["uploaded"][0]
+    assert rec["mime"] == "application/octet-stream"
+
+    r2 = ee_client.get(f"/api/v1/uploads/{rec['id']}", headers=_H)
+    assert r2.headers["content-type"].startswith("application/octet-stream")
+    assert r2.headers["content-disposition"].startswith("attachment")
+
+
+def test_workspace_svg_download_has_sandbox_csp(ee_client: TestClient):
+    r = ee_client.post(
+        "/api/v1/uploads", files=[("files", ("logo.svg", CLEAN_SVG, "image/svg+xml"))], headers=_H
+    )
+    rec = r.json()["uploaded"][0]
+    assert rec["mime"] == "image/svg+xml"
+
+    r2 = ee_client.get(f"/api/v1/uploads/{rec['id']}", headers=_H)
+    assert r2.content == CLEAN_SVG
+    assert r2.headers["content-disposition"].startswith("attachment")
+    assert r2.headers["x-content-type-options"] == "nosniff"
+    assert "sandbox" in r2.headers["content-security-policy"]

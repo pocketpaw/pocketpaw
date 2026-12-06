@@ -3159,11 +3159,33 @@ POCKETPAW_UPLOAD_ALLOWED_MIMES="image/*,application/pdf"
 ```
 
 **Accepting a type is not the same as rendering it inline.** This policy governs
-what may be *stored*; `INLINE_MIMES` governs what may be *served inline*. Every
-download rail serves anything outside that short set as
-`Content-Disposition: attachment`, so an uploaded `.html` or `.svg` downloads
-rather than executing on the storage origin. That set did not change when the
-type policy opened up.
+what may be *stored*; `INLINE_MIMES` governs what may be *served inline*. The
+upload download route (`GET /api/v1/uploads/{file_id}`, in both the OSS and
+cloud routers) serves anything outside that short set as
+`Content-Disposition: attachment` with `X-Content-Type-Options: nosniff` and a
+sandbox `Content-Security-Policy` (no script, no fetches), so an uploaded
+`.html` or `.svg` downloads rather than executing on our origin. A presigned S3
+link carries the same attachment disposition but no CSP, since the bucket sets
+the response headers. Other routes that serve stored files have their own
+rules. That set did not change when the type policy opened up.
+
+**SVG is recorded as `image/svg+xml` only after it parses clean.** An upload
+that resolves to SVG, or an XML type (`text/xml`, `application/xml`, `*+xml`)
+whose bytes hold an `<svg>` root, is parsed (UTF-8 only, at most 1 MiB, nesting
+at most 256 deep) and refused as SVG if it has a DOCTYPE other than the W3C SVG
+public one, an internal subset or entity declaration, a named entity other than
+the five XML ones, a processing instruction, `<script>`, `<foreignObject>` or
+other embedding elements, any `on*` attribute, a `javascript:` URL, an `href`
+that is not `#fragment` or an inline PNG/JPEG/GIF/WebP data URL, an animation of
+`href`, `xml:base`, or external `url()` / `@import` in CSS. A refused file still
+uploads, recorded as `application/octet-stream`, so it can only download.
+Multipart uploads never pass through the server, so an SVG sent that way is
+always recorded as `application/octet-stream`. A workspace logo or favicon must
+be a drawable image: setting one to any other type is a 400
+`workspace.branding_asset_not_image`. Agent profile pictures must be JPEG, PNG
+or WebP (else 400), and the public `/uploads/avatars` mount serves only
+`.jpg`, `.jpeg`, `.png`, `.webp` and `.gif` files, with `nosniff`; anything else
+there is a 404.
 
 **What a file is recorded as.** The stored `mime` comes from, in order: magic
 bytes (which overrule a lying `Content-Type`), the client's `Content-Type` when

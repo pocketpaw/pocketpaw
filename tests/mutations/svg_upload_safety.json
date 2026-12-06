@@ -1,0 +1,148 @@
+[
+  {
+    "label": "SVG validator stops refusing on* event handlers",
+    "file": "src/pocketpaw/uploads/svg_safety.py",
+    "find": "    if local.startswith(\"on\"):\n",
+    "replace": "    if False:\n",
+    "tests": [
+      "tests/uploads/test_svg_safety.py"
+    ]
+  },
+  {
+    "label": "SVG validator accepts a DOCTYPE internal subset (entities, ATTLIST defaults)",
+    "file": "src/pocketpaw/uploads/svg_safety.py",
+    "find": "        if has_internal_subset or name != \"svg\" or not (pubid or \"\").startswith(\"-//W3C//DTD SVG\"):\n",
+    "replace": "        if name != \"svg\" or not (pubid or \"\").startswith(\"-//W3C//DTD SVG\"):\n",
+    "tests": [
+      "tests/uploads/test_svg_safety.py"
+    ]
+  },
+  {
+    "label": "SVG validator accepts external hrefs",
+    "file": "src/pocketpaw/uploads/svg_safety.py",
+    "find": "    if local == \"href\" and not (\n",
+    "replace": "    if False and not (\n",
+    "tests": [
+      "tests/uploads/test_svg_safety.py"
+    ]
+  },
+  {
+    "label": "an SVG that fails validation is stored as image/svg+xml anyway",
+    "file": "src/pocketpaw/uploads/service.py",
+    "find": "                mime = OPAQUE_MIME\n",
+    "replace": "                pass\n",
+    "tests": [
+      "tests/uploads/test_service.py",
+      "tests/uploads/test_router.py"
+    ]
+  },
+  {
+    "label": "non-inline downloads lose the sandbox CSP",
+    "file": "src/pocketpaw/uploads/config.py",
+    "find": "        headers[\"Content-Security-Policy\"] = ATTACHMENT_CSP\n",
+    "replace": "        pass\n",
+    "tests": [
+      "tests/uploads/test_router.py",
+      "tests/cloud/uploads/test_router.py"
+    ]
+  },
+  {
+    "label": "OSS presign stops forcing attachment",
+    "file": "src/pocketpaw/uploads/service.py",
+    "find": "            response_content_disposition=download_disposition(rec.mime, rec.filename),\n",
+    "replace": "            response_content_disposition=None,\n",
+    "tests": [
+      "tests/uploads/test_service.py"
+    ]
+  },
+  {
+    "label": "multipart records a client-asserted SVG as image/svg+xml",
+    "file": "ee/pocketpaw_ee/cloud/uploads/multipart_service.py",
+    "find": "    if mime == SVG_MIME:\n",
+    "replace": "    if False:\n",
+    "tests": [
+      "tests/cloud/uploads/test_multipart.py"
+    ]
+  },
+  {
+    "label": "workspace logo/favicon accepts a non-image asset",
+    "file": "ee/pocketpaw_ee/cloud/workspace/service.py",
+    "find": "    if not (owned.mime or \"\").startswith(\"image/\"):\n",
+    "replace": "    if False:\n",
+    "tests": [
+      "tests/cloud/workspace/test_branding.py"
+    ]
+  },
+  {
+    "label": "agent profile picture takes its extension from the client filename again",
+    "file": "ee/pocketpaw_ee/cloud/agents/router.py",
+    "find": "    filename = f\"{agent_id}-{uuid.uuid4().hex[:8]}{ext}\"\n",
+    "replace": "    filename = f\"{agent_id}-{uuid.uuid4().hex[:8]}{Path(file.filename).suffix.lower() or ext}\"\n",
+    "tests": [
+      "tests/cloud/agents/test_profile_pic_extension.py"
+    ]
+  },
+  {
+    "label": "SVG validator accepts any DOCTYPE public id (XHTML DTD entities)",
+    "file": "src/pocketpaw/uploads/svg_safety.py",
+    "find": "        if has_internal_subset or name != \"svg\" or not (pubid or \"\").startswith(\"-//W3C//DTD SVG\"):\n",
+    "replace": "        if has_internal_subset or name != \"svg\":\n",
+    "tests": [
+      "tests/uploads/test_svg_safety.py"
+    ]
+  },
+  {
+    "label": "SVG validator accepts any DOCTYPE root name",
+    "file": "src/pocketpaw/uploads/svg_safety.py",
+    "find": "        if has_internal_subset or name != \"svg\" or not (pubid or \"\").startswith(\"-//W3C//DTD SVG\"):\n",
+    "replace": "        if has_internal_subset or not (pubid or \"\").startswith(\"-//W3C//DTD SVG\"):\n",
+    "tests": [
+      "tests/uploads/test_svg_safety.py"
+    ]
+  },
+  {
+    "label": "SVG validator has no nesting depth cap",
+    "file": "src/pocketpaw/uploads/svg_safety.py",
+    "find": "        if depth > _MAX_DEPTH:\n",
+    "replace": "        if False:\n",
+    "tests": [
+      "tests/uploads/test_svg_safety.py"
+    ]
+  },
+  {
+    "label": "SVG validator skips the named-entity scan",
+    "file": "src/pocketpaw/uploads/svg_safety.py",
+    "find": "    if _NAMED_ENTITY.search(data):\n",
+    "replace": "    if False:\n",
+    "tests": [
+      "tests/uploads/test_svg_safety.py"
+    ]
+  },
+  {
+    "label": "an SVG uploaded under an XML type skips validation",
+    "file": "src/pocketpaw/uploads/service.py",
+    "find": "        if mime == SVG_MIME or (_is_xml_type(mime) and _SVG_ROOT.search(head)):\n",
+    "replace": "        if mime == SVG_MIME:\n",
+    "tests": [
+      "tests/uploads/test_service.py"
+    ]
+  },
+  {
+    "label": "avatar mount serves any extension",
+    "file": "ee/pocketpaw_ee/cloud/agents/avatar_static.py",
+    "find": "        if PurePosixPath(path).suffix.lower() not in _IMAGE_SUFFIXES:\n",
+    "replace": "        if False:\n",
+    "tests": [
+      "tests/cloud/test_uploads_mount_scope.py"
+    ]
+  },
+  {
+    "label": "avatar mount drops nosniff",
+    "file": "ee/pocketpaw_ee/cloud/agents/avatar_static.py",
+    "find": "        response.headers[\"X-Content-Type-Options\"] = \"nosniff\"\n",
+    "replace": "        pass\n",
+    "tests": [
+      "tests/cloud/test_uploads_mount_scope.py"
+    ]
+  }
+]

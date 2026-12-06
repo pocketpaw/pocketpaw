@@ -232,3 +232,100 @@ class TestStreamAndDelete:
         rec = await svc.upload(file, owner_id="u1", chat_id=None)
         with pytest.raises(NotFound):
             await svc.delete(rec.id, requester_id="someone-else")
+
+
+# --- SVG: only validated bytes are stored as image/svg+xml ----------------
+
+CLEAN_SVG = b'<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>'
+ACTIVE_SVG = b'<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><circle r="4"/></svg>'
+
+
+class TestSvgUploads:
+    async def test_clean_svg_is_stored_as_svg(self, service):
+        svc, adapter, _ = service
+        rec = await svc.upload(
+            _upload(CLEAN_SVG, "logo.svg", "image/svg+xml"), owner_id="u1", chat_id=None
+        )
+        assert rec.mime == "image/svg+xml"
+        assert adapter.blobs[rec.storage_key] == CLEAN_SVG
+
+    @pytest.mark.parametrize("declared", ["image/svg+xml", "application/octet-stream", ""])
+    async def test_active_svg_is_stored_download_only(self, service, declared):
+        """Kept byte-for-byte (deliver_artifact relies on that), but never as
+        a type a browser would render."""
+        svc, adapter, _ = service
+        rec = await svc.upload(
+            _upload(ACTIVE_SVG, "logo.svg", declared), owner_id="u1", chat_id=None
+        )
+        assert rec.mime == "application/octet-stream"
+        assert adapter.blobs[rec.storage_key] == ACTIVE_SVG
+
+    async def test_svg_bigger_than_parse_cap_is_download_only(self, service):
+        from pocketpaw.uploads.svg_safety import SVG_MAX_BYTES
+
+        svc, adapter, _ = service
+        big = CLEAN_SVG[:-6] + b"<!--" + b"x" * SVG_MAX_BYTES + b"-->" + CLEAN_SVG[-6:]
+        rec = await svc.upload(
+            _upload(big, "big.svg", "image/svg+xml"), owner_id="u1", chat_id=None
+        )
+        assert rec.mime == "application/octet-stream"
+        assert adapter.blobs[rec.storage_key] == big
+
+    async def test_presigned_get_forces_attachment_for_svg(self, tmp_path):
+        seen: dict = {}
+
+        class _PresignAdapter(_FakeAdapter):
+            async def presigned_get(self, key, ttl_seconds, response_content_disposition=None):
+                seen["disposition"] = response_content_disposition
+                return "https://bucket.example/x"
+
+        svc = UploadService(
+            adapter=_PresignAdapter(),
+            meta=JSONLFileStore(path=tmp_path / "idx.jsonl"),
+            cfg=UploadSettings(local_root=tmp_path),
+        )
+        rec = await svc.upload(
+            _upload(CLEAN_SVG, 'lo"go.svg', "image/svg+xml"), owner_id="u1", chat_id=None
+        )
+        await svc.presigned_get(rec.id, "u1", 60)
+        assert seen["disposition"] == 'attachment; filename="logo.svg"'
+
+
+class TestSvgUnderXmlTypes:
+    @pytest.mark.parametrize(
+        ("name", "declared"),
+        [("logo.xml", "text/xml"), ("logo.xml", "application/xml"), ("x", "image/foo+xml")],
+    )
+    async def test_active_svg_under_an_xml_type_is_download_only(self, service, name, declared):
+        svc, adapter, _ = service
+        rec = await svc.upload(_upload(ACTIVE_SVG, name, declared), owner_id="u1", chat_id=None)
+        assert rec.mime == "application/octet-stream"
+        assert adapter.blobs[rec.storage_key] == ACTIVE_SVG
+
+    async def test_non_svg_xml_keeps_its_type(self, service):
+        svc, _, _ = service
+        rec = await svc.upload(
+            _upload(b"<feed><entry/></feed>", "f.xml", "application/xml"),
+            owner_id="u1",
+            chat_id=None,
+        )
+        assert rec.mime == "application/xml"
+
+
+async def test_svg_validation_runs_off_the_event_loop(service, monkeypatch):
+    """A large SVG parse must not block the loop serving other requests."""
+    import threading
+
+    import pocketpaw.uploads.service as service_module
+
+    seen: list[bool] = []
+    real = service_module.svg_problem
+
+    def spy(data):
+        seen.append(threading.current_thread() is threading.main_thread())
+        return real(data)
+
+    monkeypatch.setattr(service_module, "svg_problem", spy)
+    svc, _, _ = service
+    await svc.upload(_upload(CLEAN_SVG, "logo.svg", "image/svg+xml"), owner_id="u1", chat_id=None)
+    assert seen == [False]
