@@ -11,8 +11,9 @@
 # the setting is skipped with one warning and the notice stays quiet.
 # A JSON true/false (config.json, PUT /api/v1/settings) means "true"/"false": a value
 # the field rejected used to knock Settings.load() back to defaults, dropping the
-# whole saved config. Reuses the ``_build_options`` harness from
-# test_claude_sdk_model_override.py.
+# whole saved config. A scoped first-party turn (an allow-list and a deny, as on
+# /growth) keeps the CLI default too, and keeps ``ToolSearch`` in ``tools=``.
+# Reuses the ``_build_options`` harness from test_claude_sdk_model_override.py.
 
 from __future__ import annotations
 
@@ -57,6 +58,19 @@ def _hermetic(monkeypatch):
 
 async def _env(setting=_UNSET, provider_env=_FIRST_PARTY, *, provider="anthropic", extras=None):
     """Run ``_build_options`` and return the subprocess env it assembled."""
+    return (await _options(setting, provider_env, provider=provider, extras=extras))["env"]
+
+
+async def _options(
+    setting=_UNSET,
+    provider_env=_FIRST_PARTY,
+    *,
+    provider="anthropic",
+    extras=None,
+    allow_mcp_tool_ids=None,
+    deny_mcp_tool_ids=frozenset(),
+):
+    """Run ``_build_options`` and return the option kwargs it assembled."""
     overrides = {"claude_sdk_provider": provider}
     if setting is not _UNSET:
         overrides["claude_sdk_tool_search"] = setting
@@ -78,13 +92,13 @@ async def _env(setting=_UNSET, provider_env=_FIRST_PARTY, *, provider="anthropic
             "hello",
             system_prompt="identity",
             session_key="s1",
-            deny_mcp_tool_ids=frozenset(),
+            deny_mcp_tool_ids=deny_mcp_tool_ids,
             allow_sdk_tools=frozenset(),
-            allow_mcp_tool_ids=None,
+            allow_mcp_tool_ids=allow_mcp_tool_ids,
             skill_names=frozenset(),
             stderr_sink=[],
         )
-    return built.options_kwargs["env"]
+    return built.options_kwargs
 
 
 def _messages(caplog, level):
@@ -103,6 +117,27 @@ def _notices(caplog):
 async def test_unset_leaves_the_cli_default(setting):
     env = await _env(setting)
     assert "ENABLE_TOOL_SEARCH" not in env
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "provider_env",
+    [_FIRST_PARTY, {**_FIRST_PARTY, "ANTHROPIC_BASE_URL": "https://api.anthropic.com"}],
+)
+async def test_a_scoped_first_party_turn_keeps_tool_search_on(provider_env):
+    """A scoped turn (allow-list + deny, the /growth shape) on the first-party API
+    with the setting unset: no ENABLE_TOOL_SEARCH key, so the CLI default (on)
+    holds, and ``ToolSearch`` stays in ``tools=`` and out of the deny, since the
+    CLI turns tool search off when ``tools=`` omits it."""
+    kwargs = await _options(
+        "",
+        provider_env,
+        allow_mcp_tool_ids=frozenset({"mcp__pocketpaw_growth__growth_audit"}),
+        deny_mcp_tool_ids=frozenset({"mcp__pocketpaw_browser__click"}),
+    )
+    assert "ENABLE_TOOL_SEARCH" not in kwargs["env"]
+    assert "ToolSearch" in kwargs["tools"]
+    assert "ToolSearch" not in kwargs.get("disallowed_tools", [])
 
 
 @pytest.mark.asyncio

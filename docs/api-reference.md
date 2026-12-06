@@ -11896,6 +11896,25 @@ kept out of the catalog (none today). A refused service call comes back as
 `Error: could not run <tool>: <code>: <message>`, an RBAC denial as
 `{"ok": false, "denied": true, ...}`.
 
+**What a `/growth` turn loads.** The rail stamps `surface: "growth"`, which has its
+own surface profile (`SurfaceKind.GROWTH`). Its MCP allow-list is generated from
+the command catalog: every agent-door command declared with `surface="growth"`
+becomes `mcp__pocketpaw_growth__<name>`, plus `ask_user` and the tools the
+always-on prompt rules name (`deliver_artifact`, `instinct_pending`). File tools
+are left out because the rail sends no attachments. A new Growth command reaches
+the rail with no profile edit. The general grant (pocket lifecycle, widgets,
+atlas, studio) still comes along, so a default cloud turn lists 44 in-process
+MCP tools instead of the 214 every server lists. Composio and external servers
+come on top of both numbers, per workspace. Measure with
+`scripts/measure_turn_tools.py growth`. The preamble is still the generic one.
+
+**Size caps.** `tests/cloud/test_mcp_contract.py` holds every agent MCP tool and
+every catalog command to a 600-character description and a 2000-character
+compact input schema. Today's offenders are pinned at their measured size in
+`OVERSIZE_TOOLS` and may only shrink, and the count of hand-written `@tool(`
+decorators in `agent/mcp_servers/` (`HAND_TOOL_COUNT`) may only go down: a new
+agent tool is a catalog command.
+
 | Tool | RBAC | What it does |
 |---|---|---|
 | `growth_list_prospects` | `growth.read` | Compact rows + the filter-scoped `total`; `tier` / `status` / `source` / `q` / `sort` / `cursor` / `limit` |

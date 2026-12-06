@@ -11,22 +11,20 @@
 #
 # MCP tool ids load lazily and memoized (``_mcp_tool_ids``); a failed import
 # degrades to no MCP restriction, so tool scoping never breaks chat. The craft
-# studios (vector / photo / design) share ``_studio_craft_profile(app)``: ripple
-# off, allow-list = that app's one ``edit_<app>`` tool.
+# studios share ``_studio_craft_profile(app)`` (ripple off, that app's one
+# ``edit_<app>`` tool). /growth's list is generated from the command catalog
+# (``_growth_allow``) plus the tools its always-on prompt rules name.
 #
-# Levers, and which one reaches what: ``allow_mcp_tool_ids`` scopes MCP tools but
-# the pocket-creation grant and always-allowed servers are unioned back after it;
-# ``deny_mcp_tool_ids`` runs BEFORE that union and is the only way to remove a
-# built-in or a granted id (/code denies the backend-disk built-ins, ``Agent`` and
-# ``Skill``; /other-hand denies the two pocket-creation ids); ``exclusive_tools``
-# (the public concierge) offers only the allow-listed tools. ``skill_names`` is an
-# exact ALLOWLIST that suppresses the bundled plugin, so every /sites mode names
-# its skills explicitly: the design skills (sourced from handlers/sites.py so
-# advertised == allowed), ``pocketpaw-site``, and on refine only the legacy skill
-# an old engine still needs to be edited. Create and import-create also deny the
-# old per-engine authoring tools; refine keeps them. A deny-only profile still needs a
-# ``system_message_override`` that states the surface's own deliverable, or the
-# trained-in default wins.
+# Levers: ``allow_mcp_tool_ids`` scopes MCP tools, but the pocket-creation grant and
+# always-allowed servers are unioned back after it; ``deny_mcp_tool_ids`` runs
+# BEFORE that union and is the only way to remove a built-in or a granted id
+# (/code, /other-hand, /sites use it); ``exclusive_tools`` (the public concierge)
+# offers only the allow-listed tools. ``skill_names`` is an exact ALLOWLIST that
+# suppresses the bundled plugin, so every /sites mode names its skills: the design
+# skills (sourced from handlers/sites.py so advertised == allowed),
+# ``pocketpaw-site``, and on refine the legacy skill an old engine still needs.
+# A deny-only profile still needs a ``system_message_override`` stating the
+# surface's own deliverable, or the trained-in default wins.
 # ``POCKETPAW_SITES_MCP_SERVERS`` grants external MCP servers to /sites alone.
 
 from __future__ import annotations
@@ -395,6 +393,8 @@ class _McpToolIds(NamedTuple):
     craft_allow: dict[str, frozenset[str]] | None = None
     # /game — the deterministic create_game_world tool.
     game_allow: frozenset[str] | None = None
+    # /growth — generated from the command catalog (``_growth_allow``), plus shared ids.
+    growth_allow: frozenset[str] | None = None
 
 
 # Built lazily + memoized: pulling the EE mcp-server tool-id constants at module
@@ -449,6 +449,7 @@ def _load_mcp_tool_ids() -> _McpToolIds:
         from pocketpaw_ee.agent.mcp_servers.ask import ASK_TOOL_IDS
         from pocketpaw_ee.agent.mcp_servers.browser import BROWSER_TOOL_IDS
         from pocketpaw_ee.agent.mcp_servers.craft import TOOL_IDS as CRAFT_TOOL_IDS
+        from pocketpaw_ee.agent.mcp_servers.deliver import DELIVER_TOOL_IDS
         from pocketpaw_ee.agent.mcp_servers.figma import FIGMA_TOOL_IDS
         from pocketpaw_ee.agent.mcp_servers.files import FILES_TOOL_IDS
         from pocketpaw_ee.agent.mcp_servers.foresight import FORESIGHT_TOOL_IDS
@@ -456,6 +457,7 @@ def _load_mcp_tool_ids() -> _McpToolIds:
         from pocketpaw_ee.agent.mcp_servers.game import GAME_TOOL_IDS
         from pocketpaw_ee.agent.mcp_servers.icons import ICON_TOOL_IDS
         from pocketpaw_ee.agent.mcp_servers.inspo import INSPO_TOOL_IDS
+        from pocketpaw_ee.agent.mcp_servers.instinct import INSTINCT_TOOL_IDS
         from pocketpaw_ee.agent.mcp_servers.loom import LOOM_TOOL_IDS
         from pocketpaw_ee.agent.mcp_servers.media import MEDIA_TOOL_IDS
         from pocketpaw_ee.agent.mcp_servers.palette import PALETTE_TOOL_IDS
@@ -545,6 +547,14 @@ def _load_mcp_tool_ids() -> _McpToolIds:
             timeline_allow=frozenset(TIMELINE_TOOL_IDS) | frozenset(SURFACES_TOOL_IDS),
             craft_allow={app: frozenset({tid}) for app, tid in CRAFT_TOOL_IDS.items()},
             game_allow=frozenset(GAME_TOOL_IDS),
+            # Shared ids: ask_user, plus the tools the always-on prompt rules name
+            # (agent_service._DELIVER_ARTIFACT_RULE, the inline _INSTINCT_TRAY_RULE).
+            # Only instinct_pending from the instinct server; the rule names no other.
+            growth_allow=_growth_allow(
+                frozenset(ASK_TOOL_IDS)
+                | frozenset(DELIVER_TOOL_IDS)
+                | frozenset(t for t in INSTINCT_TOOL_IDS if t.endswith("__instinct_pending"))
+            ),
         )
     except Exception:  # noqa: BLE001 — degrade to no restriction, never break chat
         logger.warning(
@@ -560,6 +570,37 @@ def _load_mcp_tool_ids() -> _McpToolIds:
             ship_allow=None,
             browser_allow=None,
         )
+
+
+def _growth_allow(shared: frozenset[str]) -> frozenset[str] | None:
+    """The /growth MCP allow-list, generated from the command catalog.
+
+    Every agent-door command declared with ``surface="growth"`` becomes
+    ``mcp__pocketpaw_growth__<name>``; ``growth.HAND_WRITTEN`` (tools kept out of
+    the catalog, empty today) rides along so the list matches the server.
+    ``shared`` is the cross-surface extra (ask_user, deliver_artifact,
+    instinct_pending). The pocket grant, widget / atlas / studio ids and
+    always-allowed servers are unioned back by claude_sdk. File tools are left
+    out on purpose: the rail's composer sends no attachments.
+
+    Imports on its OWN, like ``browser_tool_ids``: the catalog pulls in the growth
+    services, and a failure there must not empty every other surface's list.
+    Degrades to ``None`` (no restriction, every server) — the pre-profile state.
+    """
+    try:
+        from pocketpaw_ee.agent.mcp_servers.growth import HAND_WRITTEN, SERVER_NAME
+        from pocketpaw_ee.cloud import catalog
+
+        names = {c.name for c in catalog.for_door("agent") if c.surface == "growth"}
+    except Exception:  # noqa: BLE001 — degrade to no restriction, never break chat
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "surface: could not load growth command ids; /growth MCP scoping disabled",
+            exc_info=True,
+        )
+        return None
+    return frozenset(f"mcp__{SERVER_NAME}__{n}" for n in names | set(HAND_WRITTEN)) | shared
 
 
 def _mcp_tool_ids() -> _McpToolIds:
@@ -750,6 +791,14 @@ def _agent_health_profile(_meta: SurfaceMeta) -> SurfaceProfile:
         logging.getLogger(__name__).warning("surface: could not load lens tool ids", exc_info=True)
         return SurfaceProfile(ripple_mode="on")
     return SurfaceProfile(ripple_mode="on", allowed_sdk_tools=frozenset(LENS_TOOL_IDS))
+
+
+def _growth_profile(_meta: SurfaceMeta) -> SurfaceProfile:
+    # Growth: the outbound engine's rail. Ripple stays ON (a pipeline chart is a
+    # fair answer). The allow-list is catalog-generated (``_growth_allow``), so a
+    # default turn loads the growth server plus the general grant instead of
+    # every server; None when the import degraded.
+    return SurfaceProfile(ripple_mode="on", allow_mcp_tool_ids=_mcp_tool_ids().growth_allow)
 
 
 def _ship_profile(_meta: SurfaceMeta) -> SurfaceProfile:
@@ -1222,6 +1271,14 @@ SURFACES: list[SurfaceSpec] = [
         _route_for(SurfaceKind.AGENT_HEALTH),
         agent_health_handler.build_preamble,
         profile_resolver=_agent_health_profile,
+    ),
+    SurfaceSpec(
+        SurfaceKind.GROWTH,
+        _route_for(SurfaceKind.GROWTH),
+        # No growth preamble yet: the generic one, byte-identical to what the
+        # rail got while ``growth`` fell back to GENERIC.
+        generic.build_preamble,
+        profile_resolver=_growth_profile,
     ),
     SurfaceSpec(SurfaceKind.GENERIC, _route_for(SurfaceKind.GENERIC), generic.build_preamble),
 ]
