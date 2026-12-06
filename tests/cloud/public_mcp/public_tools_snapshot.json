@@ -1,0 +1,385 @@
+[
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": null,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": null
+    },
+    "description": "Starts building a new Paw Sites website from a description, with an optional name. The build runs in the background; get_site shows its progress.",
+    "inputSchema": {
+      "properties": {
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        }
+      },
+      "required": [
+        "description"
+      ],
+      "title": "create_siteArguments",
+      "type": "object"
+    },
+    "name": "create_site",
+    "scope": "sites:write",
+    "title": "Create site"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": null,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": null
+    },
+    "description": "Changes an existing site in Paw Sites from a plain-words instruction, such as new copy, a new section or a different color. The change builds in the background.",
+    "inputSchema": {
+      "properties": {
+        "instruction": {
+          "title": "Instruction",
+          "type": "string"
+        },
+        "site_id": {
+          "title": "Site Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "site_id",
+        "instruction"
+      ],
+      "title": "edit_siteArguments",
+      "type": "object"
+    },
+    "name": "edit_site",
+    "scope": "sites:write",
+    "title": "Edit site"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": null,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": null
+    },
+    "description": "Shows one site's status (building, ready, failed or published), its preview URL, its live URL, and the last build error if the build failed. Takes a site_id, or the build_id from create_site.",
+    "inputSchema": {
+      "properties": {
+        "build_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Build Id"
+        },
+        "site_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Site Id"
+        }
+      },
+      "title": "get_siteArguments",
+      "type": "object"
+    },
+    "name": "get_site",
+    "scope": "sites:read",
+    "title": "Get site"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": null,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": null
+    },
+    "description": "Adds X posts worth replying to as reply cards on one Growth brand's Today list. Each card needs the post's x.com status URL, its author, a short gist of the post and the angle to reply from; a draft reply is optional. A person reviews and posts each card by hand. Posts that already have a card are skipped. At most 20 cards a call and 40 a day per brand.",
+    "inputSchema": {
+      "$defs": {
+        "ReplyCardIn": {
+          "properties": {
+            "angle": {
+              "default": "",
+              "description": "Why and how to reply. Required.",
+              "title": "Angle",
+              "type": "string"
+            },
+            "author": {
+              "default": "",
+              "description": "The post author's X handle. Required.",
+              "title": "Author",
+              "type": "string"
+            },
+            "draft_text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Optional reply draft, 280 chars max.",
+              "title": "Draft Text"
+            },
+            "gist": {
+              "default": "",
+              "description": "What the post says, in plain text. Required.",
+              "title": "Gist",
+              "type": "string"
+            },
+            "post_url": {
+              "default": "",
+              "description": "https://x.com/<handle>/status/<id>",
+              "title": "Post Url",
+              "type": "string"
+            }
+          },
+          "title": "ReplyCardIn",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "brand_id": {
+          "title": "Brand Id",
+          "type": "string"
+        },
+        "cards": {
+          "items": {
+            "$ref": "#/$defs/ReplyCardIn"
+          },
+          "title": "Cards",
+          "type": "array"
+        }
+      },
+      "required": [
+        "brand_id",
+        "cards"
+      ],
+      "title": "growth_add_reply_cardsArguments",
+      "type": "object"
+    },
+    "name": "growth_add_reply_cards",
+    "scope": "growth:write",
+    "title": "Add Growth reply cards"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": null,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": null
+    },
+    "description": "Lists your Growth brands. For one brand (brand_id, or your only brand) it also shows who you watch on X, today's reply cards with their status, and the post ids that already got a card in the last 14 days. Read-only.",
+    "inputSchema": {
+      "properties": {
+        "brand_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Brand Id"
+        }
+      },
+      "title": "growth_get_todayArguments",
+      "type": "object"
+    },
+    "name": "growth_get_today",
+    "scope": "growth:read",
+    "title": "Get today's Growth reply cards"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": null,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": null
+    },
+    "description": "Adds or removes the X handles and saved X searches one Growth brand watches for reply cards. Removes apply before adds. Handles may start with @ and are stored lowercase. At most 50 handles and 5 searches (200 characters each); anything past a cap is listed in over_cap and anything malformed in invalid, and neither is saved. Nothing is posted.",
+    "inputSchema": {
+      "properties": {
+        "add_handles": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Add Handles"
+        },
+        "add_searches": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Add Searches"
+        },
+        "brand_id": {
+          "title": "Brand Id",
+          "type": "string"
+        },
+        "remove_handles": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Remove Handles"
+        },
+        "remove_searches": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Remove Searches"
+        }
+      },
+      "required": [
+        "brand_id"
+      ],
+      "title": "growth_update_watch_listArguments",
+      "type": "object"
+    },
+    "name": "growth_update_watch_list",
+    "scope": "growth:write",
+    "title": "Update Growth watch list"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": null,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": null
+    },
+    "description": "Lists the sites in your Paw Sites workspace, newest first, with each site's id, name, status, preview URL and live URL.",
+    "inputSchema": {
+      "properties": {},
+      "title": "list_sitesArguments",
+      "type": "object"
+    },
+    "name": "list_sites",
+    "scope": "sites:read",
+    "title": "List sites"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": null,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": null
+    },
+    "description": "Gives a link to your sites in the Paw OS app, or to one site's page there when a site id is given.",
+    "inputSchema": {
+      "properties": {
+        "site_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Site Id"
+        }
+      },
+      "title": "open_in_paw_osArguments",
+      "type": "object"
+    },
+    "name": "open_in_paw_os",
+    "scope": "sites:read",
+    "title": "Open in Paw OS"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": null,
+      "openWorldHint": true,
+      "readOnlyHint": false,
+      "title": null
+    },
+    "description": "Publishes a site in Paw Sites to its public web address, replacing the live version if it was published before, and returns the live URL.",
+    "inputSchema": {
+      "properties": {
+        "site_id": {
+          "title": "Site Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "site_id"
+      ],
+      "title": "publish_siteArguments",
+      "type": "object"
+    },
+    "name": "publish_site",
+    "scope": "sites:publish",
+    "title": "Publish site"
+  }
+]
