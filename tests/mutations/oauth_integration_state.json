@@ -1,0 +1,111 @@
+[
+  {
+    "label": "the auth dependency lets anonymous callers through",
+    "file": "src/pocketpaw/api/v1/oauth_integrations.py",
+    "find": "    if _principal(request) is None:\n        await _connectors_scope(request)\n",
+    "replace": "    return\n",
+    "tests": [
+      "tests/test_oauth_integrations_state.py::test_anonymous_callers_are_refused_everywhere"
+    ]
+  },
+  {
+    "label": "/oauth/callback is auth-exempt again",
+    "file": "src/pocketpaw/dashboard_auth.py",
+    "find": "        \"/api/mcp/oauth/callback\",\n",
+    "replace": "        \"/oauth/callback\",\n        \"/api/mcp/oauth/callback\",\n",
+    "tests": [
+      "tests/test_oauth_integrations_state.py::test_dashboard_no_longer_lets_anonymous_callers_reach_the_legacy_callback"
+    ]
+  },
+  {
+    "label": "the callback stops popping state, so a state can be replayed",
+    "file": "src/pocketpaw/api/v1/oauth_integrations.py",
+    "find": "    record = _pending.pop(nonce, None)",
+    "replace": "    record = _pending.get(nonce)",
+    "tests": [
+      "tests/test_oauth_integrations_state.py::test_replayed_state_is_rejected"
+    ]
+  },
+  {
+    "label": "expired state is accepted",
+    "file": "src/pocketpaw/api/v1/oauth_integrations.py",
+    "find": "    if record is None or _now() - record[\"created_at\"] > _STATE_TTL:\n        return None\n    if record[\"principal\"]",
+    "replace": "    if record is None:\n        return None\n    if record[\"principal\"]",
+    "tests": [
+      "tests/test_oauth_integrations_state.py::test_expired_state_is_rejected"
+    ]
+  },
+  {
+    "label": "the callback no longer checks who started the flow",
+    "file": "src/pocketpaw/api/v1/oauth_integrations.py",
+    "find": "    if record[\"principal\"] != principal or not",
+    "replace": "    if not",
+    "tests": [
+      "tests/test_oauth_integrations_state.py::test_state_started_by_one_member_cannot_be_finished_by_another"
+    ]
+  },
+  {
+    "label": "a state can be finished on the other callback URL",
+    "file": "src/pocketpaw/api/v1/oauth_integrations.py",
+    "find": " or not record[\"redirect_uri\"].endswith(callback_path):",
+    "replace": ":",
+    "tests": [
+      "tests/test_oauth_integrations_state.py::test_legacy_dashboard_urls_run_the_same_checks"
+    ]
+  },
+  {
+    "label": "a member may name someone else's bucket",
+    "file": "src/pocketpaw/api/v1/oauth_integrations.py",
+    "find": "        if user_id and user_id != confined_to:\n",
+    "replace": "        if False:\n",
+    "tests": [
+      "tests/test_oauth_integrations_state.py::test_signed_in_member_cannot_start_a_flow_for_someone_else"
+    ]
+  },
+  {
+    "label": "a member who omits user_id writes the shared bucket",
+    "file": "src/pocketpaw/api/v1/oauth_integrations.py",
+    "find": "        user_id = confined_to\n",
+    "replace": "        user_id = user_id or \"\"\n",
+    "tests": [
+      "tests/test_oauth_integrations_state.py::test_member_without_user_id_gets_their_own_bucket_not_the_shared_one"
+    ]
+  },
+  {
+    "label": "a member's disconnect deletes the shared bucket",
+    "file": "src/pocketpaw/api/v1/oauth_integrations.py",
+    "find": "        store.delete(req.service, user_id=bucket)",
+    "replace": "        store.delete(req.service)",
+    "tests": [
+      "tests/test_oauth_integrations_state.py::test_member_disconnect_only_touches_their_own_bucket"
+    ]
+  },
+  {
+    "label": "the per-caller cap is gone, so one caller can evict everyone's flows",
+    "file": "src/pocketpaw/api/v1/oauth_integrations.py",
+    "find": "    for key in mine[: max(0, len(mine) - _MAX_PENDING_PER_CALLER + 1)]:\n        del _pending[key]\n",
+    "replace": "",
+    "tests": [
+      "tests/test_oauth_integrations_state.py::test_pending_states_are_capped_per_caller"
+    ]
+  },
+  {
+    "label": "the error parameter is reflected unescaped",
+    "file": "src/pocketpaw/api/v1/oauth_integrations.py",
+    "find": "<p>{html.escape(error)}</p>",
+    "replace": "<p>{error}</p>",
+    "tests": [
+      "tests/test_oauth_integrations_state.py::test_error_param_is_escaped",
+      "tests/test_oauth_integrations_state.py::test_legacy_dashboard_urls_run_the_same_checks"
+    ]
+  },
+  {
+    "label": "exception text is reflected unescaped",
+    "file": "src/pocketpaw/api/v1/oauth_integrations.py",
+    "find": "<p>{html.escape(str(e))}</p>",
+    "replace": "<p>{e}</p>",
+    "tests": [
+      "tests/test_oauth_integrations_state.py::test_exception_text_is_escaped"
+    ]
+  }
+]

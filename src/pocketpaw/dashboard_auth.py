@@ -485,7 +485,9 @@ async def _auth_dispatch(request: Request) -> Response | None:
         "/api/v1/meetings/webhooks/",
         "/api/whatsapp/qr",
         "/api/v1/whatsapp/qr",
-        "/oauth/callback",
+        # /oauth/callback (integration OAuth) is deliberately NOT exempt: it
+        # stores provider tokens, and the browser that started the flow carries
+        # the same credentials back on the provider's redirect.
         "/api/mcp/oauth/callback",
         "/api/v1/mcp/oauth/callback",
         "/api/v1/oauth/token",
