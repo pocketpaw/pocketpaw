@@ -65,3 +65,16 @@ async def test_tools_list_is_sorted_by_name_over_rpc(ws):
     r = await base._post(ws(), body)
     names = [t["name"] for t in r.json()["result"]["tools"]]
     assert names == sorted(names) and "growth_get_today" in names and "list_sites" in names
+
+
+async def test_public_malformed_card_is_rejected_alone(ws):
+    bid = await today._brand("ws-g", "Bakery")
+    bad = {**CARD, "post_url": "https://x.com/alice/status/2", "author": 5}
+    good = {**CARD, "post_url": "https://x.com/alice/status/3"}
+    res = await _call(
+        ws(scopes=WRITE),
+        "growth_add_reply_cards",
+        {"brand_id": bid, "cards": [CARD, bad, "x", good]},
+    )
+    data = res["structuredContent"]
+    assert data["added"] == 2 and len(data["rejected"]) == 2

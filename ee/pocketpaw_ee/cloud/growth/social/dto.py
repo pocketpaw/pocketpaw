@@ -1,52 +1,27 @@
-# ee/pocketpaw_ee/cloud/growth/social/dto.py — request/response DTOs for
-# Growth › Social (``/growth/social/...``). Field names and enum values are the
-# shared API contract in docs/design/drafts/2026-10-06-growth-social-setup.md;
-# the paw-enterprise client is built against them.
+# Request/response DTOs for Growth › Social (``/growth/social/...``). Field names
+# and enum values are the shared API contract in
+# docs/design/drafts/2026-10-06-growth-social-setup.md; paw-enterprise is built
+# against them. Caps and trims live on the fields and validators below.
 #
-# Boundary rules enforced here: ``UpsertProfileRequest`` is a partial upsert —
-# an omitted field is left alone, an explicit ``null`` clears a nullable field
-# (the service reads ``model_fields_set``), and ``description`` merges key by
-# key so wizard steps can write it piecemeal; ``analysis`` (a Brand-page hand
-# edit) replaces only the editable fields sent, never ``pages_read`` /
-# ``logo_url``, with lists capped at 20 items of 300 characters and strings
-# at 2000. ``website`` is trimmed and gets ``https://`` when typed bare;
-# anything that is not then an http(s) URL with a host is a 422. ``category``
-# is free text up to 60 characters. ``active`` / ``weekly_post_quota`` (0..21) /
-# ``github_repos`` (at most 5 ``owner/name`` slugs, trimmed and deduped in
-# order) reset to their defaults on an explicit ``null``; so do the reply-card
-# settings: ``reply_watch_handles`` (at most 50 X handles, leading ``@`` dropped,
-# deduped ignoring case), ``reply_queries`` (at most 5, each trimmed and at most
-# 200 characters) and ``reply_cards_per_day`` (1..25, default 15).
-# ``growth_branches`` must name branches of the play catalog (deduped in order;
-# ``[]`` or ``null`` means the default set). A reply edit
-# needs ``draft_text`` (at most 280 characters) and/or ``status``. Idea edits need at
-# least one field; script beats and hashtags are trimmed and capped, and the
-# ``pillar`` / ``hook_type`` tags are trimmed and cut to 40 characters. A post
-# names 1–10 distinct accounts and trimmed, non-empty content of at most 10000
-# characters, plus up to 25 thread parts held to the same rule and up to 4
-# media items; whether the media is public and unmixed is the service's check,
-# so it carries an error code. A post's optional ``scheduled_at`` is read as UTC
-# when it has no offset, normalised to UTC, and must not be more than
-# ``SCHEDULE_SKEW`` in the past. Learning loop: an experiment is created whole
-# (extra keys refused, two distinct arms, format arms limited to X formats,
-# ``min_posts_per_arm`` 1..50) and only ever closed with a verdict; a learning
-# edit carries text (at most 300 characters) and/or a status. A brand rename
-# (``RenameProfileRequest``) needs a trimmed, non-empty name of at most 120
-# characters, the same cap as ``company_name``. A blueprint draft save replaces
-# only the sections sent and refuses status, version and approval keys; pillar
-# names, channels and goal ids are unique within the draft, and a pillar's
-# optional ``kind`` is left out of a dump when unset. A roadmap phase runs
-# ``start`` <= ``end`` (inclusive days), its milestones fall inside it, its cadence
-# names each channel once at 0..21 posts a week, and a milestone link is http(s).
-# Phase and milestone ids are unique across the roadmap (the service mints a
-# missing one). The weekly Plan (``WeekPlanResponse``) is a read only. A setup
-# skip names one of the ``SetupKey`` rows (anything else is a 422). The legacy
-# blueprint audience is ``{target, not_for}`` (a request may still carry the retired
-# ``segments`` / ``icp_sentences``); ``fold_icp`` folds those into ``target``
-# (shared with the unit bodies).
-# A by-hand task: title 1..80 chars, optional http(s) ``link``, ``weekday`` 0..6 only
-# when weekly. An idea's ``based_on`` is its format reference, or null. Reply-card
-# MCP command inputs refuse extra keys; list items reach the service unchecked.
+# Invariants a change must not break:
+#   * ``UpsertProfileRequest`` is a partial upsert: an omitted field is left
+#     alone, an explicit ``null`` clears a nullable field or resets a defaulted
+#     one (the service reads ``model_fields_set``); ``description`` merges key by
+#     key; ``analysis`` replaces only the editable fields sent, never
+#     ``pages_read`` / ``logo_url``.
+#   * A blueprint draft save replaces only the sections sent and refuses status,
+#     version and approval keys; the legacy audience folds into ``target``
+#     through ``fold_icp`` (shared with the unit bodies).
+#   * A post's ``scheduled_at`` is read as UTC when it has no offset, normalised
+#     to UTC and refused when more than ``SCHEDULE_SKEW`` in the past; whether
+#     its media is public and unmixed is the service's check.
+#   * An experiment is created whole (extra keys refused) and only ever closed
+#     with a verdict.
+#   * Request and response models stay separate classes.
+#   * Reply-card MCP command inputs (``GetTodayRequest`` and friends) refuse
+#     extra keys. A non-list list argument reads as empty, and a malformed card
+#     (not an object, or a non-string field) still reaches the service, which
+#     rejects that card with its own reason and keeps the rest.
 
 from __future__ import annotations
 
@@ -1449,14 +1424,24 @@ class GetTodayRequest(BaseModel):
     brand_id: str | None = None
 
 
-# One suggested reply card. Every field defaults, so a bad card reaches the service
-# and comes back in ``rejected`` with a reason.
+# One suggested reply card. Every field defaults and a malformed card (not an
+# object, or a non-string field) is emptied rather than refused, so it reaches the
+# service and comes back in ``rejected`` with a reason while the other cards land.
 class ReplyCardIn(BaseModel):
     post_url: str = Field("", description="https://x.com/<handle>/status/<id>")
     author: str = Field("", description="The post author's X handle. Required.")
     gist: str = Field("", description="What the post says, in plain text. Required.")
     angle: str = Field("", description="Why and how to reply. Required.")
     draft_text: str | None = Field(None, description="Optional reply draft, 280 chars max.")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _keep_bad_cards(cls, value: Any) -> Any:
+        if isinstance(value, cls):
+            return value
+        if not isinstance(value, dict):
+            return {}
+        return {k: v for k, v in value.items() if k in cls.model_fields and isinstance(v, str)}
 
 
 class AddReplyCardsRequest(BaseModel):
