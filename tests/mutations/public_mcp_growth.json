@@ -57,8 +57,8 @@
   {
     "label": "the service skips the growth.write check",
     "file": "ee/pocketpaw_ee/cloud/growth/social/service.py",
-    "find": "    workspace_id = await _require_action(ctx, \"growth.write\")",
-    "replace": "    workspace_id = _require_workspace(ctx)",
+    "find": "    workspace_id = await _require_action(ctx, \"growth.write\")\n    if not profile_id:\n        raise NotFound(\"social_profile\")\n    doc = await _require_profile_doc(workspace_id, profile_id)\n    profile_key",
+    "replace": "    workspace_id = _require_workspace(ctx)\n    if not profile_id:\n        raise NotFound(\"social_profile\")\n    doc = await _require_profile_doc(workspace_id, profile_id)\n    profile_key",
     "tests": [
       "tests/cloud/public_mcp/test_growth_add_reply_cards.py",
       "tests/cloud/growth/test_mcp_server.py::TestAddReplyCards"

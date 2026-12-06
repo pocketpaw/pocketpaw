@@ -122,7 +122,7 @@ SCHEDULE_SKEW = timedelta(minutes=1)
 MAX_BLUEPRINT_POSTS_PER_WEEK = 50
 MAX_BLUEPRINT_SENDS_PER_WEEK = 5000
 _GITHUB_REPO = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")
-_X_HANDLE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
+X_HANDLE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
 
 _AnalysisItem = Annotated[str, StringConstraints(max_length=300)]
 _AnalysisList = Annotated[list[_AnalysisItem], Field(max_length=MAX_ANALYSIS_ITEMS)]
@@ -252,7 +252,7 @@ class UpsertProfileRequest(BaseModel):
         out: list[str] = []
         for raw in v:
             handle = raw.strip().lstrip("@")
-            if not _X_HANDLE.match(handle):
+            if not X_HANDLE.match(handle):
                 raise ValueError("reply_watch_handles items must be X handles (A-Z, 0-9, _)")
             if handle.lower() not in {h.lower() for h in out}:
                 out.append(handle)

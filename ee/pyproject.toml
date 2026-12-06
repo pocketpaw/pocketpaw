@@ -1182,6 +1182,7 @@ source_modules = [
     "pocketpaw_ee.agent.mcp_servers.growth",
     "pocketpaw_ee.cloud.public_mcp.tools.growth_get_today",
     "pocketpaw_ee.cloud.public_mcp.tools.growth_add_reply_cards",
+    "pocketpaw_ee.cloud.public_mcp.tools.growth_update_watch_list",
     "pocketpaw_ee.cloud.growth.router",
     "pocketpaw_ee.cloud.growth.dto",
     "pocketpaw_ee.cloud.growth.domain",
