@@ -189,9 +189,13 @@ def _command_runner(cmd: Command) -> Callable[..., Awaitable[CallToolResult]]:
             scopes=pctx.scopes,
             limit_check=lambda limit: limits.claim(pctx, limit),
         )
-        if outcome.kind == "ok":
+        if outcome.kind != "ok":
+            return error_result(outcome.message)
+        try:
             return tool_result(cmd.summary(outcome.data or {}), outcome.data or {})
-        return error_result(outcome.message)
+        except Exception:
+            logger.warning("public mcp summary for %s failed", cmd.name, exc_info=True)
+            return error_result("Something went wrong. Try again.")
 
     return run
 
