@@ -48,7 +48,10 @@ discovery (RFC 9728), dynamic client registration as "Paw OS CLI", PKCE with
 S256, and a token bound to `<base>/mcp` (RFC 8707). The browser returns to a
 one-shot listener on `127.0.0.1` at a random port. That listener accepts only the
 response to the sign-in it started. The CLI also refuses to open a sign-in page
-that is not https, or that is on a different host than the base URL.
+that is not https, that is on a different host or port than the base URL, or
+whose URL carries credentials or a backslash. The discovered authorization
+server must be the base URL's own host and port too. If the server never asks
+for sign-in, or no token ends up stored, `login` says so and exits 1.
 
 Running `login` again always signs in again. Without `--scope` it leaves the
 choice to the server. With `--scope` it asks for the permissions you already
@@ -119,13 +122,22 @@ print `Run: paw os login` and exit 1.
 
 ### Where the sign-in lives
 
-`~/.pocketpaw/mcp_oauth/paw-os-<host>.json`, for example
-`paw-os-api.pocketpaw.xyz.json` or `paw-os-localhost-8888.json`. That gives one
-file per server, so dev and prod sign-ins never mix. The file is created with
-mode 0600 (owner only). It holds the access and refresh tokens, the client
+`~/.pocketpaw/mcp_oauth/paw-os-<host>-<port>.json`, for example
+`paw-os-api.pocketpaw.xyz-443.json` or `paw-os-localhost-8888.json`. That gives
+one file per server, so dev and prod sign-ins never mix. The folder is 0700 and
+the file 0600 (owner only). Every save writes a new file and swaps it in, so a
+crash never leaves a half-written file. It holds the access and refresh tokens, the client
 registration, and the discovered OAuth metadata. Access tokens are refreshed
 automatically when they expire. The CLI never prints a token or writes one to a
 log.
 
 If sign-in keeps failing after a server reset, run `paw os logout` and sign in
 again so the CLI registers a fresh client.
+
+### Unexpected errors
+
+An error the CLI does not recognise prints one line, for example
+`Error: ConnectTimeout; run with PAW_OS_DEBUG=1 for details`, and exits 1. Set
+`PAW_OS_DEBUG=1` to see the full traceback.
+
+The base URL may not contain whitespace, control characters or a backslash.

@@ -47,6 +47,7 @@ class FakePawOs:
         self.call_result: dict = {"content": [{"type": "text", "text": "ok"}]}
         self.granted_scope = "sites:read"
         self.malformed_token_response = False
+        self.open_door = False  # /mcp answers without a token (no 401, no flow)
 
     def _token(self) -> dict:
         self.token_counter += 1
@@ -113,7 +114,7 @@ class FakePawOs:
 
     def _mcp(self, request: httpx.Request) -> httpx.Response:
         auth = request.headers.get("authorization", "")
-        if auth.removeprefix("Bearer ") not in self.valid_tokens:
+        if not self.open_door and auth.removeprefix("Bearer ") not in self.valid_tokens:
             return httpx.Response(
                 401,
                 headers={
@@ -202,7 +203,7 @@ def login(paw_os, *args: str):
 
 
 def token_file(paw_os):
-    return paw_os.dir / "paw-os-api.test.json"
+    return paw_os.dir / "paw-os-api.test-443.json"
 
 
 def assert_no_secret(paw_os, *texts: str) -> None:
@@ -553,6 +554,9 @@ def test_base_url_normalisation():
     assert norm("https://api.test/mcp/") == "https://api.test"
     assert norm("http://localhost:8888") == "http://localhost:8888"
     assert os_client.storage_name("http://localhost:8888") == "paw-os-localhost-8888"
+    assert os_client.storage_name("https://API.Test") == "paw-os-api.test-443"
+    assert os_client.storage_name("https://api.test:443") == "paw-os-api.test-443"
+    assert os_client.storage_name("https://api-443") != os_client.storage_name("https://api")
 
 
 def test_logout_deletes_the_stored_sign_in(paw_os):
@@ -566,10 +570,104 @@ def test_logout_deletes_the_stored_sign_in(paw_os):
 def test_check_authorize_url():
     check = os_client.check_authorize_url
     check(f"{BASE}/api/v1/oauth/authorize?x=1", BASE, BASE)
-    check("http://localhost:8888/authorize", "http://localhost:8888", None)
+    check(f"{BASE}:443/authorize", BASE, f"{BASE}:443")
+    check("http://localhost:8888/authorize", "http://localhost:8888", "http://localhost:8888")
     with pytest.raises(os_client.PawOsError, match="not https"):
         check("http://api.test/authorize", BASE, BASE)
     with pytest.raises(os_client.PawOsError, match="evil.test"):
         check("https://evil.test/authorize", BASE, BASE)
-    with pytest.raises(os_client.PawOsError, match="different host"):
-        check(f"{BASE}/authorize", BASE, "https://evil.test")
+    with pytest.raises(os_client.PawOsError, match="api.test:8443"):
+        check(f"{BASE}:8443/authorize", BASE, BASE)
+    with pytest.raises(os_client.PawOsError, match="credentials or backslashes"):
+        check("https://evil.test\\@api.test/authorize", BASE, BASE)
+    with pytest.raises(os_client.PawOsError, match="credentials or backslashes"):
+        check("https://user@api.test/authorize", BASE, BASE)
+    for auth_server in ("https://evil.test", "https://api.test:8443", None):
+        with pytest.raises(os_client.PawOsError, match="not the base URL's own host"):
+            check(f"{BASE}/authorize", BASE, auth_server)
+
+
+@pytest.mark.parametrize(
+    "url", ["http://local\nhost:8888", "https://api.test\t", " https://api.test"]
+)
+def test_base_url_with_whitespace_or_control_chars_is_refused(url):
+    with pytest.raises(os_client.PawOsError, match="whitespace, control"):
+        os_client.normalize_base_url(url)
+
+
+def test_unknown_error_is_one_fixed_line_unless_debug(paw_os, monkeypatch):
+    paw_os.server.tools = [_tool("t", True)]
+    login(paw_os)
+
+    async def boom(base_url):
+        raise ExceptionGroup("g", [ZeroDivisionError("ppat_secret_in_message")])
+
+    monkeypatch.setattr(os_client, "list_tools", boom)
+    result = run("tools")
+    assert result.exit_code == 1
+    assert result.output == ("Error: ZeroDivisionError; run with PAW_OS_DEBUG=1 for details\n")
+    debug = run("tools", env={"PAW_OS_DEBUG": "1"})
+    assert debug.exit_code == 1 and isinstance(debug.exception, ExceptionGroup)
+
+
+def test_login_without_a_stored_token_is_an_error(paw_os):
+    paw_os.server.open_door = True
+    result = run("login")
+    assert result.exit_code == 1
+    assert "Sign-in did not finish" in result.output and "Signed in" not in result.output
+    assert paw_os.browser.opened == []
+
+
+# --- token store ------------------------------------------------------------------------
+
+
+def _store(paw_os):
+    from pocketpaw.mcp.oauth_store import MCPTokenStorage
+
+    return MCPTokenStorage("paw-os-api.test-443")
+
+
+def test_store_parse_failure_logs_no_token_value(paw_os, caplog):
+    caplog.set_level(logging.DEBUG)
+    paw_os.dir.mkdir(exist_ok=True)
+    token_file(paw_os).write_text(
+        json.dumps(
+            {
+                "tokens": {"access_token": {"x": "AT-SECRET-456"}, "token_type": "Bearer"},
+                "client_info": {"client_id": {"y": "CLIENT-SECRET-789"}, "redirect_uris": []},
+            }
+        )
+    )
+    result = run("tools")
+    assert result.exit_code == 1 and "Not signed in" in result.output
+    assert asyncio.run(_store(paw_os).get_client_info()) is None
+    assert "Failed to parse MCP OAuth tokens" in caplog.text
+    assert "Failed to parse MCP OAuth client info" in caplog.text
+    for secret in ("AT-SECRET-456", "CLIENT-SECRET-789"):
+        assert secret not in result.stderr and secret not in caplog.text
+
+
+def test_store_writes_0600_into_a_0700_dir_and_fixes_a_wide_file(paw_os):
+    paw_os.dir.mkdir(mode=0o755, exist_ok=True)
+    paw_os.dir.chmod(0o755)
+    path = token_file(paw_os)
+    path.write_text("{}")
+    path.chmod(0o644)
+    store = _store(paw_os)
+    assert stat.S_IMODE(paw_os.dir.stat().st_mode) == 0o700
+    store.set_value("k", "v")
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert json.loads(path.read_text()) == {"k": "v"}
+    assert [p.name for p in paw_os.dir.iterdir()] == [path.name]  # no temp file left
+
+
+def test_store_replaces_a_symlink_instead_of_writing_through_it(paw_os, tmp_path):
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep me")
+    victim.chmod(0o644)
+    paw_os.dir.mkdir(exist_ok=True)
+    path = token_file(paw_os)
+    path.symlink_to(victim)
+    _store(paw_os).set_value("k", "v")
+    assert victim.read_text() == "keep me" and stat.S_IMODE(victim.stat().st_mode) == 0o644
+    assert not path.is_symlink() and json.loads(path.read_text()) == {"k": "v"}
