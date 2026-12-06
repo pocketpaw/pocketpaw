@@ -11883,7 +11883,7 @@ strip links from X replies too.
 ## Growth — the agent surface (`pocketpaw_growth` MCP)
 
 The chat agent on the `/growth` rail reaches the same service layer through
-twenty-four in-process MCP tools. It is the operator's assistant on that page: it
+twenty-seven in-process MCP tools. It is the operator's assistant on that page: it
 can set up a brand, run hunts, research and file a prospect, write and revise
 the copy, audit the brand, and put a send in front of a human. It cannot send,
 and it cannot approve anything. The bundled `growth-analyze` skill is the
@@ -12627,8 +12627,9 @@ list covers every brand, and a new row in a workspace with several brands is
 refused with a message asking for a `brand_id` (`growth_get_today` lists them).
 An unknown or foreign `brand_id` answers "Brand not found.". Summaries carry ids
 and counts only; prospect notes and draft copy appear only in the structured
-content. Web-fetched text (a hunt's last preview) is wrapped in
-`untrusted_web_content`. `growth_upsert_prospect` creates or enriches a prospect
+content. A hunt's last preview is wrapped in `untrusted_web_content`;
+`growth_get_prospect` returns `research_brief` as stored, not wrapped, and it
+may hold text the research step took from the web. `growth_upsert_prospect` creates or enriches a prospect
 keyed on its normalised `domain`. `growth_create_draft` writes one channel's
 copy, born `draft`; `growth_update_draft` edits it only while it is still
 `draft` (a proposed draft is refused in plain words). `growth_propose_send` files
@@ -12675,9 +12676,10 @@ without the field, is refused.
   403 names it, and its `WWW-Authenticate` carries
   `error="insufficient_scope", scope="<scope>"` so a client can step up).
   A token with `growth:write` but neither read scope cannot open the endpoint.
-- A scope missing inside a call (a batched request, say) answers a tool error,
-  "This connection is missing the <scope> permission.", with the same
-  challenge in `_meta["mcp/www_authenticate"]`.
+- The tool itself checks the scope again (defence in depth behind the HTTP
+  check): a call that reaches it without the scope answers a tool error, "This
+  connection is missing the <scope> permission.", with the same challenge in
+  `_meta["mcp/www_authenticate"]`.
 - The token's user is inactive or no longer a member of the workspace: `401`.
 - `GET /mcp`: `405` (`Allow: POST`). Responses are stateless JSON; there is no
   SSE stream.

@@ -252,6 +252,15 @@ class TestUntrustedGates:
         for write in ("sites:write", "sites:publish", "growth:write", "growth:propose"):
             assert write not in page.text
 
+    def test_read_default_client_can_step_up_to_writes(self, owner):
+        """The registration answer names only reads, but the client stays
+        registered for every MCP scope, so a step-up challenge can be met."""
+        cid = _register(owner).json()["client_id"]
+        page = _authorize(owner, cid, scope="growth:read growth:write growth:propose")
+        assert page.status_code == 200, page.text
+        assert 'name="scope" value="growth:read growth:write growth:propose"' in page.text
+        assert "nothing sends until you do" in page.text
+
     def test_growth_scopes_can_be_asked_for_by_name(self, owner):
         cid = _register(owner).json()["client_id"]
         page = _authorize(owner, cid, scope="sites:read growth:read")
