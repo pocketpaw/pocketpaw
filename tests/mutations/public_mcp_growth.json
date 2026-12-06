@@ -4,14 +4,18 @@
     "file": "ee/pocketpaw_ee/cloud/public_mcp/server.py",
     "find": "    \"growth_get_today\": \"growth:read\",",
     "replace": "    \"growth_get_today\": \"sites:read\",",
-    "tests": ["tests/cloud/public_mcp/test_growth_today.py"]
+    "tests": [
+      "tests/cloud/public_mcp/test_growth_today.py"
+    ]
   },
   {
     "label": "sites reads lose their per-tool scope, so a growth-only token reads sites",
     "file": "ee/pocketpaw_ee/cloud/public_mcp/server.py",
     "find": "    \"list_sites\": \"sites:read\",",
     "replace": "",
-    "tests": ["tests/cloud/public_mcp/test_growth_today.py"]
+    "tests": [
+      "tests/cloud/public_mcp/test_growth_today.py"
+    ]
   },
   {
     "label": "the service skips the growth.read check",
@@ -28,13 +32,90 @@
     "file": "ee/pocketpaw_ee/cloud/growth/social/service.py",
     "find": "    doc = await _require_profile_doc(workspace_id, profile_id) if profile_id else docs[0]",
     "replace": "    doc = await _ProfileDoc.get(PydanticObjectId(profile_id)) if profile_id else docs[0]",
-    "tests": ["tests/cloud/growth/test_mcp_server.py::TestGetToday"]
+    "tests": [
+      "tests/cloud/growth/test_mcp_server.py::TestGetToday"
+    ]
   },
   {
     "label": "the recent window widens past 14 days",
     "file": "ee/pocketpaw_ee/cloud/growth/social/service.py",
     "find": "TODAY_RECENT_WINDOW = timedelta(days=14)",
     "replace": "TODAY_RECENT_WINDOW = timedelta(days=30)",
-    "tests": ["tests/cloud/growth/test_mcp_server.py::TestGetToday"]
+    "tests": [
+      "tests/cloud/growth/test_mcp_server.py::TestGetToday"
+    ]
+  },
+  {
+    "label": "growth_add_reply_cards needs only growth:read, so a read-only token adds cards",
+    "file": "ee/pocketpaw_ee/cloud/public_mcp/server.py",
+    "find": "    \"growth_add_reply_cards\": \"growth:write\",",
+    "replace": "    \"growth_add_reply_cards\": \"growth:read\",",
+    "tests": [
+      "tests/cloud/public_mcp/test_growth_add_reply_cards.py"
+    ]
+  },
+  {
+    "label": "the service skips the growth.write check",
+    "file": "ee/pocketpaw_ee/cloud/growth/social/service.py",
+    "find": "    workspace_id = await _require_action(ctx, \"growth.write\")",
+    "replace": "    workspace_id = _require_workspace(ctx)",
+    "tests": [
+      "tests/cloud/public_mcp/test_growth_add_reply_cards.py",
+      "tests/cloud/growth/test_mcp_server.py::TestAddReplyCards"
+    ]
+  },
+  {
+    "label": "the agent daily cap rises past 40",
+    "file": "ee/pocketpaw_ee/cloud/growth/social/service.py",
+    "find": "AGENT_CARDS_PER_DAY = 40",
+    "replace": "AGENT_CARDS_PER_DAY = 400",
+    "tests": [
+      "tests/cloud/public_mcp/test_growth_add_reply_cards.py"
+    ]
+  },
+  {
+    "label": "cloud cards count toward the agent daily cap",
+    "file": "ee/pocketpaw_ee/cloud/growth/social/service.py",
+    "find": "                \"origin\": \"agent\",\n                \"createdAt\": {\"$gte\": _day_start(now)},",
+    "replace": "                \"createdAt\": {\"$gte\": _day_start(now)},",
+    "tests": [
+      "tests/cloud/public_mcp/test_growth_add_reply_cards.py"
+    ]
+  },
+  {
+    "label": "agent cards count toward the cloud drafter's reply_cards_per_day",
+    "file": "ee/pocketpaw_ee/cloud/growth/social/service.py",
+    "find": "    today = {**scope, \"origin\": {\"$ne\": \"agent\"}, \"createdAt\": {\"$gte\": _day_start(now)}}",
+    "replace": "    today = {**scope, \"createdAt\": {\"$gte\": _day_start(now)}}",
+    "tests": [
+      "tests/cloud/growth/social/test_replies.py"
+    ]
+  },
+  {
+    "label": "the per-call cap rises past 20",
+    "file": "ee/pocketpaw_ee/cloud/growth/social/service.py",
+    "find": "AGENT_CARDS_PER_CALL = 20",
+    "replace": "AGENT_CARDS_PER_CALL = 200",
+    "tests": [
+      "tests/cloud/public_mcp/test_growth_add_reply_cards.py"
+    ]
+  },
+  {
+    "label": "a foreign host passes the X URL check",
+    "file": "ee/pocketpaw_ee/cloud/growth/social/service.py",
+    "find": "    if parts.scheme != \"https\" or parts.netloc.lower() not in _X_HOSTS:",
+    "replace": "    if parts.scheme != \"https\":",
+    "tests": [
+      "tests/cloud/public_mcp/test_growth_add_reply_cards.py"
+    ]
+  },
+  {
+    "label": "the mapper drops origin, so every card reads as cloud",
+    "file": "ee/pocketpaw_ee/cloud/growth/social/service.py",
+    "find": "        origin=doc.origin,\n",
+    "replace": "",
+    "tests": [
+      "tests/cloud/growth/social/test_replies.py"
+    ]
   }
 ]
