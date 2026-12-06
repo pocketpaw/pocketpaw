@@ -19,8 +19,10 @@ Serving: ``GET /{id}`` streams with ``config.download_headers``, so anything
 outside ``INLINE_MIMES`` is an ``attachment`` with nosniff and a sandbox CSP.
 
 ``PATCH`` with ``hide_from_ai`` false->true purges the file's kb-go article
-(best effort); an explicit ``summary=""`` erases a summary and reopens the file
-to the comprehension pass, which never overwrites a non-empty one.
+(best effort). ``DELETE`` of a file or a folder (cascade) emits FileDeleted per
+file, which prunes each file's kb-go article. An explicit ``summary=""`` erases
+a summary and reopens the file to the comprehension pass, which never
+overwrites a non-empty one.
 
 Order matters: ``/grants`` and ``/multipart/...`` are registered above every
 ``/{file_id}`` route so first-match-wins routing never swallows them.
@@ -66,7 +68,7 @@ from pocketpaw_ee.cloud.uploads.folder_store import FolderStore
 from pocketpaw_ee.cloud.uploads.mongo_store import MongoFileStore
 from pocketpaw_ee.cloud.uploads.multipart_service import EEMultipartService
 from pocketpaw_ee.cloud.uploads.paths import normalize_path, parent_of
-from pocketpaw_ee.cloud.uploads.service import EEUploadService
+from pocketpaw_ee.cloud.uploads.service import EEUploadService, soft_delete_files_under_prefix
 
 logger = logging.getLogger(__name__)
 
@@ -277,7 +279,7 @@ async def delete_folder(
             raise HTTPException(status_code=409, detail="folder.not_empty")
 
     await _FOLDERS.soft_delete_under_prefix(workspace, doc.path)
-    await _META.soft_delete_under_prefix(workspace, doc.path)
+    await soft_delete_files_under_prefix(workspace, doc.path)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

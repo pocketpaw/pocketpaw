@@ -21,11 +21,13 @@
 # `file.updated` so /files refetches the row. A re-index that lands under a new
 # article id removes the old article first: one file, one article.
 #
-# `file.deleted` is subscribed by `prune_deleted_file_knowledge`, which removes
-# the tracked kb article (read off the tombstoned row) so a deleted file stops
-# answering agent searches.
-# Updated 2026-10-01 (CN-3): the comprehension cap claims through the shared
-# `metering.service.try_spend` daily primitive (comprehension_budget is gone).
+# A file deleted mid-ingest has no live row when the article id is recorded, so
+# the fresh article is removed there and the pipeline stops.
+#
+# `file.deleted` (emitted per file by every delete, folder deletes included) is
+# subscribed by `prune_deleted_file_knowledge`, which removes the tracked kb
+# article (read off the tombstoned row) so a deleted file stops answering agent
+# searches. The comprehension cap claims through `metering.service.try_spend`.
 """Upload bus subscribers.
 
 The upload pipeline emits :class:`FileReady` on every successful upload.
@@ -303,13 +305,15 @@ async def index_uploaded_file(event: Event) -> None:
         # tracking-write failure must not break the ingest that already
         # succeeded (worst case: the file can't be auto-purged and a sweeper
         # handles it).
-        await _record_kb_article(
+        recorded = await _record_kb_article(
             file_id=file_id,
             workspace_id=str(workspace_id),
             article_id=article_id,
             scope=scope,
             previous=(getattr(doc, "kb_article_id", None), getattr(doc, "kb_scope", None)),
         )
+        if recorded is False:
+            return  # the file was deleted mid-ingest and its article removed
 
         await _maybe_attach_vector(
             path=path,
@@ -498,21 +502,25 @@ async def _record_kb_article(
     article_id: str,
     scope: str,
     previous: tuple[str | None, str | None] = (None, None),
-) -> None:
+) -> bool | None:
     """Persist the kb-go article id + scope on the FileUpload row (FL-11b).
 
     Lets a later hide-from-AI toggle purge exactly this article from the KB.
     ``previous`` is the (article_id, scope) the row tracked before this
     ingest; when the fresh article landed under a different id the old one is
     removed so a re-indexed note never leaves two articles behind.
-    Fully contained: any failure (store unavailable, row already gone) is
-    logged and swallowed so the ingest that already succeeded is never undone.
+
+    No live row means the file was deleted while it was being indexed: the
+    FileDeleted prune ran before this article existed, so the article is
+    removed here and ``False`` is returned (the caller then stops). Otherwise
+    returns ``True``, or ``None`` when the store failed; that is logged and
+    swallowed so the ingest that already succeeded is never undone.
     """
     try:
+        from pocketpaw_ee.cloud.agents.knowledge import KnowledgeService
+
         old_id, old_scope = previous
         if old_id and old_scope and old_id != article_id:
-            from pocketpaw_ee.cloud.agents.knowledge import KnowledgeService
-
             # remove_article swallows its own subprocess errors and answers
             # False. Ignoring that answer strands the old article: nothing
             # tracks it any more, it keeps answering searches, and a later
@@ -533,18 +541,24 @@ async def _record_kb_article(
         updated = await MongoFileStore().set_kb_article(
             file_id, workspace_id, article_id=article_id, scope=scope
         )
-        if updated is None:
-            logger.debug(
-                "kb-article tracking found no row for file_id=%s workspace=%s",
+        if updated is not None:
+            return True
+        if not await KnowledgeService.remove_article(scope, article_id):
+            logger.error(
+                "kb article %s in scope %s could not be removed after file_id=%s "
+                "was deleted mid-index; it stays searchable",
+                article_id,
+                scope,
                 file_id,
-                workspace_id,
             )
+        return False
     except Exception:
         logger.exception(
             "recording kb_article_id failed for file_id=%s; KB content is "
             "ingested but won't auto-purge on hide (sweeper can reconcile)",
             file_id,
         )
+        return None
 
 
 async def _load_upload_doc(file_id: str, workspace_id: str):

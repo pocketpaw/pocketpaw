@@ -149,6 +149,9 @@ class _FakeMongoFileStore:
     doc: SimpleNamespace | None = None
     kb_article_calls: list[dict] = []
     reassign_calls: list[dict] = []
+    # True: the row was deleted after the route read it, so set_kb_article
+    # finds no live row (a delete that lands mid-reingest).
+    row_gone: bool = False
 
     async def iter_by_workspace(self, workspace: str, **kwargs):
         for row in type(self).rows:
@@ -164,7 +167,7 @@ class _FakeMongoFileStore:
         type(self).kb_article_calls.append(
             {"file_id": file_id, "workspace": workspace, "article_id": article_id, "scope": scope}
         )
-        return SimpleNamespace()
+        return None if type(self).row_gone else SimpleNamespace()
 
     async def reassign_kb_article(self, workspace, *, old_article_id, new_article_id, scope):
         type(self).reassign_calls.append(
@@ -184,6 +187,7 @@ def fake_store(monkeypatch) -> type[_FakeMongoFileStore]:
     _FakeMongoFileStore.doc = None
     _FakeMongoFileStore.kb_article_calls = []
     _FakeMongoFileStore.reassign_calls = []
+    _FakeMongoFileStore.row_gone = False
     monkeypatch.setattr(
         "pocketpaw_ee.cloud.uploads.mongo_store.MongoFileStore", _FakeMongoFileStore
     )
@@ -560,6 +564,37 @@ def test_reingest_upload_extracts_and_funnels(
     # FL-11b tracking recorded for the later hide-from-AI purge.
     assert fake_store.kb_article_calls == [
         {"file_id": "up-1", "workspace": WORKSPACE, "article_id": "art-up", "scope": WS_SCOPE}
+    ]
+
+
+def test_reingest_upload_of_a_file_deleted_mid_ingest_removes_the_article(
+    client, kb_home, spy, fake_store, monkeypatch, tmp_path
+) -> None:
+    _install_compiler(monkeypatch)
+    fake_store.doc = SimpleNamespace(
+        file_id="up-1",
+        storage_key="ws/up-1",
+        filename="report.pdf",
+        mime="application/pdf",
+        hide_from_ai=False,
+    )
+    fake_store.row_gone = True
+    _install_upload_pipeline(monkeypatch, tmp_path, text="extracted report text")
+    spy.responses["ingest"] = (
+        0,
+        json.dumps({"article": "art-up", "title": "Report", "compiled_with": "agent"}),
+        "",
+    )
+    spy.responses["delete"] = (0, "", "")
+
+    response = client.post(
+        "/api/v1/knowledge/reingest-upload", json={"upload_id": "up-1", "scope": WS_SCOPE}
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["article_id"] is None
+    assert [c["cmd"][1:] for c in spy.calls if c["cmd"][1] == "delete"] == [
+        ["delete", "art-up", "--scope", WS_SCOPE, "--json"]
     ]
 
 

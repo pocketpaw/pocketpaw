@@ -1,91 +1,27 @@
-"""Mongo-backed metadata store, workspace-scoped.
+"""Mongo-backed metadata store for EE uploads, workspace-scoped.
 
-2026-09-27 (fix/chat-attachment-name-backfill): added ``get_many_scoped`` —
-one ``$in`` read for a batch of file ids, pinned to a workspace and skipping
-soft-deleted rows, returned as ``{file_id: FileRecord}``. Session history uses
-it to backfill names on legacy nameless chat attachments without N+1 reads.
+This store is the only owner of ``FileUpload`` writes in the package
+(``extracted_text`` and ``book_agent`` call its setters, never Beanie). Every
+read and write pins ``workspace``, so no caller can cross tenants, and reads
+skip soft-deleted rows unless they ask for tombstones (``include_deleted``).
 
-2026-09-05 (files vault): ``set_library_metadata`` takes an optional
-``link_names`` so the FileReady listener persists a note's wikilink targets in
-the same write as its tags. Added ``iter_link_rows`` — the one workspace-scoped
-read the /files links + graph endpoints use (tri-state ``pocket_id`` like
-``list_by_workspace``); yields the few fields link resolution needs.
+Listings (``list_by_workspace``, ``iter_by_workspace``, ``iter_by_pocket``)
+partition on a tri-state ``pocket_id`` (``LIST_WORKSPACE_ONLY`` means "rows
+with no pocket"), and their dict rows carry the library fields (tags,
+collections, hide_from_ai, summary, agent_id, kb_article_id, kb_scope) so
+/files needs no second query. ``iter_link_rows`` feeds the links graph and
+``get_many_scoped`` is the one ``$in`` batch read.
 
-2026-08-29 (T0 "Persist the extracted text"): added ``set_extracted_text`` —
-the workspace-scoped setter ``uploads.extracted_text`` uses to point a row at
-the derived blob holding its ``ExtractionResult``, shaped exactly like
-``set_kb_article`` (read through the workspace filter, write the pair, save).
-The key and the ``content_version`` it was extracted from are always written
-TOGETHER: a key without a version is a blob whose freshness nobody can judge.
-``extracted_text`` never touches Beanie itself; this store stays the only owner
-of ``FileUpload`` writes in the package. Deliberately NOT threaded into
-``_to_record`` or the ``iter_by_*`` dict rows — unlike ``tags``/``summary``,
-nothing in a listing renders it, and ``FileRecord`` is a ``src/`` type whose
-shape ripples well past this package.
+Setters touch only what they are given: ``set_library_metadata`` (``None``
+leaves a field alone), ``set_kb_article`` (the article id + scope pair a later
+hide-from-AI purge targets; ``None`` clears it), ``set_extracted_text`` (key and
+content_version always written together) and ``set_book_agent``.
+``reassign_kb_article`` moves tracking after a reingest renames an article;
+``list_by_kb_articles`` is its reverse, mapping kb search hits back to rows and
+dropping hidden-from-AI rows (``$ne: True``: legacy rows have no such key).
 
-2026-08-29 (T3 "Files content search"): added ``list_by_kb_articles`` — the
-reverse of ``set_kb_article``. Given the article ids a kb-go search returned,
-it resolves them back to the FILE rows that were ingested into them, so the
-Files panel can answer "which of my files contains this?" instead of "which
-filename contains this?". Three filters are load-bearing and not cosmetic:
-the always-applied ``workspace`` pin, ``hide_from_ai`` (a file the owner hid
-from AI must not resurface through content search — and it is written as
-``$ne: True`` because legacy rows have no such key at all, so ``== False``
-would silently drop every one of them), and the same tri-state ``pocket_id``
-partition ``list_by_workspace`` uses, so pocket files never bleed into the
-workspace panel through the search door. Returns ``KbTrackedRecord`` triples
-rather than bare records because the caller has to rank by the SEARCH's order
-and disambiguate an article id that exists in two scopes.
-
-2026-08-28 (FC-1 "File comprehension"): ``summary`` is threaded exactly the way
-``tags`` is — ``set_library_metadata`` grew a ``summary`` keyword, and both
-``iter_by_workspace`` / ``iter_by_pocket`` dict rows now carry it so the
-/files listing can show what a file IS without a second query. Same
-only-touch-what-was-passed rule as the other library fields, and the same
-always-applied workspace filter, so a caller still cannot write across tenants.
-
-2026-08-29 (BA-1 "Make an agent of this book"): added ``set_book_agent`` —
-the workspace-scoped setter ``uploads.book_agent`` uses to bind a file to the
-dedicated co-reader agent made from it, shaped exactly like ``set_kb_article``
-(read the row through the workspace filter, then write). ``book_agent`` never
-touches Beanie itself; this store stays the only owner of ``FileUpload``
-writes in the package. The ``iter_by_workspace`` / ``iter_by_pocket`` dict rows
-also carry ``agent_id`` now, so the /files listing can render "open the agent"
-instead of "make one" without a second query — the same way ``tags`` is
-threaded.
-
-2026-08-04 (Living-wiki API): ``iter_by_workspace`` rows now also carry
-``kb_article_id`` and ``kb_scope`` (the FL-11b ingest-tracking columns) so
-GET /knowledge/uploads can derive ``has_article`` without a second query,
-plus ``pocket_id`` so workspace-level listings can exclude pocket-private
-rows. Added ``reassign_kb_article`` — after a reingest recompiles an
-article under a new slug, the tracking rows pointing at the old id are
-moved to the new one so a later hide-from-AI purge hits the live copy.
-Additive — existing consumers of the dict shape are unchanged.
-2026-07-03 (FL-11b "hide-from-AI purge"): added ``set_kb_article`` — a
-workspace-scoped setter the FileReady listener uses to record the kb-go
-``article_id`` + ``scope`` on a row after a successful ingest, and the PATCH
-route uses (with ``None`` args) to clear that tracking after a purge. The
-workspace filter is always applied on the read, so cross-tenant writes are
-impossible through this API.
-2026-07-03 (FL-1 "Library metadata"): the ``iter_by_workspace`` /
-``iter_by_pocket`` dict rows now carry ``collections`` and ``hide_from_ai``
-alongside the pre-existing ``tags`` so library metadata round-trips into the
-/files listing. Added ``set_library_metadata`` — a workspace-scoped setter the
-PATCH /uploads/{id} route uses to update ``tags`` / ``collections`` /
-``hide_from_ai`` on one row (only the provided fields are touched). The
-workspace filter is always applied on the read, so cross-tenant writes are
-impossible through this API.
-2026-04-19 (Cluster E sub-PR 4): added ``list_by_workspace`` so the
-unified files endpoint can pull chat-sourced uploads alongside local
-filesystem entries. Soft-deleted rows are skipped. Results are capped
-to keep the unified list cheap.
-2026-05-03 (Stage 3.E "Files as Knowledge"): ``save_scoped`` now
-accepts ``pocket_id`` so pocket uploads carry the metadata column
-through to ``FileUpload``. Reads grew a ``pocket_id`` filter on
-``list_by_workspace`` and a symmetric ``iter_by_pocket`` for the
-unified files panel. Storage layout is unchanged; partitioning is
-metadata-only (Captain Option A).
+Folder operations share ``_under_prefix_filter``. ``soft_delete_under_prefix``
+returns the rows it deleted so the upload service can emit FileDeleted for each.
 """
 
 from __future__ import annotations
@@ -364,19 +300,30 @@ class MongoFileStore:
                 count += 1
         return count
 
-    async def soft_delete_under_prefix(self, workspace: str, prefix: str) -> int:
+    async def soft_delete_under_prefix(
+        self, workspace: str, prefix: str
+    ) -> list[tuple[str, str | None]]:
         """Soft-delete every live file under ``prefix`` (at or below).
 
-        One ``update_many`` that stamps ``deleted_at`` and nothing else; the
-        per-row saves it replaced wrote no other field (nothing here emits a
-        per-file event). Returns the number of rows deleted.
+        One projected read of the live rows, then one ``update_many`` that
+        stamps ``deleted_at`` on exactly those ids, so a row inserted in
+        between is never deleted unseen. Returns the ``(file_id, chat_id)``
+        pairs it deleted; ``uploads.service.soft_delete_files_under_prefix``
+        emits FileDeleted for each.
         """
-        # no-event: soft-delete of a folder's files; the folder route owns it.
-        res = await FileUpload.get_pymongo_collection().update_many(
-            _under_prefix_filter(workspace, prefix),
-            {"$set": {"deleted_at": datetime.now(UTC)}},
-        )
-        return res.modified_count
+        # no-event: the service helper emits FileDeleted per returned row.
+        coll = FileUpload.get_pymongo_collection()
+        flt = _under_prefix_filter(workspace, prefix)
+        rows = [
+            (d["file_id"], d.get("chat_id"))
+            async for d in coll.find(flt, {"file_id": 1, "chat_id": 1, "_id": 0})
+        ]
+        if rows:
+            await coll.update_many(
+                {**flt, "file_id": {"$in": [fid for fid, _ in rows]}},
+                {"$set": {"deleted_at": datetime.now(UTC)}},
+            )
+        return rows
 
     async def count_under_prefix(self, workspace: str, prefix: str) -> int:
         """Live files at or below ``prefix``, counted server-side."""

@@ -431,7 +431,8 @@ async def test_folder_prefix_matches_the_old_python_test(prefix: str) -> None:
 
     assert await store.count_under_prefix("w1", prefix) == len(expected)
     before = {d.file_id: d.updatedAt for d in await FileUpload.find_all().to_list()}
-    assert await store.soft_delete_under_prefix("w1", prefix) == len(expected)
+    deleted = await store.soft_delete_under_prefix("w1", prefix)
+    assert {fid for fid, _chat in deleted} == expected
 
     rows = {d.file_id: d for d in await FileUpload.find_all().to_list()}
     assert {fid for fid, d in rows.items() if d.deleted_at and fid != "was-deleted"} == expected
