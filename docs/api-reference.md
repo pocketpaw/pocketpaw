@@ -8908,6 +8908,20 @@ exactly the credential the org enabled the control to exclude. The check also
 runs at `begin_link`, so Settings shows an explainable error instead of a round
 trip through Google that ends in a redirect.
 
+**Workspace SSO trusts its provider only inside the workspace.** A workspace
+admin chooses the OIDC provider, so `GET /auth/sso/callback` does not treat the
+provider's email assertion as proof by itself. It signs in an existing account
+only if that account is already a member of the workspace whose SSO config is
+in use, or if the email domain is in the config's `allowed_domains` *and* is a
+DNS-verified domain of that workspace (`POST
+/workspaces/{id}/domains/{domain}/verify`). A new account is provisioned only
+under such a domain. `allowed_domains` narrows the verified set and is never
+ownership proof. A provider that sends `email_verified` as anything but true
+is refused; one that omits the claim is accepted, since several enterprise
+providers never send it and the two rules above bound what it can reach.
+Refusals redirect to `/auth/error` with `sso.domain_not_allowed`,
+`sso.domain_not_verified`, `sso.email_not_verified` or `sso.account_inactive`.
+
 Provider access tokens are never stored. Sign-in needs identity, not ongoing
 API access, and a token we never use is avoidable breach surface. Repository
 access is codeconnect's job.
