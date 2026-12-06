@@ -189,6 +189,9 @@ class TestTheGateHolds:
             "growth_draft_prospect",
             "growth_audit",
             "growth_get_today",
+            # Adds ``new`` reply cards only; it takes no status, so it can never
+            # mark a card posted, and nothing in it posts.
+            "growth_add_reply_cards",
         }
         assert set(growth_mcp.GROWTH_TOOL_NAMES) == {t.name for t in tools}
         assert set(growth_mcp.GROWTH_TOOL_IDS) == {
