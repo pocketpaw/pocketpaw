@@ -11,7 +11,6 @@
 # unschedules its ideas; archived brands leave lists and cron sweeps but still
 # read by id. A PUT replaces only the fields sent (analysis edits included; an
 # explicit ``null`` resets a registry field).
-#
 # Agents: analysis, ideas, memes and pulse run in-request behind their seams
 # (503 when none is installed; a failed run is a 502, or ``analysis_status=
 # "failed"`` for analysis, one atomic ``$set``). Ideas need a completed onboarding.
@@ -23,12 +22,12 @@
 # A platform whose every format the plays dropped is a 422 for ideas, a skip daily.
 # Ideas and daily drafts also get the brand's stored format references (none while
 # off) and copy the one an idea borrowed from onto its row as ``based_on_*``.
-#
 # Crons (cross-workspace reads, one failing profile never stops a sweep):
 # ``run_daily_drafts`` drafts X posts within the X budget (the approved
 # Blueprint's x channel; no Blueprint or 0 skips with a log) and two a day, on the
 # last 24 h of GitHub changes, checked by ``ideas.check_draft`` with one retry;
-# ``run_reply_drafts`` drafts reply cards a person posts by hand from an intent link;
+# ``run_reply_drafts`` drafts reply cards a person posts by hand from an intent link
+# (agents add theirs, ``origin="agent"``, via ``add_agent_reply_cards``; own caps);
 # ``run_repo_metrics`` stores one RepoMetric per repo and day (reruns refresh);
 # ``run_post_metrics`` stores append-only snapshots, X's through the capped, read-only
 # ``x_api``, others' from Postiz; review and ``latest_metrics`` read X rows. No X posts.
@@ -46,8 +45,8 @@
 # read is bounded at 4 s and never fatal; daily drafts count as done only when
 # the brand is active with an approved plan and an account); ``skip_setup`` edits it.
 # ``growth_branches`` (catalog branch ids, checked in dto) pause the approved plays.
-# ``scheduled_ideas`` / ``waiting_ideas`` are the weekly Plan's idea reads; it also
-# owns the by-hand SocialTask doc (cap, ``done_on`` trim; see its block).
+# ``scheduled_ideas`` / ``waiting_ideas`` are the weekly Plan's idea reads; also owns
+# the by-hand SocialTask doc (cap, ``done_on`` trim; see its block).
 
 from __future__ import annotations
 
@@ -1800,6 +1799,7 @@ def _reply_to_domain(doc: _ReplyDoc) -> ReplyCard:
         why=doc.why,
         status=doc.status,
         blueprint_version=doc.blueprint_version,
+        origin=doc.origin,
         created_at=doc.createdAt,
         updated_at=doc.updatedAt,
     )
@@ -1820,6 +1820,7 @@ def _reply_to_response(r: ReplyCard) -> ReplyDraftResponse:
         why=r.why,
         status=r.status,
         blueprint_version=r.blueprint_version,
+        origin=r.origin,
         created_at=iso_utc(r.created_at),
         updated_at=iso_utc(r.updated_at),
     )
@@ -1860,10 +1861,9 @@ async def _draft_replies(
         return [], 0
     profile_key = str(doc.id)
     scope = {"workspace": workspace_id, "profile": profile_key}
-    left = (
-        doc.reply_cards_per_day
-        - await _ReplyDoc.find({**scope, "createdAt": {"$gte": _day_start(now)}}).count()
-    )
+    # Agent-made cards have their own daily cap (AGENT_CARDS_PER_DAY).
+    today = {**scope, "origin": {"$ne": "agent"}, "createdAt": {"$gte": _day_start(now)}}
+    left = doc.reply_cards_per_day - await _ReplyDoc.find(today).count()
     if left <= 0:
         return [], 0
     since_seen = now - REPLY_SEEN_WINDOW
@@ -2111,7 +2111,7 @@ async def get_today_for_agent(
                 "target_url": c.target_url,
                 "author": c.author,
                 "status": c.status,
-                "origin": getattr(c, "origin", "cloud"),
+                "origin": c.origin,
             }
             for c in cards
             if _aware(c.createdAt) >= day
@@ -2119,6 +2119,130 @@ async def get_today_for_agent(
         "recent_target_post_ids": [c.target_post_id for c in cards],
     }
     return result
+
+
+AGENT_CARDS_PER_CALL = 20
+# Agent cards per brand per UTC day; separate from ``reply_cards_per_day``.
+AGENT_CARDS_PER_DAY = 40
+_X_HOSTS = frozenset(
+    f"{sub}{host}" for sub in ("", "www.", "mobile.") for host in ("x.com", "twitter.com")
+)
+_X_STATUS_PATH = re.compile(r"^/([A-Za-z0-9_]{1,15})/status/(\d{1,25})/?$")
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def _x_status(url: str) -> tuple[str, str] | None:
+    """``(handle, post_id)`` of an https x.com / twitter.com status URL, else None."""
+    from urllib.parse import urlsplit
+
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:
+        return None
+    if parts.scheme != "https" or parts.netloc.lower() not in _X_HOSTS:
+        return None
+    m = _X_STATUS_PATH.match(parts.path)
+    return (m.group(1), m.group(2)) if m else None
+
+
+def _plain(value: Any, cap: int) -> str:
+    """Untrusted card text as stored: a string, control characters dropped, trimmed, capped."""
+    return _CONTROL.sub("", value if isinstance(value, str) else "").strip()[:cap]
+
+
+async def add_agent_reply_cards(
+    ctx: RequestContext,
+    profile_id: str,
+    cards: list[dict[str, Any]],
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Store reply cards an agent found (the public and in-process MCP tools).
+
+    Each card is ``{post_url, author, gist, angle, draft_text?}`` and is stored as a
+    ``new`` card with ``origin="agent"``; nothing here posts. Needs ``growth.write``;
+    a foreign or unknown ``profile_id`` is NotFound. A card with a post that already
+    has one (stored, or earlier in this call) is skipped; a bad one is rejected with a
+    reason (``bad_url``, ``missing_field``, the ``check_reply`` reasons, ``too_many``
+    past ``AGENT_CARDS_PER_CALL``, ``daily_cap`` past ``AGENT_CARDS_PER_DAY``)."""
+    from pocketpaw_ee.cloud.growth.social import replies as social_replies
+
+    workspace_id = await _require_action(ctx, "growth.write")
+    if not profile_id:
+        raise NotFound("social_profile")
+    doc = await _require_profile_doc(workspace_id, profile_id)
+    profile_key = str(doc.id)
+    now = _aware(now or datetime.now(UTC))
+    left = (
+        AGENT_CARDS_PER_DAY
+        - await _ReplyDoc.find(
+            {
+                "workspace": workspace_id,
+                "profile": profile_key,
+                "origin": "agent",
+                "createdAt": {"$gte": _day_start(now)},
+            }
+        ).count()
+    )
+    added = skipped = 0
+    rejected: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for i, card in enumerate(cards):
+        card = card if isinstance(card, dict) else {}
+        post_url = _plain(card.get("post_url"), 300)
+
+        def reject(reason: str, post_url: str = post_url) -> None:
+            rejected.append({"post_url": post_url, "reason": reason})
+
+        if i >= AGENT_CARDS_PER_CALL:
+            reject("too_many")
+            continue
+        status = _x_status(post_url)
+        if status is None:
+            reject("bad_url")
+            continue
+        handle, post_id = status
+        gist = _plain(card.get("gist"), 500)
+        angle = _plain(card.get("angle"), 300)
+        author = _plain(card.get("author"), 1000).lstrip("@").strip()[:64]
+        if not (gist and angle and author):
+            reject("missing_field")
+            continue
+        draft = _plain(card.get("draft_text"), 10_000)
+        if draft and (reasons := social_replies.check_reply(draft, source_text=gist)):
+            reject("; ".join(reasons))
+            continue
+        if post_id in seen:
+            skipped += 1
+            continue
+        seen.add(post_id)
+        if left <= 0:
+            reject("daily_cap")
+            continue
+        row = _ReplyDoc(
+            workspace=workspace_id,
+            profile=profile_key,
+            platform="x",
+            target_post_id=post_id,
+            target_url=f"https://x.com/{handle}/status/{post_id}",
+            author=author,
+            context=gist,
+            draft_text=draft,
+            intent_url=social_replies.intent_url(post_id, draft),
+            why=angle,
+            status="new",
+            source_text=gist,
+            origin="agent",
+        )
+        try:
+            await row.insert()
+        except DuplicateKeyError:
+            skipped += 1  # the post already has a card; a post never gets two
+            continue
+        added += 1
+        left -= 1
+    # no-event: the Growth UI re-fetches its reply cards.
+    return {"added": added, "skipped_duplicate": skipped, "rejected": rejected}
 
 
 async def update_reply(

@@ -34,9 +34,10 @@ Server surfaces (module → server name → tools):
   ``growth_create_draft`` / ``growth_update_draft`` (authoring writes), and
   ``growth_propose_send`` / ``growth_propose_send_batch`` (gated), plus the
   brand setup, Blueprint-draft, hunt, research and ``growth_audit`` tools the
-  ``growth-analyze`` skill drives, and ``growth_get_today`` (read the reply
-  cards and X watch list; the public MCP tool's twin). ``GROWTH_TOOL_NAMES`` is
-  the list. NOTHING
+  ``growth-analyze`` skill drives, ``growth_get_today`` (read the reply cards and
+  X watch list) and ``growth_add_reply_cards`` (add ``origin="agent"`` suggestion
+  cards; never posts), the public MCP tools' twins. ``GROWTH_TOOL_NAMES`` is the
+  list. NOTHING
   approves a Blueprint, NOTHING here sends, and nothing reaches the gate-owned
   draft statuses ``approved`` / ``sent``: the agent's reach ends at
   ``proposed``, a human approves in the Tray, and the dispatch worker sends
