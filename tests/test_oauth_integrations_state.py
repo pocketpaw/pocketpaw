@@ -280,3 +280,24 @@ def test_dashboard_no_longer_lets_anonymous_callers_reach_the_legacy_callback() 
         resp = client.get(path, params={"error": payload})
         assert resp.status_code == refused, (path, resp.status_code)
         assert "<script" not in resp.text
+
+
+def test_genuine_localhost_still_completes_the_flow_through_the_real_middleware(
+    exchanges, monkeypatch
+) -> None:
+    # Single-user mode: no login, the local owner on 127.0.0.1. Every real flow
+    # ends here because the redirect URI is localhost.
+    from pocketpaw import dashboard
+
+    _client, calls = exchanges
+    monkeypatch.setattr("pocketpaw.dashboard_auth._is_genuine_localhost", lambda _r: True)
+    client = TestClient(dashboard.app, follow_redirects=False)
+    for authorize, callback in ((_LEGACY_AUTHORIZE, _LEGACY_CALLBACK), (_AUTHORIZE, _CALLBACK)):
+        resp = client.get(authorize, params={"service": "google_gmail"})
+        assert resp.status_code in (302, 307), (authorize, resp.status_code, resp.text)
+        state = parse_qs(urlparse(resp.headers["location"]).query)["state"][0]
+        done = client.get(callback, params={"code": "c", "state": state})
+        assert done.status_code == 200 and "Authorization Successful" in done.text
+        denied = client.get(callback, params={"error": "<b>access_denied</b>"})
+        assert denied.status_code == 200 and "&lt;b&gt;" in denied.text
+    assert [c["user_id"] for c in calls] == [None, None]

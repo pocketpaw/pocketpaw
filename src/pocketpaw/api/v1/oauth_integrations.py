@@ -243,10 +243,9 @@ async def _callback(request: Request, code: str, state: str, error: str, callbac
 
         # Auto-connect the corresponding connector in the registry so the
         # connector shows as "connected" without a separate /connectors/connect
-        # call. The registry reads the shared bucket, so a member's own-bucket
-        # connect does not flip it.
+        # call.
         connector_name = OAUTH_TO_CONNECTOR.get(service)
-        if connector_name and user_id is None:
+        if connector_name:
             try:
                 from pocketpaw.api.v1.connectors import _get_registry
 
