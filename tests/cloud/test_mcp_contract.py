@@ -4,14 +4,18 @@
 # (Growth's tools come from ``growth._build_tools()``); the public door is the
 # FastMCP server in ee/.../cloud/public_mcp/ (``build_mcp()``). This file fails
 # the build when they drift:
-#   * twins: a tool on both doors has the same description and the same
-#     normalized TOP-LEVEL input schema (property names, non-null types,
-#     ``required``). Nested item schemas are not compared;
+#   * twins: every catalog command on both doors (``cloud.catalog``) is served by
+#     both with the same description and the same normalized TOP-LEVEL input
+#     schema (property names, non-null types, ``required``);
 #   * scopes: MCP_SCOPES, SCOPE_WORDS, SCOPES_SUPPORTED and the TOOL_SCOPES
-#     values are one set, and TOOL_SCOPES keys are exactly the public tools;
+#     values are one set, equal to the sites scopes plus the catalog's public
+#     scopes, and TOOL_SCOPES keys are exactly the public tools;
 #   * every public tool sets readOnlyHint, destructiveHint and openWorldHint;
-#   * every public write tool is in ``limits.PRECHECKED`` (or is publish_site);
-#   * which agent MCP modules record their calls through ``_audit``.
+#   * every public write tool is limited: in ``limits.PRECHECKED``, declaring a
+#     catalog ``Limit``, or publish_site;
+#   * which agent MCP modules record their calls through ``_audit``; a module
+#     serving catalog commands through ``_commands.sdk_tools`` counts, since the
+#     adapter records every call.
 # KNOWN_TWIN_DRIFT, KNOWN_UNLIMITED and UNAUDITED_MODULES are shrink-only and
 # pinned exactly: fixing an entry without removing it also fails.
 # ``public_tools()`` and ``agent_growth_tools()`` are reused by later slices.
@@ -35,30 +39,24 @@ from pathlib import Path
 from typing import Any
 
 from pocketpaw_ee.agent.mcp_servers import growth
+from pocketpaw_ee.cloud import catalog
 from pocketpaw_ee.cloud.public_mcp import limits
 from pocketpaw_ee.cloud.public_mcp.auth import SCOPES_SUPPORTED
 from pocketpaw_ee.cloud.public_mcp.server import TOOL_SCOPES, build_mcp
 
-from pocketpaw.api.oauth2.models import MCP_SCOPES
+from pocketpaw.api.oauth2.models import MCP_SCOPES, SITES_SCOPES
 from pocketpaw.api.v1.oauth2 import SCOPE_WORDS
 
 MCP_SERVERS_DIR = Path(growth.__file__).parent
 
-# (tool, aspect) pairs that differ between the doors today. MC-2 replaces both
-# declarations with one; remove a pair the moment it stops drifting.
-KNOWN_TWIN_DRIFT = frozenset(
-    {
-        ("growth_get_today", "description"),
-        ("growth_add_reply_cards", "description"),
-        ("growth_update_watch_list", "description"),
-    }
-)
+# (tool, aspect) pairs that differ between the doors. Empty: twins come from
+# one catalog declaration. Shrink-only.
+KNOWN_TWIN_DRIFT: frozenset[tuple[str, str]] = frozenset()
 # publish_site checks its own limit after the site lookup, so a bogus site id
 # never spends the quota (see limits.py).
 SELF_LIMITED = frozenset({"publish_site"})
-# Public write tools with no public-door limit. growth_add_reply_cards relies on
-# its service caps (20 cards a call, 40 a day per brand).
-KNOWN_UNLIMITED = frozenset({"growth_add_reply_cards"})
+# Public write tools with no public-door limit. Empty; shrink-only.
+KNOWN_UNLIMITED: frozenset[str] = frozenset()
 # Agent MCP modules that define @tool( but never call the _audit helpers.
 UNAUDITED_MODULES = frozenset(
     {
@@ -122,8 +120,9 @@ def normalize_schema(schema: dict) -> dict:
 
 async def test_twins_match_except_known_drift():
     public, agent = await public_tools(), agent_growth_tools()
-    twins = set(public) & set(agent)
-    assert twins, "no tool is on both doors; the twin check checks nothing"
+    twins = {c.name for c in catalog.all_commands() if {"agent", "public"} <= c.doors}
+    assert twins, "no command is on both doors; the twin check checks nothing"
+    assert twins <= set(public) & set(agent), "a two-door command is missing from a door"
     drift = set()
     for name in twins:
         if public[name].description != agent[name].description:
@@ -136,6 +135,7 @@ async def test_twins_match_except_known_drift():
 
 async def test_scope_lists_agree():
     assert set(MCP_SCOPES) == set(SCOPE_WORDS)
+    assert set(MCP_SCOPES) == set(SITES_SCOPES) | catalog.public_scopes()
     assert set(MCP_SCOPES) == set(SCOPES_SUPPORTED)
     assert set(MCP_SCOPES) == set(TOOL_SCOPES.values())
     assert set(TOOL_SCOPES) == set(await public_tools())
@@ -151,7 +151,8 @@ async def test_every_public_tool_sets_its_hints():
 async def test_every_public_write_tool_is_limited():
     public = await public_tools()
     writes = {n for n, t in public.items() if t.annotations.readOnlyHint is not True}
-    unlimited = writes - limits.PRECHECKED - SELF_LIMITED
+    declared = {c.name for c in catalog.for_door("public") if c.limit is not None}
+    unlimited = writes - limits.PRECHECKED - SELF_LIMITED - declared
     assert unlimited == KNOWN_UNLIMITED
     assert SELF_LIMITED <= set(public)
 
@@ -168,7 +169,18 @@ def _audits(source: str) -> bool:
         for n in ast.walk(tree)
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Name | ast.Attribute)
     }
-    return imports and bool(calls & AUDIT_FUNCS)
+    serves_commands = "sdk_tools" in calls and any(
+        isinstance(n, ast.ImportFrom)
+        and ((n.module or "").endswith("_commands") or any(a.name == "sdk_tools" for a in n.names))
+        for n in ast.walk(tree)
+    )
+    return (imports and bool(calls & AUDIT_FUNCS)) or serves_commands
+
+
+def test_serving_catalog_commands_counts_as_audited():
+    src = "from ._commands import sdk_tools\n\n@tool('x')\ndef f(): return sdk_tools([], 's')\n"
+    assert _audits(src)
+    assert not _audits("@tool('x')\ndef f(): return [sdk_tools]\n")
 
 
 def test_unaudited_modules_pinned():
