@@ -1,0 +1,58 @@
+[
+  {
+    "label": "paw os: loopback callback listens on every interface",
+    "file": "src/pocketpaw/paw/os_client.py",
+    "find": "self._sock.bind((_LOOPBACK_HOST, port))",
+    "replace": "self._sock.bind((\"0.0.0.0\", port))",
+    "tests": ["tests/test_paw_os_cli.py"]
+  },
+  {
+    "label": "paw os: loopback accepts a callback with any state",
+    "file": "src/pocketpaw/paw/os_client.py",
+    "find": "if not (expected and state and hmac.compare_digest(state, expected)):",
+    "replace": "if False:",
+    "tests": ["tests/test_paw_os_cli.py"]
+  },
+  {
+    "label": "paw os: login prints the access token",
+    "file": "src/pocketpaw/paw/os_client.py",
+    "find": "    tokens = provider.context.current_tokens\n",
+    "replace": "    tokens = provider.context.current_tokens\n    click.echo(f\"token {tokens.access_token}\", err=True)\n",
+    "tests": ["tests/test_paw_os_cli.py"]
+  },
+  {
+    "label": "paw os: plain http base URL allowed off localhost",
+    "file": "src/pocketpaw/paw/os_client.py",
+    "find": "if parts.scheme == \"http\" and parts.hostname in _LOCAL_HOSTS:",
+    "replace": "if parts.scheme == \"http\":",
+    "tests": ["tests/test_paw_os_cli.py"]
+  },
+  {
+    "label": "paw os: step-up ignores the tool result _meta",
+    "file": "src/pocketpaw/paw/os_client.py",
+    "find": "return parse_insufficient_scope(meta.get(WWW_AUTH_META_KEY))",
+    "replace": "return None",
+    "tests": ["tests/test_paw_os_cli.py"]
+  },
+  {
+    "label": "paw os: a 403 step-up is left to the SDK (silent browser flow)",
+    "file": "src/pocketpaw/paw/os_client.py",
+    "find": "event_hooks={\"response\": [_raise_on_insufficient_scope]},",
+    "replace": "event_hooks={\"response\": []},",
+    "tests": ["tests/test_paw_os_cli.py"]
+  },
+  {
+    "label": "paw os: browser opened on an authorize page on another host",
+    "file": "src/pocketpaw/paw/os_client.py",
+    "find": "    if target.hostname != base.hostname:",
+    "replace": "    if False:",
+    "tests": ["tests/test_paw_os_cli.py"]
+  },
+  {
+    "label": "paw os: browser opened on a non-https authorize page",
+    "file": "src/pocketpaw/paw/os_client.py",
+    "find": "if not (target.scheme == \"https\" or (local and target.scheme == \"http\")):",
+    "replace": "if False:",
+    "tests": ["tests/test_paw_os_cli.py"]
+  }
+]
